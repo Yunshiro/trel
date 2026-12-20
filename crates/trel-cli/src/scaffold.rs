@@ -49,7 +49,7 @@ fn snake_upper_camel(s: &str) -> String {
     out
 }
 
-pub fn scaffold(name: &str, dir: &Path, trel_path: &str) -> Result<Vec<PathBuf>, String> {
+pub fn scaffold(name: &str, dir: &Path, trel_path: Option<&str>) -> Result<Vec<PathBuf>, String> {
     if name.is_empty()
         || !name
             .chars()
@@ -85,6 +85,12 @@ pub fn scaffold(name: &str, dir: &Path, trel_path: &str) -> Result<Vec<PathBuf>,
         Ok(())
     };
 
+    let trel_dep = match trel_path {
+        Some(path) => format!("trel = {{ path = {path:?} }}"),
+        None => {
+            "trel = { git = \"https://github.com/Yunshiro/trel.git\", branch = \"main\" }".to_string()
+        }
+    };
     write(
         "Cargo.toml",
         sub(
@@ -94,11 +100,11 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-trel = { path = @trel_path@ }
+@trel_dep@
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 "#,
-            &[("package", &package), ("trel_path", &format!("{trel_path:?}"))],
+            &[("package", &package), ("trel_dep", &trel_dep)],
         ),
     )?;
 

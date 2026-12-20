@@ -16,6 +16,71 @@ app.toml（只声明事实） ──► trel-spec 校验（结构化诊断） �
 
 不含 GPU 渲染、文本整形、布局引擎和原生窗口；这些属于 M0/M2 及之后（见文末「MVP 边界」）。
 
+## 外部用户：安装与使用
+
+前提：Rust stable 1.80+。项目暂未发布到 crates.io，直接从 GitHub 使用。
+
+### A. 当 CLI / 脚手架用（最快做一个小应用）
+
+```bash
+cargo install --git https://github.com/Yunshiro/trel.git trel-cli --bin trel --locked
+
+trel new notes --dir notes        # 默认生成 trel = { git = "https://github.com/Yunshiro/trel.git", branch = "main" }
+cd notes
+trel gen                          # 生成 src/generated/* 与 tests/generated_*.rs
+trel check                        # 规格校验 + 漂移检查 + cargo check
+trel test                         # 生成测试 + 手写测试
+trel run --headless --detach --seed 7
+trel preview --serve --open --port 4173   # 打开 http://127.0.0.1:4173/，可点可输入
+trel stop
+```
+
+- 在仓库内本地开发时直接 `cargo build -p trel-cli` 用 `target/debug/trel`；`trel new notes --trel-path "$PWD/crates/trel"` 可让新项目依赖本地源码而不是 GitHub。
+- 想锁定到某个提交：把生成的 `Cargo.toml` 里依赖写成 `trel = { git = "https://github.com/Yunshiro/trel.git", rev = "<commit>" }`。
+
+### B. 当 Rust 库用（语义树 → HTML 组件 / 主题 token）
+
+```toml
+[dependencies]
+trel = { git = "https://github.com/Yunshiro/trel.git", branch = "main" }
+```
+
+```rust
+use trel::prelude::*;
+use trel::render_html::{render_document, RenderOptions};
+
+fn main() {
+    let screen = Node::new("screens.Demo", Role::Screen, "Demo")
+        .child(Node::new("screens.Demo/heading", Role::Heading, "Demo"))
+        .child(
+            Node::new("screens.Demo/card", Role::Card, "Quick actions").children(vec![
+                Node::new("screens.Demo/name", Role::TextInput, "Project name").value("trel-demo").required(true),
+                Node::new("screens.Demo/notify", Role::Switch, "Email notifications").checked(true),
+                Node::new("screens.Demo/row", Role::Row, "Actions").children(vec![
+                    Node::new("screens.Demo/save", Role::Button, "Create project").action(Action::Click),
+                    Node::new("screens.Demo/cancel", Role::Button, "Cancel").action(Action::Click),
+                ]),
+            ]),
+        );
+    let tree = SemanticTree::new(Node::new("app", Role::Window, "Demo").child(screen));
+    let html = render_document(&tree, &RenderOptions::default());
+    std::fs::write("demo.html", html).expect("write demo.html");
+}
+```
+
+`cargo run` 后打开 `demo.html` 是一个自包含的 Geist Light 页面（组件与状态参数见组件画廊和 `trel catalog preview_roles`）。需要会话、状态机、测试宏或交互式预览时，用方式 A 生成的项目，或直接克隆仓库。
+
+### C. 克隆仓库直接跑示例
+
+```bash
+git clone https://github.com/Yunshiro/trel.git
+cd trel
+cargo build -p trel-cli
+cd examples/tasks && ../../target/debug/trel check && ../../target/debug/trel test
+```
+
+示例的静态预览都在 `examples/tasks/previews/`（浏览器直接打开 `components.html`、`tasks.html`、`tasks-dialog.html`、`tasks-toast.html`、`tasks-drawer.html`）。
+
 ## 快速开始
 
 环境：Rust stable（1.80+ 即可，本机用 1.96 验证）。
@@ -59,7 +124,7 @@ trel preview --serve --open --port 4173         # 打开 http://127.0.0.1:4173/ 
 从零新建一个项目（模板与 Tasks 同构，app 名 `notes`、记录 `Item`、屏 `Notes`）：
 
 ```bash
-trel new notes --dir /tmp/notes
+trel new notes --dir /tmp/notes   # 默认依赖 GitHub 上的 trel；加 --trel-path "$PWD/crates/trel" 用本地源码
 cd /tmp/notes
 trel gen && trel check && trel test
 trel run --headless --detach --seed 3 && trel describe && trel stop

@@ -41,7 +41,8 @@ enum Command {
         /// Target directory (default: ./<name>)
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Path to the trel facade crate (default: this toolchain's workspace)
+        /// Local path to the trel facade crate for development (default: git dependency on
+        /// https://github.com/Yunshiro/trel.git)
         #[arg(long)]
         trel_path: Option<String>,
     },
@@ -202,14 +203,7 @@ fn run(cli: Cli) -> i32 {
             trel_path,
         } => {
             let dir = dir.unwrap_or_else(|| PathBuf::from(&name));
-            let default_trel = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .ancestors()
-                .nth(2)
-                .map(|root| root.join("crates").join("trel"))
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| ".".into());
-            let trel_path = trel_path.unwrap_or(default_trel);
-            match scaffold::scaffold(&name, &dir, &trel_path) {
+            match scaffold::scaffold(&name, &dir, trel_path.as_deref()) {
                 Ok(files) => {
                     if json_mode {
                         let files: Vec<String> = files
