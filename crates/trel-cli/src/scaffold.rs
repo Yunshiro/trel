@@ -186,7 +186,7 @@ undoable = true
 
     write(
         "design/tokens.toml",
-        r##"# Design tokens for the built-in Geist Light theme (see DESIGN.md at the repository root).
+        r##"# Design tokens for the built-in Geist Light theme (Trel's monochrome 1px-grid design language).
 # Encoded in code by crates/trel-theme and consumed by the HTML preview renderer (trel-render-html).
 
 [color]

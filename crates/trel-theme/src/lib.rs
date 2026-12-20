@@ -1,8 +1,8 @@
 //! `trel-theme`: the built-in design system tokens.
 //!
-//! MVP encodes the "Vercel Geist Light" language from `DESIGN.md` (Pure Daylight Canvas,
-//! 6-step neutral grayscale, 1px hairlines, tight-tracked display type, solid-ink CTAs)
-//! as typed constants plus the CSS custom properties consumed by the HTML preview renderer.
+//! MVP encodes the "Vercel Geist Light" language — Pure Daylight Canvas, 6-step neutral
+//! grayscale, 1px hairlines, tight-tracked display type, solid-ink CTAs — as typed
+//! constants plus the CSS custom properties consumed by the HTML preview renderer.
 
 /// Human-readable name of the active design language.
 pub const THEME_NAME: &str = "Vercel Geist Light";

@@ -3,3 +3,4 @@
 **/.trel
 *.sock
 .DS_Store
+/docs/

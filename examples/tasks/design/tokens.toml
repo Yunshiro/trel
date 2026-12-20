@@ -1,4 +1,4 @@
-# Design tokens for the built-in Geist Light theme (see DESIGN.md at the repository root).
+# Design tokens for the built-in Geist Light theme (Trel's monochrome 1px-grid design language).
 # Encoded in code by crates/trel-theme and consumed by the HTML preview renderer (crates/trel-render-html).
 
 [color]
