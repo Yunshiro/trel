@@ -1,0 +1,9 @@
+[package]
+name = "trel-render-html"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+trel-core.workspace = true
+trel-theme.workspace = true

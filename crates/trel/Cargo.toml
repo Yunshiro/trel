@@ -1,0 +1,14 @@
+[package]
+name = "trel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+trel-core.workspace = true
+trel-theme.workspace = true
+trel-render-html.workspace = true
+trel-runtime.workspace = true
+trel-macros.workspace = true
+trel-test.workspace = true
+trel-proto.workspace = true

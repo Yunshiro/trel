@@ -1,0 +1,242 @@
+{
+  "app": "Tasks",
+  "screen": "Tasks",
+  "specHash": "f386d62485adff6d",
+  "intents": [
+    {
+      "name": "tasks_create",
+      "title": "Create task",
+      "description": "Create task in the Tasks list.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "priority": {
+            "enum": [
+              "Low",
+              "Normal",
+              "High"
+            ],
+            "default": "Normal"
+          },
+          "due": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "YYYY-MM-DD"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "risk": "write",
+      "confirm": "never",
+      "undoable": true,
+      "mapsTo": "screens.Tasks#create"
+    },
+    {
+      "name": "tasks_edit",
+      "title": "Edit task",
+      "description": "Edit fields of an existing task. Omitted fields keep their current value.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Task id"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "priority": {
+            "enum": [
+              "Low",
+              "Normal",
+              "High"
+            ]
+          },
+          "due": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "YYYY-MM-DD"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "risk": "write",
+      "confirm": "never",
+      "undoable": true,
+      "mapsTo": "screens.Tasks#edit"
+    },
+    {
+      "name": "tasks_complete",
+      "title": "Complete tasks",
+      "description": "Mark the selected tasks (or explicit ids) as done.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Task ids; defaults to the current selection"
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "write",
+      "confirm": "never",
+      "undoable": true,
+      "mapsTo": "screens.Tasks#complete"
+    },
+    {
+      "name": "tasks_delete",
+      "title": "Delete tasks",
+      "description": "Delete the selected tasks (or explicit ids). Undoable with `trel undo`.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Task ids; defaults to the current selection"
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "destructive",
+      "confirm": "always",
+      "undoable": true,
+      "mapsTo": "screens.Tasks#delete"
+    },
+    {
+      "name": "tasks_toggle",
+      "title": "Toggle Done",
+      "description": "Flip the `done` checkbox of a task.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "risk": "write",
+      "confirm": "never",
+      "undoable": true,
+      "mapsTo": "screens.Tasks#toggle"
+    },
+    {
+      "name": "tasks_set_filter",
+      "title": "Set filters",
+      "description": "Change table filters. Omitted fields keep their value; `null` clears a filter.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "done": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "priority": {
+            "enum": [
+              "Low",
+              "Normal",
+              "High",
+              null
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "risk": "read",
+      "confirm": "never",
+      "undoable": false,
+      "mapsTo": "screens.Tasks#set_filter"
+    },
+    {
+      "name": "tasks_sort",
+      "title": "Sort rows",
+      "description": "Sort rows by a column. Omit `direction` to toggle asc/desc on the current column.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "enum": [
+              "title",
+              "priority",
+              "due"
+            ]
+          },
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          }
+        },
+        "required": [
+          "column"
+        ],
+        "additionalProperties": false
+      },
+      "risk": "read",
+      "confirm": "never",
+      "undoable": false,
+      "mapsTo": "screens.Tasks#sort"
+    },
+    {
+      "name": "tasks_select",
+      "title": "Select rows",
+      "description": "Replace the row selection with the given ids.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "additionalProperties": false
+      },
+      "risk": "read",
+      "confirm": "never",
+      "undoable": false,
+      "mapsTo": "screens.Tasks#select"
+    }
+  ]
+}

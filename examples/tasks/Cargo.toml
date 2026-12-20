@@ -1,0 +1,14 @@
+[package]
+name = "tasks-app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "tasks-app"
+path = "src/main.rs"
+
+[dependencies]
+trel.workspace = true
+serde.workspace = true
+serde_json.workspace = true

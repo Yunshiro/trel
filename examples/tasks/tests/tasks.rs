@@ -1,0 +1,323 @@
+use serde_json::json;
+use trel::test::TestApp;
+use trel::prelude::NodeCheck;
+use tasks_app::TasksTestApp;
+
+const TASK_1: &str = "00000000-0000-0000-0000-000000000001";
+const TASK_2: &str = "00000000-0000-0000-0000-000000000002";
+const TASK_3: &str = "00000000-0000-0000-0000-000000000003";
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn creates_task_through_the_form(app: &mut TestApp) {
+    app.act("screens.Tasks/toolbar/new", "click");
+    app.act_with("dialog.TaskForm/title", "set-text", "Buy milk");
+    app.act_with("dialog.TaskForm/priority", "set-value", "High");
+    app.act_with("dialog.TaskForm/due", "set-text", "2026-12-25");
+    app.act("dialog.TaskForm/primary", "click");
+    app.expect_state(r#"dialog == null"#);
+    app.expect_state(r#"tasks.items | any(.title == "Buy milk")"#);
+    app.expect_state(r#"tasks.items | any(.priority == "High")"#);
+    app.expect_state(r#"tasks.total == 4"#);
+    app.snapshot_tree("tasks_after_create");
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn form_validation_keeps_the_dialog_open(app: &mut TestApp) {
+    app.act("screens.Tasks/toolbar/new", "click");
+    app.act("dialog.TaskForm/primary", "click");
+    app.expect_state(r#"dialog.name == "TaskForm""#);
+    app.expect_state(r#"dialog.errors.title contains "empty""#);
+    app.expect_state(r#"tasks.total == 3"#);
+    // Fixing the field clears the error on the next edit.
+    app.act_with("dialog.TaskForm/title", "set-text", "Fixed title");
+    assert!(app.state()["dialog"]["errors"]["title"].is_null());
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn invalid_date_is_reported_on_the_field(app: &mut TestApp) {
+    app.act("screens.Tasks/toolbar/new", "click");
+    app.act_with("dialog.TaskForm/title", "set-text", "Plan sprint");
+    app.act_with("dialog.TaskForm/due", "set-text", "2026-02-30");
+    app.act("dialog.TaskForm/primary", "click");
+    app.expect_state(r#"dialog.name == "TaskForm""#);
+    app.expect_state(r#"dialog.errors.due contains "YYYY-MM-DD""#);
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn modal_disables_background_controls(app: &mut TestApp) {
+    app.act("screens.Tasks/toolbar/new", "click");
+    app.expect_node(
+        "screens.Tasks/toolbar/new",
+        NodeCheck {
+            enabled: Some(false),
+            ..NodeCheck::default()
+        },
+    );
+    let error = app.try_act("screens.Tasks/toolbar/new", "click").unwrap_err();
+    assert_eq!(error.code, "node/disabled");
+    app.act("dialog.TaskForm/cancel", "click");
+    app.expect_state(r#"dialog == null"#);
+    app.expect_node(
+        "screens.Tasks/toolbar/new",
+        NodeCheck {
+            enabled: Some(true),
+            ..NodeCheck::default()
+        },
+    );
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn creates_task_via_intent_with_observation_delta(app: &mut TestApp) {
+    let before = app.session().rev();
+    let created = app.invoke(
+        "tasks_create",
+        json!({ "title": "  Buy milk  ", "priority": "High", "due": "2026-12-25" }),
+    );
+    let id = created["id"].as_str().expect("create returns the new id").to_string();
+    assert_eq!(app.session().rev(), before + 1);
+    // The handler trimmed the title.
+    app.expect_state(r#"tasks.items | any(.title == "Buy milk")"#);
+    let observed = app.session().observe(Some(before)).unwrap();
+    let added = observed["added"].as_array().unwrap();
+    assert!(added.iter().any(|v| v.as_str() == Some(format!("screens.Tasks/table/row/{id}").as_str())));
+    let last = app.trace(Some(1)).remove(0);
+    assert_eq!(last.state_hash, app.state_hash());
+    assert_eq!(last.actor.as_str(), "test");
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn invalid_intent_input_is_rejected_without_state_change(app: &mut TestApp) {
+    let before = app.state_hash();
+    let error = app
+        .try_invoke("tasks_create", json!({ "title": "  " }))
+        .unwrap_err();
+    assert_eq!(error.code, "validation/field");
+    assert_eq!(error.field.as_deref(), Some("title"));
+
+    let error = app
+        .try_invoke("tasks_create", json!({ "title": "Ok", "priority": "Urgent" }))
+        .unwrap_err();
+    assert_eq!(error.code, "input/invalid");
+
+    let error = app.try_invoke("tasks_explode", json!({})).unwrap_err();
+    assert_eq!(error.code, "intent/unknown");
+
+    assert_eq!(app.state_hash(), before);
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn filter_sort_select_and_bulk_complete(app: &mut TestApp) {
+    app.invoke("tasks_set_filter", json!({ "done": false }));
+    app.expect_state(r#"tasks.visible == 2"#);
+    app.expect_state(r#"tasks.items | all(.done == false)"#);
+
+    app.invoke("tasks_sort", json!({ "column": "title" }));
+    let state = app.state();
+    assert_eq!(state["tasks"]["items"][0]["title"], "Draft launch checklist");
+    // Sorting the same column again toggles direction.
+    app.invoke("tasks_sort", json!({ "column": "title" }));
+    let state = app.state();
+    assert_eq!(state["tasks"]["items"][0]["title"], "Review open pull requests");
+
+    // Selection survives filter changes.
+    app.invoke("tasks_select", json!({ "ids": [TASK_1, TASK_2] }));
+    app.invoke("tasks_set_filter", json!({ "priority": "High" }));
+    app.expect_node(
+        &format!("screens.Tasks/table/row/{TASK_1}"),
+        NodeCheck {
+            selected: Some(true),
+            ..NodeCheck::default()
+        },
+    );
+    app.invoke("tasks_set_filter", json!({ "done": null, "priority": null }));
+    let state = app.state();
+    assert_eq!(state["tasks"]["selected"], json!([TASK_1, TASK_2]));
+    assert_eq!(state["tasks"]["visible"], 3);
+
+    app.invoke("tasks_complete", json!({}));
+    app.expect_state(r#"tasks.items | all(.done == true)"#);
+    // Undo reverts the bulk completion as one group: TASK_1 is open again, TASK_3 keeps its seed state.
+    app.undo();
+    let state = app.state();
+    let items = state["tasks"]["items"].as_array().unwrap();
+    let task_1 = items.iter().find(|item| item["id"] == TASK_1).unwrap();
+    let task_3 = items.iter().find(|item| item["id"] == TASK_3).unwrap();
+    assert_eq!(task_1["done"], false);
+    assert_eq!(task_3["done"], true);
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn delete_shows_toast_timer_and_undo_restores(app: &mut TestApp) {
+    app.invoke("tasks_delete", json!({ "ids": [TASK_1] }));
+    app.expect_state(&format!(r#"tasks.items | all(.id != "{TASK_1}")"#));
+    app.expect_state(r#"tasks.total == 2"#);
+    app.expect_node(
+        "screens.Tasks/toast",
+        NodeCheck {
+            role: Some("toast".into()),
+            ..NodeCheck::default()
+        },
+    );
+    // The timer is scheduled on the virtual clock: nothing fires until wait().
+    assert_eq!(app.session().clock_ms(), 0);
+    app.wait();
+    assert!(app.session().clock_ms() >= 5000);
+    assert!(!app.node_exists("screens.Tasks/toast"));
+    app.undo();
+    app.expect_state(&format!(r#"tasks.items | any(.id == "{TASK_1}")"#));
+    app.expect_state(r#"tasks.total == 3"#);
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn edits_task_through_row_dialog_and_inline_edit(app: &mut TestApp) {
+    app.act(&format!("screens.Tasks/table/row/{TASK_2}/edit"), "click");
+    app.expect_state(r#"dialog.mode == "edit""#);
+    app.expect_state(r#"dialog.title == "Review open pull requests""#);
+    app.act_with("dialog.TaskForm/title", "set-text", "Review all pull requests");
+    app.act_with("dialog.TaskForm/priority", "set-value", "High");
+    app.act("dialog.TaskForm/primary", "click");
+    app.expect_state(r#"tasks.items | any(.title == "Review all pull requests")"#);
+    app.expect_state(r#"tasks.items | any(.id == "00000000-0000-0000-0000-000000000002")"#);
+
+    // Inline edit on the title cell.
+    app.act_with(
+        &format!("screens.Tasks/table/row/{TASK_2}/title"),
+        "set-text",
+        "Reviewed inline",
+    );
+    app.expect_state(r#"tasks.items | any(.title == "Reviewed inline")"#);
+
+    // Inline edit of the enum cell and clearing the optional due date.
+    app.act_with(&format!("screens.Tasks/table/row/{TASK_2}/priority"), "set-value", "Low");
+    app.act_with(&format!("screens.Tasks/table/row/{TASK_2}/due"), "set-text", "");
+    app.expect_node(
+        &format!("screens.Tasks/table/row/{TASK_2}/priority"),
+        NodeCheck {
+            role: Some("combobox".into()),
+            value: Some("Low".into()),
+            action: Some("set-value".into()),
+            ..NodeCheck::default()
+        },
+    );
+    assert!(app.state()["tasks"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == TASK_2 && item["due"].is_null()));
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn row_checkbox_toggles_done(app: &mut TestApp) {
+    app.act(&format!("screens.Tasks/table/row/{TASK_1}/done"), "click");
+    app.expect_state(&format!(r#"tasks.items | any(.id == "{TASK_1}")"#));
+    let item = app.state()["tasks"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == TASK_1)
+        .cloned()
+        .unwrap();
+    assert_eq!(item["done"], true);
+    app.undo();
+    let item = app.state()["tasks"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == TASK_1)
+        .cloned()
+        .unwrap();
+    assert_eq!(item["done"], false);
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn same_seed_replays_to_the_same_hash_and_tree(app: &mut TestApp) {
+    // Drive this app through a scripted session.
+    app.act("screens.Tasks/toolbar/new", "click");
+    app.act_with("dialog.TaskForm/title", "set-text", "Deterministic task");
+    app.act("dialog.TaskForm/primary", "click");
+    app.invoke("tasks_sort", json!({ "column": "priority", "direction": "desc" }));
+    let created = app.invoke("tasks_create", json!({ "title": "Second task" }));
+    let id = created["id"].as_str().unwrap().to_string();
+    app.invoke("tasks_delete", json!({ "ids": [id] }));
+    app.wait();
+
+    // A second fresh session with the same seed and operations.
+    let mut other = TestApp::new::<TasksTestApp>(7);
+    other.act("screens.Tasks/toolbar/new", "click");
+    other.act_with("dialog.TaskForm/title", "set-text", "Deterministic task");
+    other.act("dialog.TaskForm/primary", "click");
+    other.invoke("tasks_sort", json!({ "column": "priority", "direction": "desc" }));
+    let created_other = other.invoke("tasks_create", json!({ "title": "Second task" }));
+    let id_other = created_other["id"].as_str().unwrap().to_string();
+    other.invoke("tasks_delete", json!({ "ids": [id_other] }));
+    other.wait();
+
+    assert_eq!(id, id_other);
+    assert_eq!(app.state_hash(), other.state_hash());
+    assert_eq!(app.tree_json(), other.tree_json());
+
+    // A different seed yields different generated ids.
+    let mut different = TestApp::new::<TasksTestApp>(8);
+    let created_diff = different.invoke("tasks_create", json!({ "title": "Second task" }));
+    assert_ne!(created_diff["id"], created_other["id"]);
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn tree_filters_and_budget_truncation_work(app: &mut TestApp) {
+    let rows = app
+        .session()
+        .query_tree(&trel::runtime::TreeQuery {
+            role: Some("row".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(rows["total"], 3);
+    assert!(rows["nodes"].as_array().unwrap().iter().all(|n| n["role"] == "row"));
+
+    let partial = app
+        .session()
+        .query_tree(&trel::runtime::TreeQuery {
+            budget: Some(10),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(partial["truncated"], true);
+    assert!(partial["cursor"].is_string());
+    let cursor = partial["cursor"].as_str().unwrap().to_string();
+    let next = app
+        .session()
+        .query_tree(&trel::runtime::TreeQuery {
+            budget: Some(10),
+            cursor: Some(cursor.parse().unwrap()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_ne!(partial["nodes"], next["nodes"]);
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn describe_respects_budget(app: &mut TestApp) {
+    let full = app.describe();
+    assert_eq!(full["screen"], "Tasks");
+    assert_eq!(full["state"]["total"], 3);
+    assert!(full["intents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "tasks_create"));
+
+    let trimmed = app.session().describe(Some(10));
+    assert_eq!(trimmed["truncated"], true);
+    assert!(serde_json::to_string(&trimmed).unwrap().len() < serde_json::to_string(&full).unwrap().len());
+
+    let text = app
+        .session()
+        .query_tree(&trel::runtime::TreeQuery {
+            role: Some("button".into()),
+            label: Some("delete".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(text["total"], 1);
+    assert_eq!(text["nodes"][0]["label"], "Delete tasks");
+}

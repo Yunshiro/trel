@@ -1,0 +1,64 @@
+schema = 1
+
+[app]
+name    = "Tasks"
+theme   = "design/tokens.toml"
+store   = "memory"
+session = "tasks-app"
+init    = "rules::seed_tasks"
+
+[types.Task]
+id       = "Uuid"
+title    = "Text(1..=80)"
+done     = "Bool"
+priority = "Priority"
+due      = "Date?"
+
+[enums.Priority]
+variants = ["Low", "Normal", "High"]
+
+[screens.Tasks]
+route   = "/tasks"
+pattern = "table"
+records = "Task"
+
+[patterns.Tasks.table]
+columns     = ["done", "title", "priority", "due"]
+sortable    = ["title", "priority", "due"]
+filterable  = ["done", "priority"]
+selectable  = "multi"
+bulk        = ["complete", "delete"]
+inline_edit = true
+
+[dialogs.TaskForm]
+pattern   = "form"
+records   = "Task"
+fields    = ["title", "priority", "due"]
+open_from = ["Tasks.create", "Tasks.edit"]
+
+# Hooks are plain Rust functions in src/rules.rs. Specs only declare facts.
+[patterns.Tasks.intents.create]
+title    = "Create task"
+risk     = "write"
+confirm  = "never"
+undoable = true
+handler  = "rules::clean_draft"
+
+[patterns.Tasks.intents.edit]
+title    = "Edit task"
+risk     = "write"
+confirm  = "never"
+undoable = true
+handler  = "rules::clean_draft"
+
+[patterns.Tasks.intents.delete]
+title    = "Delete tasks"
+risk     = "destructive"
+confirm  = "always"
+undoable = true
+
+[patterns.Tasks.intents.complete]
+title    = "Complete tasks"
+risk     = "write"
+confirm  = "never"
+undoable = true

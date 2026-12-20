@@ -1,0 +1,5 @@
+/target
+/.trel
+**/.trel
+*.sock
+.DS_Store

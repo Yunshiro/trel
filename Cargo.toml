@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "examples/tasks"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.80"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = { version = "0.8", features = ["preserve_order"] }
+sha2 = "0.10"
+clap = { version = "4", features = ["derive"] }
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"
+
+trel = { path = "crates/trel" }
+trel-core = { path = "crates/trel-core" }
+trel-theme = { path = "crates/trel-theme" }
+trel-render-html = { path = "crates/trel-render-html" }
+trel-spec = { path = "crates/trel-spec" }
+trel-codegen = { path = "crates/trel-codegen" }
+trel-runtime = { path = "crates/trel-runtime" }
+trel-test = { path = "crates/trel-test" }
+trel-proto = { path = "crates/trel-proto" }
+trel-macros = { path = "crates/trel-macros" }

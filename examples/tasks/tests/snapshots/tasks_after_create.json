@@ -1,0 +1,742 @@
+{
+  "root": {
+    "id": "app",
+    "role": "window",
+    "label": "Tasks",
+    "state": {
+      "enabled": true,
+      "focused": false
+    },
+    "children": [
+      {
+        "id": "screens.Tasks",
+        "role": "screen",
+        "label": "Tasks",
+        "state": {
+          "enabled": true,
+          "focused": false
+        },
+        "children": [
+          {
+            "id": "screens.Tasks/heading",
+            "role": "heading",
+            "label": "Tasks",
+            "state": {
+              "enabled": true,
+              "focused": false
+            },
+            "origin": {
+              "trust": "chrome",
+              "source": "framework",
+              "author": "system"
+            }
+          },
+          {
+            "id": "screens.Tasks/toolbar",
+            "role": "toolbar",
+            "label": "Tasks toolbar",
+            "state": {
+              "enabled": true,
+              "focused": false
+            },
+            "children": [
+              {
+                "id": "screens.Tasks/toolbar/new",
+                "role": "button",
+                "label": "Create task",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "click"
+                ],
+                "origin": {
+                  "trust": "chrome",
+                  "source": "framework",
+                  "author": "system"
+                }
+              },
+              {
+                "id": "screens.Tasks/toolbar/complete",
+                "role": "button",
+                "label": "Complete tasks",
+                "state": {
+                  "enabled": false,
+                  "focused": false
+                },
+                "actions": [
+                  "click"
+                ],
+                "origin": {
+                  "trust": "chrome",
+                  "source": "framework",
+                  "author": "system"
+                }
+              },
+              {
+                "id": "screens.Tasks/toolbar/delete",
+                "role": "button",
+                "label": "Delete tasks",
+                "state": {
+                  "enabled": false,
+                  "focused": false
+                },
+                "actions": [
+                  "click"
+                ],
+                "origin": {
+                  "trust": "chrome",
+                  "source": "framework",
+                  "author": "system"
+                }
+              },
+              {
+                "id": "screens.Tasks/toolbar/filter/done",
+                "role": "combobox",
+                "label": "Filter: Done",
+                "value": "All",
+                "description": "Options: All, Open, Done",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "set-value"
+                ],
+                "origin": {
+                  "trust": "chrome",
+                  "source": "framework",
+                  "author": "system"
+                },
+                "source": {
+                  "spec": "/patterns/Tasks/table/filterable/0"
+                }
+              },
+              {
+                "id": "screens.Tasks/toolbar/filter/priority",
+                "role": "combobox",
+                "label": "Filter: Priority",
+                "value": "All",
+                "description": "Options: All, Low, Normal, High",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "set-value"
+                ],
+                "origin": {
+                  "trust": "chrome",
+                  "source": "framework",
+                  "author": "system"
+                },
+                "source": {
+                  "spec": "/patterns/Tasks/table/filterable/1"
+                }
+              }
+            ],
+            "origin": {
+              "trust": "chrome",
+              "source": "framework",
+              "author": "system"
+            }
+          },
+          {
+            "id": "screens.Tasks/table",
+            "role": "table",
+            "label": "Tasks",
+            "state": {
+              "enabled": true,
+              "focused": false
+            },
+            "children": [
+              {
+                "id": "screens.Tasks/table/header/done",
+                "role": "column_header",
+                "label": "Done",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "origin": {
+                  "trust": "chrome",
+                  "source": "framework",
+                  "author": "system"
+                },
+                "source": {
+                  "spec": "/patterns/Tasks/table/columns/0"
+                }
+              },
+              {
+                "id": "screens.Tasks/table/header/title",
+                "role": "column_header",
+                "label": "Title",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "click"
+                ],
+                "origin": {
+                  "trust": "chrome",
+                  "source": "framework",
+                  "author": "system"
+                },
+                "source": {
+                  "spec": "/patterns/Tasks/table/columns/1"
+                }
+              },
+              {
+                "id": "screens.Tasks/table/header/priority",
+                "role": "column_header",
+                "label": "Priority",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "click"
+                ],
+                "origin": {
+                  "trust": "chrome",
+                  "source": "framework",
+                  "author": "system"
+                },
+                "source": {
+                  "spec": "/patterns/Tasks/table/columns/2"
+                }
+              },
+              {
+                "id": "screens.Tasks/table/header/due",
+                "role": "column_header",
+                "label": "Due",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "click"
+                ],
+                "origin": {
+                  "trust": "chrome",
+                  "source": "framework",
+                  "author": "system"
+                },
+                "source": {
+                  "spec": "/patterns/Tasks/table/columns/3"
+                }
+              },
+              {
+                "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000001",
+                "role": "row",
+                "label": "Draft launch checklist",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "select"
+                ],
+                "children": [
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000001/done",
+                    "role": "checkbox",
+                    "label": "Done",
+                    "state": {
+                      "enabled": true,
+                      "focused": false,
+                      "checked": false
+                    },
+                    "actions": [
+                      "click"
+                    ],
+                    "origin": {
+                      "trust": "chrome",
+                      "source": "framework",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/0"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000001/title",
+                    "role": "cell",
+                    "label": "Title",
+                    "value": "Draft launch checklist",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-text"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/1"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000001/priority",
+                    "role": "combobox",
+                    "label": "Priority",
+                    "value": "High",
+                    "description": "Options: Low, Normal, High",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-value"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/2"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000001/due",
+                    "role": "cell",
+                    "label": "Due",
+                    "value": "2026-12-24",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-text"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/3"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000001/edit",
+                    "role": "button",
+                    "label": "Edit task",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "click"
+                    ],
+                    "origin": {
+                      "trust": "chrome",
+                      "source": "framework",
+                      "author": "system"
+                    }
+                  }
+                ],
+                "origin": {
+                  "trust": "app_data",
+                  "source": "store:tasks",
+                  "author": "system"
+                }
+              },
+              {
+                "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000002",
+                "role": "row",
+                "label": "Review open pull requests",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "select"
+                ],
+                "children": [
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000002/done",
+                    "role": "checkbox",
+                    "label": "Done",
+                    "state": {
+                      "enabled": true,
+                      "focused": false,
+                      "checked": false
+                    },
+                    "actions": [
+                      "click"
+                    ],
+                    "origin": {
+                      "trust": "chrome",
+                      "source": "framework",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/0"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000002/title",
+                    "role": "cell",
+                    "label": "Title",
+                    "value": "Review open pull requests",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-text"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/1"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000002/priority",
+                    "role": "combobox",
+                    "label": "Priority",
+                    "value": "Normal",
+                    "description": "Options: Low, Normal, High",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-value"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/2"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000002/due",
+                    "role": "cell",
+                    "label": "Due",
+                    "value": "2026-12-21",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-text"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/3"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000002/edit",
+                    "role": "button",
+                    "label": "Edit task",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "click"
+                    ],
+                    "origin": {
+                      "trust": "chrome",
+                      "source": "framework",
+                      "author": "system"
+                    }
+                  }
+                ],
+                "origin": {
+                  "trust": "app_data",
+                  "source": "store:tasks",
+                  "author": "system"
+                }
+              },
+              {
+                "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000003",
+                "role": "row",
+                "label": "Update onboarding docs",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "select"
+                ],
+                "children": [
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000003/done",
+                    "role": "checkbox",
+                    "label": "Done",
+                    "state": {
+                      "enabled": true,
+                      "focused": false,
+                      "checked": true
+                    },
+                    "actions": [
+                      "click"
+                    ],
+                    "origin": {
+                      "trust": "chrome",
+                      "source": "framework",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/0"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000003/title",
+                    "role": "cell",
+                    "label": "Title",
+                    "value": "Update onboarding docs",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-text"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/1"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000003/priority",
+                    "role": "combobox",
+                    "label": "Priority",
+                    "value": "Low",
+                    "description": "Options: Low, Normal, High",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-value"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/2"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000003/due",
+                    "role": "cell",
+                    "label": "Due",
+                    "value": "",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-text"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/3"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/00000000-0000-0000-0000-000000000003/edit",
+                    "role": "button",
+                    "label": "Edit task",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "click"
+                    ],
+                    "origin": {
+                      "trust": "chrome",
+                      "source": "framework",
+                      "author": "system"
+                    }
+                  }
+                ],
+                "origin": {
+                  "trust": "app_data",
+                  "source": "store:tasks",
+                  "author": "system"
+                }
+              },
+              {
+                "id": "screens.Tasks/table/row/ec779c36-93f8-4501-bed9-eeb4936de39d",
+                "role": "row",
+                "label": "Buy milk",
+                "state": {
+                  "enabled": true,
+                  "focused": false
+                },
+                "actions": [
+                  "select"
+                ],
+                "children": [
+                  {
+                    "id": "screens.Tasks/table/row/ec779c36-93f8-4501-bed9-eeb4936de39d/done",
+                    "role": "checkbox",
+                    "label": "Done",
+                    "state": {
+                      "enabled": true,
+                      "focused": false,
+                      "checked": false
+                    },
+                    "actions": [
+                      "click"
+                    ],
+                    "origin": {
+                      "trust": "chrome",
+                      "source": "framework",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/0"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/ec779c36-93f8-4501-bed9-eeb4936de39d/title",
+                    "role": "cell",
+                    "label": "Title",
+                    "value": "Buy milk",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-text"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/1"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/ec779c36-93f8-4501-bed9-eeb4936de39d/priority",
+                    "role": "combobox",
+                    "label": "Priority",
+                    "value": "High",
+                    "description": "Options: Low, Normal, High",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-value"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/2"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/ec779c36-93f8-4501-bed9-eeb4936de39d/due",
+                    "role": "cell",
+                    "label": "Due",
+                    "value": "2026-12-25",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "set-text"
+                    ],
+                    "origin": {
+                      "trust": "app_data",
+                      "source": "store:tasks",
+                      "author": "system"
+                    },
+                    "source": {
+                      "spec": "/patterns/Tasks/table/columns/3"
+                    }
+                  },
+                  {
+                    "id": "screens.Tasks/table/row/ec779c36-93f8-4501-bed9-eeb4936de39d/edit",
+                    "role": "button",
+                    "label": "Edit task",
+                    "state": {
+                      "enabled": true,
+                      "focused": false
+                    },
+                    "actions": [
+                      "click"
+                    ],
+                    "origin": {
+                      "trust": "chrome",
+                      "source": "framework",
+                      "author": "system"
+                    }
+                  }
+                ],
+                "origin": {
+                  "trust": "app_data",
+                  "source": "store:tasks",
+                  "author": "system"
+                }
+              }
+            ],
+            "origin": {
+              "trust": "chrome",
+              "source": "framework",
+              "author": "system"
+            },
+            "source": {
+              "spec": "/patterns/Tasks/table"
+            }
+          }
+        ],
+        "origin": {
+          "trust": "chrome",
+          "source": "framework",
+          "author": "system"
+        },
+        "source": {
+          "spec": "/screens/Tasks"
+        }
+      }
+    ],
+    "origin": {
+      "trust": "chrome",
+      "source": "framework",
+      "author": "system"
+    }
+  }
+}

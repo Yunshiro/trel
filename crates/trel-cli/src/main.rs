@@ -1,0 +1,834 @@
+mod client;
+mod docs;
+mod project;
+mod scaffold;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(
+    name = "trel",
+    version,
+    about = "Trel: AOT native UI toolkit for agents (MVP headless kernel)"
+)]
+struct Cli {
+    /// Project directory containing app.toml (default: current directory)
+    #[arg(long, global = true, default_value = ".")]
+    project: PathBuf,
+    /// Print machine-readable JSON for commands that default to human output
+    #[arg(long, global = true)]
+    json: bool,
+    /// Pretty-print JSON output
+    #[arg(long, global = true)]
+    pretty: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CheckFormat {
+    Human,
+    Json,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Scaffold a new Trel project
+    New {
+        name: String,
+        /// Target directory (default: ./<name>)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Path to the trel facade crate (default: this toolchain's workspace)
+        #[arg(long)]
+        trel_path: Option<String>,
+    },
+    /// Generate src/generated/* and tests/generated_<screen>.rs from app.toml
+    Gen,
+    /// Validate the spec, detect generated-code drift and run cargo check
+    Check {
+        #[arg(long, value_enum, default_value_t = CheckFormat::Human)]
+        format: CheckFormat,
+        /// Skip `cargo check`
+        #[arg(long)]
+        no_cargo: bool,
+        /// Accepted for compatibility; drift is always checked
+        #[arg(long)]
+        drift: bool,
+    },
+    /// Run generated and hand-written tests
+    Test {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Update semantic snapshots (runs cargo test with TREL_BLESS=1)
+    Bless {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Start a deterministic headless session (MVP: --headless --detach only)
+    Run {
+        #[arg(long)]
+        headless: bool,
+        #[arg(long)]
+        detach: bool,
+        #[arg(long, default_value_t = 7)]
+        seed: u64,
+        #[arg(long, default_value_t = 240)]
+        timeout: u64,
+    },
+    /// Compact summary: screen, rev, available intents and key state
+    Describe {
+        #[arg(long)]
+        budget: Option<usize>,
+    },
+    /// Semantic tree, pre-order flattened, with optional filters and token budget
+    Tree {
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        depth: Option<usize>,
+        #[arg(long)]
+        budget: Option<usize>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Perform a semantic action on a node: click, select, set-text, set-value
+    Act {
+        node: String,
+        action: String,
+        arg: Option<String>,
+    },
+    /// Invoke an intent by name with a JSON object argument
+    Invoke {
+        intent: String,
+        /// JSON object, e.g. '{"title":"Buy milk"}'
+        input: Option<String>,
+    },
+    /// Show what changed since a revision (or since the previous transition)
+    Observe {
+        #[arg(long)]
+        since: Option<u64>,
+    },
+    /// Assert app state or a semantic node
+    Expect {
+        #[command(subcommand)]
+        kind: ExpectCmd,
+    },
+    /// Show the event log
+    Trace {
+        #[arg(long)]
+        last: Option<usize>,
+    },
+    /// Advance the virtual clock until the session is idle
+    Wait,
+    /// Undo the most recent undoable operation
+    Undo,
+    /// Stop the running session
+    Stop,
+    /// Render the current semantic tree as a self-contained HTML preview (Geist Light theme)
+    Preview {
+        /// Output HTML path (default: <project>/.trel/preview.html)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Open the rendered file (or the live preview URL) in the default browser
+        #[arg(long)]
+        open: bool,
+        /// Serve an interactive preview on http://127.0.0.1:<port>; clicks and typing drive the live session
+        #[arg(long)]
+        serve: bool,
+        /// Port for --serve
+        #[arg(long, default_value_t = 4173)]
+        port: u16,
+    },
+    /// Explain a diagnostic or runtime error code
+    Explain { code: String },
+    /// Describe patterns, components, actions and hooks
+    Catalog { topic: Option<String> },
+    /// Query the embedded docs
+    Docs {
+        #[command(subcommand)]
+        command: DocsCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ExpectCmd {
+    /// Evaluate a state query, e.g. 'tasks.items | any(.title == "Buy milk")'
+    State { query: String },
+    /// Assert fields of a semantic node
+    Node {
+        id: String,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        value: Option<String>,
+        #[arg(long)]
+        enabled: Option<String>,
+        #[arg(long)]
+        checked: Option<String>,
+        #[arg(long)]
+        selected: Option<String>,
+        #[arg(long)]
+        action: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DocsCmd {
+    /// Search embedded documentation; returns minimal snippets with anchors
+    Query { term: String },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    std::process::exit(run(cli));
+}
+
+fn run(cli: Cli) -> i32 {
+    let project = project::normalize_project(&cli.project);
+    let pretty = cli.pretty;
+    let json_mode = cli.json;
+    match cli.command {
+        Command::New {
+            name,
+            dir,
+            trel_path,
+        } => {
+            let dir = dir.unwrap_or_else(|| PathBuf::from(&name));
+            let default_trel = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .map(|root| root.join("crates").join("trel"))
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| ".".into());
+            let trel_path = trel_path.unwrap_or(default_trel);
+            match scaffold::scaffold(&name, &dir, &trel_path) {
+                Ok(files) => {
+                    if json_mode {
+                        let files: Vec<String> = files
+                            .iter()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .collect();
+                        project::emit(
+                            &json!({ "ok": true, "project": dir.to_string_lossy(), "files": files }),
+                            pretty,
+                        );
+                    } else {
+                        println!("created {} ({} files)", dir.display(), files.len());
+                        println!("\nnext steps:");
+                        println!("  cd {}", dir.display());
+                        println!("  trel gen");
+                        println!("  trel check");
+                        println!("  trel test");
+                        println!("  trel run --headless --detach --seed 7");
+                    }
+                    0
+                }
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    1
+                }
+            }
+        }
+        Command::Gen => project::cmd_gen(&project, json_mode, pretty),
+        Command::Check {
+            format,
+            no_cargo,
+            drift: _,
+        } => {
+            let as_json = json_mode || matches!(format, CheckFormat::Json);
+            project::cmd_check(&project, as_json, no_cargo, pretty)
+        }
+        Command::Test { args } => project::cmd_cargo_test(&project, &args, false),
+        Command::Bless { args } => project::cmd_cargo_test(&project, &args, true),
+        Command::Run {
+            headless,
+            detach,
+            seed,
+            timeout,
+        } => client::cmd_run(&project, headless, detach, seed, timeout, pretty),
+        Command::Stop => client::cmd_stop(&project, pretty),
+        Command::Preview {
+            out,
+            open,
+            serve,
+            port,
+        } => cmd_preview(&project, out, open, serve, port, pretty),
+        Command::Describe { budget } => {
+            let mut params = Map::new();
+            if let Some(budget) = budget {
+                params.insert("budget".into(), json!(budget));
+            }
+            match session_call(&project, "describe", Value::Object(params), pretty) {
+                Ok(value) => {
+                    client::emit(&value, pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Tree {
+            role,
+            label,
+            depth,
+            budget,
+            cursor,
+        } => {
+            let mut params = Map::new();
+            if let Some(v) = role {
+                params.insert("role".into(), json!(v));
+            }
+            if let Some(v) = label {
+                params.insert("label".into(), json!(v));
+            }
+            if let Some(v) = depth {
+                params.insert("depth".into(), json!(v));
+            }
+            if let Some(v) = budget {
+                params.insert("budget".into(), json!(v));
+            }
+            if let Some(v) = cursor {
+                params.insert("cursor".into(), json!(v));
+            }
+            match session_call(&project, "tree", Value::Object(params), pretty) {
+                Ok(value) => {
+                    client::emit(&value, pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Act { node, action, arg } => {
+            let mut params = Map::new();
+            params.insert("node".into(), json!(node));
+            params.insert("action".into(), json!(action));
+            if let Some(arg) = arg {
+                params.insert("arg".into(), json!(arg));
+            }
+            match session_call(&project, "act", Value::Object(params), pretty) {
+                Ok(payload) => {
+                    client::emit(&merge_ok(payload), pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Invoke { intent, input } => {
+            let input: Value = match input {
+                None => json!({}),
+                Some(raw) => match serde_json::from_str(&raw) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        client::emit_error(
+                            &json!({
+                                "code": "input/invalid",
+                                "message": format!("argument is not valid JSON: {e}"),
+                            }),
+                            pretty,
+                        );
+                        return 1;
+                    }
+                },
+            };
+            let params = json!({ "intent": intent, "input": input });
+            match session_call(&project, "invoke", params, pretty) {
+                Ok(payload) => {
+                    client::emit(&merge_ok(payload), pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Observe { since } => {
+            let params = match since {
+                Some(since) => json!({ "since": since }),
+                None => json!({}),
+            };
+            match session_call(&project, "observe", params, pretty) {
+                Ok(value) => {
+                    client::emit(&value, pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Expect { kind } => match kind {
+            ExpectCmd::State { query } => {
+                let params = json!({ "kind": "state", "query": query });
+                expect_call(&project, params, json_mode, pretty)
+            }
+            ExpectCmd::Node {
+                id,
+                role,
+                label,
+                value,
+                enabled,
+                checked,
+                selected,
+                action,
+            } => {
+                let mut checks = Map::new();
+                if let Some(v) = role {
+                    checks.insert("role".into(), json!(v));
+                }
+                if let Some(v) = label {
+                    checks.insert("label".into(), json!(v));
+                }
+                if let Some(v) = value {
+                    checks.insert("value".into(), json!(v));
+                }
+                if let Some(v) = action {
+                    checks.insert("action".into(), json!(v));
+                }
+                for (key, raw) in [
+                    ("enabled", enabled),
+                    ("checked", checked),
+                    ("selected", selected),
+                ] {
+                    if let Some(raw) = raw {
+                        match raw.parse::<bool>() {
+                            Ok(b) => {
+                                checks.insert(key.into(), json!(b));
+                            }
+                            Err(_) => {
+                                client::emit_error(
+                                    &json!({
+                                        "code": "input/invalid",
+                                        "message": format!("`--{key}` expects true or false, got `{raw}`"),
+                                    }),
+                                    pretty,
+                                );
+                                return 1;
+                            }
+                        }
+                    }
+                }
+                let params = json!({ "kind": "node", "node": id, "checks": Value::Object(checks) });
+                expect_call(&project, params, json_mode, pretty)
+            }
+        },
+        Command::Trace { last } => {
+            let params = match last {
+                Some(last) => json!({ "last": last }),
+                None => json!({}),
+            };
+            match session_call(&project, "trace", params, pretty) {
+                Ok(value) => {
+                    client::emit(&value, pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Wait => match session_call(&project, "wait", json!({}), pretty) {
+            Ok(value) => {
+                client::emit(&value, pretty);
+                0
+            }
+            Err(code) => code,
+        },
+        Command::Undo => match session_call(&project, "undo", json!({}), pretty) {
+            Ok(payload) => {
+                client::emit(&merge_ok(payload), pretty);
+                0
+            }
+            Err(code) => code,
+        },
+        Command::Explain { code } => match docs::explain_json(&code) {
+            Some(rule) => {
+                if json_mode {
+                    project::emit(&rule, pretty);
+                } else {
+                    println!("{} — {}", rule["code"].as_str().unwrap_or(""), rule["title"].as_str().unwrap_or(""));
+                    println!("\nCause:\n  {}", rule["cause"].as_str().unwrap_or(""));
+                    println!("\nFix:\n  {}", rule["fix"].as_str().unwrap_or(""));
+                    println!("\nExample:\n  {}", rule["example"].as_str().unwrap_or("").replace('\n', "\n  "));
+                    println!("\nDocs: {}", rule["docs"].as_str().unwrap_or(""));
+                }
+                0
+            }
+            None => {
+                client::emit_error(
+                    &json!({
+                        "code": "explain/unknown",
+                        "message": format!("unknown error code `{code}`; spec codes look like TREL-SPEC-0142 and can be listed with `trel explain --json TREL-SPEC-0001`"),
+                    }),
+                    pretty,
+                );
+                1
+            }
+        },
+        Command::Catalog { topic } => match docs::catalog(topic.as_deref()) {
+            Ok(value) => {
+                client::emit(&value, true);
+                0
+            }
+            Err(message) => {
+                client::emit_error(&json!({ "code": "catalog/unknown", "message": message }), pretty);
+                1
+            }
+        },
+        Command::Docs { command } => match command {
+            DocsCmd::Query { term } => {
+                client::emit(&docs::docs_query(&term), pretty);
+                0
+            }
+        },
+    }
+}
+
+fn cmd_preview(
+    project: &Path,
+    out: Option<PathBuf>,
+    open: bool,
+    serve: bool,
+    port: u16,
+    pretty: bool,
+) -> i32 {
+    if serve {
+        return serve_preview(project, port, open, pretty);
+    }
+    let snapshot = match session_call(project, "snapshot", json!({}), pretty) {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
+    let tree: trel_core::SemanticTree = match serde_json::from_value(snapshot) {
+        Ok(tree) => tree,
+        Err(error) => {
+            client::emit_error(
+                &json!({
+                    "code": "preview/invalid-tree",
+                    "message": format!("the session did not return a valid semantic tree: {error}"),
+                }),
+                pretty,
+            );
+            return 1;
+        }
+    };
+    let html = trel_render_html::render_document(&tree, &trel_render_html::RenderOptions::default());
+    let out_path = out.unwrap_or_else(|| project.join(".trel").join("preview.html"));
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    if let Err(error) = std::fs::write(&out_path, &html) {
+        eprintln!("error: cannot write {}: {error}", out_path.display());
+        return 1;
+    }
+    if open {
+        if let Err(error) = open_in_browser(&out_path) {
+            eprintln!("warning: could not open the browser automatically: {error}");
+        }
+    }
+    let rows = tree
+        .flatten()
+        .iter()
+        .filter(|(node, _)| node.role == trel_core::Role::Row)
+        .count();
+    let dialog_open = tree
+        .flatten()
+        .iter()
+        .any(|(node, _)| node.role == trel_core::Role::Dialog);
+    client::emit(
+        &json!({
+            "ok": true,
+            "out": out_path.to_string_lossy(),
+            "bytes": html.len(),
+            "rows": rows,
+            "dialog_open": dialog_open,
+        }),
+        pretty,
+    );
+    0
+}
+
+fn open_in_browser(path: &Path) -> std::io::Result<()> {
+    let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    open_target(&absolute.to_string_lossy())
+}
+
+fn open_url(url: &str) -> std::io::Result<()> {
+    open_target(url)
+}
+
+fn open_target(target: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(target)
+            .status()
+            .map(|_| ())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(target)
+            .status()
+            .map(|_| ())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .status()
+            .map(|_| ())
+    }
+}
+
+fn html_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn render_live_html(project: &Path) -> Result<String, String> {
+    let snapshot = match client::rpc(project, "snapshot", json!({})) {
+        Ok(value) => value,
+        Err(client::RpcError::Transport(message)) => return Err(message),
+        Err(client::RpcError::Structured(error)) => {
+            return Err(error
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("session error")
+                .to_string())
+        }
+    };
+    let tree: trel_core::SemanticTree =
+        serde_json::from_value(snapshot).map_err(|e| format!("invalid semantic tree: {e}"))?;
+    let options = trel_render_html::RenderOptions {
+        status: "Live session".into(),
+        footer_left: "Trel · interactive preview".into(),
+        footer_right: "Geist Light · click, type, sort — actions drive the live session".into(),
+        interactive: true,
+        ..trel_render_html::RenderOptions::default()
+    };
+    Ok(trel_render_html::render_document(&tree, &options))
+}
+
+fn http_respond(
+    stream: &mut std::net::TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+fn serve_preview(project: &Path, port: u16, open: bool, pretty: bool) -> i32 {
+    let addr = format!("127.0.0.1:{port}");
+    let listener = match std::net::TcpListener::bind(&addr) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("error: cannot bind {addr}: {error}");
+            return 1;
+        }
+    };
+    let url = format!("http://{addr}/");
+    client::emit(
+        &json!({
+            "ok": true,
+            "interactive": true,
+            "url": url,
+            "hint": "serving the live session on loopback; press Ctrl+C to stop the preview server (the session keeps running)",
+        }),
+        pretty,
+    );
+    if open {
+        if let Err(error) = open_url(&url) {
+            eprintln!("warning: could not open the browser automatically: {error}");
+        }
+    }
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let project = project.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = handle_preview_connection(stream, &project);
+        });
+    }
+    0
+}
+
+fn handle_preview_connection(
+    mut stream: std::net::TcpStream,
+    project: &Path,
+) -> std::io::Result<()> {
+    use std::io::Read;
+    use std::time::Duration;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() > 64 * 1024 {
+            return Ok(());
+        }
+    };
+    let header_text = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = header_text.split("\r\n");
+    let mut parts = lines.next().unwrap_or("").split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("/").to_string();
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((key, value)) = line.split_once(':') {
+            if key.trim().eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    body.truncate(content_length);
+
+    let path_only = path.split('?').next().unwrap_or("/");
+    match (method.as_str(), path_only) {
+        ("GET", "/") => match render_live_html(project) {
+            Ok(html) => http_respond(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes()),
+            Err(message) => {
+                let page = format!(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Trel preview offline</title></head><body style=\"font-family:ui-monospace,Menlo,monospace;padding:48px;max-width:720px;margin:0 auto\"><h1 style=\"letter-spacing:-0.03em\">Preview server cannot reach the session</h1><p>{}</p><p>Start a session first: <code>trel run --headless --detach --seed 7</code></p></body></html>",
+                    html_escape(&message)
+                );
+                http_respond(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "text/html; charset=utf-8",
+                    page.as_bytes(),
+                )
+            }
+        },
+        ("POST", "/action") => {
+            let request: Value = match serde_json::from_slice(&body) {
+                Ok(value) => value,
+                Err(error) => {
+                    let response = json!({
+                        "ok": false,
+                        "error": { "code": "preview/bad-request", "message": format!("invalid JSON: {error}") }
+                    });
+                    return http_respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        response.to_string().as_bytes(),
+                    );
+                }
+            };
+            let node = request.get("node").and_then(|v| v.as_str()).unwrap_or("");
+            let action = request.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let mut params = Map::new();
+            params.insert("node".into(), json!(node));
+            params.insert("action".into(), json!(action));
+            if let Some(arg) = request.get("arg").and_then(|v| v.as_str()) {
+                params.insert("arg".into(), json!(arg));
+            }
+            let outcome = client::rpc(project, "act", Value::Object(params));
+            let (ok, payload) = match outcome {
+                Ok(payload) => (true, payload),
+                Err(client::RpcError::Structured(error)) => (false, error),
+                Err(client::RpcError::Transport(message)) => (
+                    false,
+                    json!({ "code": "preview/session", "message": message }),
+                ),
+            };
+            let html = render_live_html(project).ok();
+            let response = if ok {
+                json!({
+                    "ok": true,
+                    "result": payload.get("result").cloned().unwrap_or(Value::Null),
+                    "observation": payload.get("observation").cloned().unwrap_or(Value::Null),
+                    "html": html,
+                })
+            } else {
+                json!({ "ok": false, "error": payload, "html": html })
+            };
+            http_respond(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                response.to_string().as_bytes(),
+            )
+        }
+        ("GET", "/favicon.ico") => http_respond(&mut stream, "204 No Content", "image/x-icon", b""),
+        _ => http_respond(&mut stream, "404 Not Found", "text/plain; charset=utf-8", b"not found"),
+    }
+}
+
+fn merge_ok(payload: Value) -> Value {
+    match payload {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            out.insert("ok".into(), Value::Bool(true));
+            for (k, v) in map {
+                out.insert(k, v);
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
+fn session_call(project: &Path, method: &str, params: Value, pretty: bool) -> Result<Value, i32> {
+    match client::rpc(project, method, params) {
+        Ok(value) => Ok(value),
+        Err(client::RpcError::Transport(message)) => {
+            eprintln!("error: {message}");
+            Err(1)
+        }
+        Err(client::RpcError::Structured(error)) => {
+            client::emit_error(&error, pretty);
+            Err(1)
+        }
+    }
+}
+
+fn expect_call(project: &Path, params: Value, json_mode: bool, pretty: bool) -> i32 {
+    match client::rpc(project, "expect", params) {
+        Ok(_) => {
+            if json_mode {
+                client::emit(&json!({ "ok": true }), pretty);
+            } else {
+                println!("ok");
+            }
+            0
+        }
+        Err(client::RpcError::Transport(message)) => {
+            eprintln!("error: {message}");
+            1
+        }
+        Err(client::RpcError::Structured(error)) => {
+            client::emit_error(&error, pretty);
+            1
+        }
+    }
+}
