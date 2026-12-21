@@ -27,8 +27,7 @@ pub const FONT_DISPLAY: &str =
     "'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif";
 pub const FONT_BODY: &str =
     "'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif";
-pub const FONT_MONO: &str =
-    "'Geist Mono', ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace";
+pub const FONT_MONO: &str = "'Geist Mono', ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace";
 
 // ---- Geometry / elevation ------------------------------------------------------------------
 pub const RADIUS_SM: &str = "6px";

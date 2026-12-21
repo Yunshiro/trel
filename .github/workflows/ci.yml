@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      # examples/tasks contains generator output (src/generated/*, tests/generated_tasks.rs)
+      # that must match `trel gen` byte-for-byte, so rustfmt is checked on the library/CLI crates.
+      - run: >-
+          cargo fmt
+          -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-spec
+          -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros
+          -p trel-cli -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+
+  msrv:
+    name: msrv (1.85)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
+
+  example-and-scaffold:
+    name: example + scaffold e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p trel-cli --locked
+      - name: Example app gate
+        working-directory: examples/tasks
+        run: |
+          ../../target/debug/trel check
+          ../../target/debug/trel test
+      - name: Scaffold e2e (`trel new`)
+        run: |
+          TRELDIR="${RUNNER_TEMP}/trel-scaffold-demo"
+          rm -rf "$TRELDIR"
+          ./target/debug/trel new demo --dir "$TRELDIR" --trel-path "$PWD/crates/trel"
+          cd "$TRELDIR"
+          "$GITHUB_WORKSPACE/target/debug/trel" gen
+          "$GITHUB_WORKSPACE/target/debug/trel" check
+          "$GITHUB_WORKSPACE/target/debug/trel" test

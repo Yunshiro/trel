@@ -12,6 +12,7 @@ pub use app::{App, AppInit};
 pub use rng::{Ctx, Principal, Rng};
 pub use session::{
     CommandRecord, EffectRecord, LogEntry, NodeCheck, OpReport, Session, TreeQuery, WaitReport,
+    MAX_LOG_ENTRIES, MAX_SNAPSHOT_HISTORY,
 };
 
 // Re-export the core types most generated code touches through the runtime prelude.

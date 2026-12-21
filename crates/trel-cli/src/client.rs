@@ -1,14 +1,35 @@
-//! Session client: `trel run` spawns the app's headless session binary, and every other
-//! session command talks JSON-over-Unix-socket to it with a per-session token.
+//! Session client: `trel run` builds and spawns the app's headless session binary, and every
+//! other session command talks JSON-over-Unix-socket to it with a per-session token.
+//!
+//! The 0.x session protocol uses Unix domain sockets (macOS / Linux). On other platforms the
+//! CLI still builds; session commands fail with a clear message instead of failing to compile.
 
 use crate::project;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
+
+#[cfg_attr(unix, allow(dead_code))]
+pub const UNIX_ONLY_MESSAGE: &str =
+    "session commands require Unix domain sockets (macOS / Linux); this platform is not \
+     supported by the 0.x session protocol. Static commands (new, gen, check, test, explain, \
+     catalog, docs) work everywhere.";
+
+#[cfg(unix)]
+const RPC_TIMEOUT_SECS: u64 = 30;
 
 pub fn emit(value: &Value, pretty: bool) {
     project::emit(value, pretty);
@@ -18,33 +39,53 @@ pub fn emit_error(error: &Value, pretty: bool) {
     emit(&json!({ "ok": false, "error": error }), pretty);
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     let ok = fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut buf))
         .is_ok();
     if !ok {
+        // Fallback for platforms without /dev/urandom (e.g. Windows): mix OS-seeded
+        // RandomState keys with time and pid so preview/session tokens stay unpredictable.
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let pid = std::process::id() as u128;
-        let mut state = now ^ (pid << 64) ^ 0x9E37_79B9_7F4A_7C15u128;
-        for slot in buf.iter_mut() {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            *slot = (state >> 33) as u8;
+        let mut out = Vec::with_capacity(bytes + 16);
+        let mut counter = 0u64;
+        while out.len() < bytes {
+            let state = RandomState::new();
+            let mut hasher = state.build_hasher();
+            hasher.write_u64(counter);
+            hasher.write_u128(now);
+            hasher.write_u128(pid);
+            out.extend_from_slice(&hasher.finish().to_le_bytes());
+            counter = counter.wrapping_add(1);
         }
+        out.truncate(bytes);
+        buf = out;
     }
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+#[cfg(unix)]
 pub fn descriptor_path(project: &Path) -> PathBuf {
     project.join(".trel").join("session.json")
 }
 
-fn read_descriptor(project: &Path) -> Result<(String, String), String> {
+#[cfg(unix)]
+struct Descriptor {
+    pid: Option<u32>,
+    socket: String,
+    token: String,
+}
+
+#[cfg(unix)]
+fn read_descriptor(project: &Path) -> Result<Descriptor, String> {
     let path = descriptor_path(project);
     let text = fs::read_to_string(&path).map_err(|_| {
         format!(
@@ -64,22 +105,79 @@ fn read_descriptor(project: &Path) -> Result<(String, String), String> {
         .and_then(|v| v.as_str())
         .ok_or("session descriptor has no token")?
         .to_string();
-    Ok((socket, token))
+    let pid = value
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    Ok(Descriptor { pid, socket, token })
 }
 
+#[cfg(unix)]
+fn cleanup_socket(path: &Path) {
+    use std::os::unix::fs::FileTypeExt;
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_socket() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn configure_timeouts(stream: &UnixStream) {
+    let timeout = Some(Duration::from_secs(RPC_TIMEOUT_SECS));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn terminate_pid(pid: u32) -> bool {
+    if pid <= 1 || pid == std::process::id() || !pid_alive(pid) {
+        return false;
+    }
+    let _ = Command::new("kill")
+        .arg("-TERM")
+        .arg(pid.to_string())
+        .status();
+    for _ in 0..20 {
+        if !pid_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = Command::new("kill")
+        .arg("-KILL")
+        .arg(pid.to_string())
+        .status();
+    true
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
 pub enum RpcError {
     Transport(String),
     Structured(Value),
 }
 
+#[cfg(unix)]
 pub fn rpc(project: &Path, method: &str, params: Value) -> Result<Value, RpcError> {
-    let (socket, token) = read_descriptor(project).map_err(RpcError::Transport)?;
-    let mut stream = UnixStream::connect(&socket).map_err(|e| {
+    let descriptor = read_descriptor(project).map_err(RpcError::Transport)?;
+    let mut stream = UnixStream::connect(&descriptor.socket).map_err(|e| {
         RpcError::Transport(format!(
-            "cannot connect to session at {socket}: {e}; is it still running? Re-run `trel run --headless --detach`"
+            "cannot connect to session at {}: {e}; is it still running? Re-run `trel run --headless --detach`",
+            descriptor.socket
         ))
     })?;
-    let request = json!({ "id": 1, "token": token, "method": method, "params": params });
+    configure_timeouts(&stream);
+    let request = json!({ "id": 1, "token": descriptor.token, "method": method, "params": params });
     writeln!(stream, "{request}")
         .map_err(|e| RpcError::Transport(format!("failed to send request: {e}")))?;
     let _ = stream.flush();
@@ -94,13 +192,19 @@ pub fn rpc(project: &Path, method: &str, params: Value) -> Result<Value, RpcErro
         Ok(response.get("result").cloned().unwrap_or(Value::Null))
     } else {
         Err(RpcError::Structured(
-            response.get("error").cloned().unwrap_or_else(|| {
-                json!({ "code": "protocol/error", "message": "unknown session error" })
-            }),
+            response.get("error").cloned().unwrap_or_else(
+                || json!({ "code": "protocol/error", "message": "unknown session error" }),
+            ),
         ))
     }
 }
 
+#[cfg(not(unix))]
+pub fn rpc(_project: &Path, _method: &str, _params: Value) -> Result<Value, RpcError> {
+    Err(RpcError::Transport(UNIX_ONLY_MESSAGE.to_string()))
+}
+
+#[cfg(unix)]
 fn tail(text: &str, max_chars: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max_chars {
@@ -110,8 +214,10 @@ fn tail(text: &str, max_chars: usize) -> String {
     }
 }
 
+#[cfg(unix)]
 fn shutdown_raw(socket: &str, token: &str) {
     if let Ok(mut stream) = UnixStream::connect(socket) {
+        configure_timeouts(&stream);
         let request = json!({ "id": 1, "token": token, "method": "shutdown", "params": {} });
         let _ = writeln!(stream, "{request}");
         let _ = stream.flush();
@@ -120,6 +226,39 @@ fn shutdown_raw(socket: &str, token: &str) {
     }
 }
 
+#[cfg(unix)]
+fn build_session_binary(project: &Path, bin: &str) -> Result<PathBuf, String> {
+    let output = Command::new("cargo")
+        .arg("build")
+        .arg("--bin")
+        .arg(bin)
+        .arg("--message-format=json-render-diagnostics")
+        .current_dir(project)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("failed to run `cargo build --bin {bin}`: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("`cargo build --bin {bin}` failed"));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut executable: Option<PathBuf> = None;
+    for line in stdout.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value.get("reason").and_then(|r| r.as_str()) != Some("compiler-artifact") {
+            continue;
+        }
+        if let Some(path) = value.get("executable").and_then(|e| e.as_str()) {
+            executable = Some(PathBuf::from(path));
+        }
+    }
+    executable
+        .ok_or_else(|| format!("`cargo build --bin {bin}` did not report an executable artifact"))
+}
+
+#[cfg(unix)]
 pub fn cmd_run(
     project: &Path,
     headless: bool,
@@ -143,14 +282,22 @@ pub fn cmd_run(
         .or_else(|| project::package_name(project))
         .unwrap_or_default();
     if bin.is_empty() {
-        eprintln!("error: set `[app] session = \"<bin name>\"` in app.toml or add a [package] to Cargo.toml");
+        eprintln!(
+            "error: set `[app] session = \"<bin name>\"` in app.toml or add a [package] to Cargo.toml"
+        );
         return 1;
     }
-    if let Ok((socket, _)) = read_descriptor(project) {
-        if UnixStream::connect(&socket).is_ok() {
-            eprintln!("error: a session is already running at {socket}; run `trel stop` first");
+    if let Ok(existing) = read_descriptor(project) {
+        if UnixStream::connect(&existing.socket).is_ok() {
+            eprintln!(
+                "error: a session is already running at {}; run `trel stop` first",
+                existing.socket
+            );
             return 1;
         }
+        // The previous session crashed or was killed: remove its stale descriptor and socket.
+        cleanup_socket(Path::new(&existing.socket));
+        let _ = fs::remove_file(descriptor_path(project));
     }
     let trel_dir = project.join(".trel");
     if let Err(e) = fs::create_dir_all(&trel_dir) {
@@ -158,6 +305,13 @@ pub fn cmd_run(
         return 1;
     }
     let log_path = trel_dir.join("session.log");
+    let executable = match build_session_binary(project, &bin) {
+        Ok(path) => path,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 1;
+        }
+    };
     let unique = random_hex(6);
     let socket_path = std::env::temp_dir().join(format!("trel-{unique}.sock"));
     let socket_str = socket_path.to_string_lossy().to_string();
@@ -176,12 +330,7 @@ pub fn cmd_run(
             return 1;
         }
     };
-    let mut child = match Command::new("cargo")
-        .arg("run")
-        .arg("--quiet")
-        .arg("--bin")
-        .arg(&bin)
-        .arg("--")
+    let mut child = match Command::new(&executable)
         .arg("--session")
         .arg("--socket")
         .arg(&socket_str)
@@ -197,7 +346,10 @@ pub fn cmd_run(
     {
         Ok(child) => child,
         Err(e) => {
-            eprintln!("error: failed to spawn `cargo run`: {e}");
+            eprintln!(
+                "error: failed to spawn session binary {}: {e}",
+                executable.display()
+            );
             return 1;
         }
     };
@@ -209,6 +361,7 @@ pub fn cmd_run(
             break;
         }
         if let Ok(Some(status)) = child.try_wait() {
+            cleanup_socket(&socket_path);
             let log = fs::read_to_string(&log_path).unwrap_or_default();
             eprintln!(
                 "error: session process exited before opening its socket ({status}). Log ({}):\n{}",
@@ -219,6 +372,8 @@ pub fn cmd_run(
         }
         if start.elapsed() > deadline {
             let _ = child.kill();
+            let _ = child.wait();
+            cleanup_socket(&socket_path);
             eprintln!(
                 "error: timed out after {timeout_secs}s waiting for {socket_str}; see {}",
                 log_path.display()
@@ -244,12 +399,22 @@ pub fn cmd_run(
             options.mode(0o600);
         }
         let mut file = options.open(&desc_path)?;
-        file.write_all(serde_json::to_string_pretty(&descriptor).unwrap_or_default().as_bytes())?;
+        file.write_all(
+            serde_json::to_string_pretty(&descriptor)
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
         file.write_all(b"\n")?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&desc_path, fs::Permissions::from_mode(0o600))?;
+        }
         Ok(())
     })();
     if let Err(e) = write_result {
         shutdown_raw(&socket_str, &token);
+        let _ = child.kill();
+        cleanup_socket(&socket_path);
         eprintln!("error: cannot write {}: {e}", desc_path.display());
         return 1;
     }
@@ -266,21 +431,64 @@ pub fn cmd_run(
     0
 }
 
+#[cfg(not(unix))]
+pub fn cmd_run(
+    _project: &Path,
+    _headless: bool,
+    _detach: bool,
+    _seed: u64,
+    _timeout_secs: u64,
+    _pretty: bool,
+) -> i32 {
+    eprintln!("error: {UNIX_ONLY_MESSAGE}");
+    1
+}
+
+#[cfg(unix)]
 pub fn cmd_stop(project: &Path, pretty: bool) -> i32 {
+    let descriptor = match read_descriptor(project) {
+        Ok(descriptor) => descriptor,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 1;
+        }
+    };
     match rpc(project, "shutdown", json!({})) {
         Ok(_) => {
             let _ = fs::remove_file(descriptor_path(project));
+            cleanup_socket(Path::new(&descriptor.socket));
             emit(&json!({ "ok": true, "stopped": true }), pretty);
             0
         }
         Err(RpcError::Transport(message)) => {
+            let killed = descriptor.pid.map(terminate_pid).unwrap_or(false);
             let _ = fs::remove_file(descriptor_path(project));
-            eprintln!("error: {message}");
-            1
+            cleanup_socket(Path::new(&descriptor.socket));
+            if killed {
+                emit(
+                    &json!({
+                        "ok": true,
+                        "stopped": true,
+                        "forced": true,
+                        "pid": descriptor.pid,
+                    }),
+                    pretty,
+                );
+                0
+            } else {
+                eprintln!("error: {message}");
+                1
+            }
         }
         Err(RpcError::Structured(error)) => {
             emit_error(&error, pretty);
             1
         }
     }
+}
+
+#[cfg(not(unix))]
+pub fn cmd_stop(_project: &Path, _pretty: bool) -> i32 {
+    eprintln!("error: {UNIX_ONLY_MESSAGE}");
+    1
 }

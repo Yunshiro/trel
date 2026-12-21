@@ -101,10 +101,7 @@ impl TasksIntent {
         match name {
             "tasks_create" => {
                 let title = params::req_str(input, "title")?;
-                let priority = match params::opt_enum(input, "priority", Priority::parse, Priority::allowed())? {
-                    Some(value) => value,
-                    None => Priority::default(),
-                };
+                let priority = params::opt_enum(input, "priority", Priority::parse, Priority::allowed())?.unwrap_or_default();
                 let due = params::opt_date(input, "due")?;
                 Ok(TasksIntent::Create { title: title, priority: priority, due: due })
             }
@@ -303,7 +300,7 @@ impl TasksState {
                 self.next_toast_id += 1;
                 let toast_id = self.next_toast_id;
                 let message = if targets.len() == 1 {
-                    format!("Deleted 1 task")
+                    "Deleted 1 task".to_string()
                 } else {
                     format!("Deleted {} tasks", targets.len())
                 };

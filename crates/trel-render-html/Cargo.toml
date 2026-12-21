@@ -3,7 +3,16 @@ name = "trel-render-html"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Render Trel semantic trees to self-contained HTML/CSS previews."
+keywords = ["ui", "html", "renderer", "preview", "semantic"]
+categories = ["gui", "web-programming"]
 
 [dependencies]
 trel-core.workspace = true
 trel-theme.workspace = true
+
+[lints]
+workspace = true

@@ -108,10 +108,8 @@ pub fn explain_json(code: &str) -> Option<Value> {
             "docs": format!("trel://diagnostics/{}", rule.code),
         }));
     }
-    RUNTIME_RULES
-        .iter()
-        .find(|(c, _, _, _, _)| *c == code)
-        .map(|(c, title, cause, fix, example)| {
+    RUNTIME_RULES.iter().find(|(c, _, _, _, _)| *c == code).map(
+        |(c, title, cause, fix, example)| {
             json!({
                 "code": c,
                 "title": title,
@@ -120,7 +118,8 @@ pub fn explain_json(code: &str) -> Option<Value> {
                 "example": example,
                 "docs": format!("trel://diagnostics/{c}"),
             })
-        })
+        },
+    )
 }
 
 pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
@@ -242,7 +241,7 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "observations",
         "Observation and revisions",
         "observe rev delta since changed added removed rows_added",
-        "Every successful transition increments `rev` and records the semantic tree. `trel observe --since <rev>` returns `added`, `removed` and `changed` node ids since that revision. `invoke`/`act` responses include `observation.delta` with tree changes merged with domain deltas such as `rows_added`, `rows_updated`, `rows_removed`.",
+        "Every successful transition increments `rev` and records the semantic tree. `trel observe --since <rev>` returns `added`, `removed` and `changed` node ids since that revision (the most recent 256 revisions are retained; older revs fail with `validation/invalid`). `invoke`/`act` responses include `observation.delta` with tree changes merged with domain deltas such as `rows_added`, `rows_updated`, `rows_removed`.",
     ),
     (
         "table",
@@ -290,7 +289,7 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "preview",
         "Visual HTML preview",
         "preview html visual design screenshot theme geist button input table dialog toast switch radio tag progress spinner skeleton avatar tabs banner card icon drawer tooltip scrollbar empty",
-        "`trel preview [--out FILE] [--open]` snapshots the running session's semantic tree and renders it as a self-contained HTML page styled with the built-in Geist Light design tokens (trel-theme + trel-render-html). Components: buttons (primary/secondary/small/disabled/loading), icon buttons (primary/ghost/sm/lg/busy + hover tooltips), text inputs, textarea, selects, checkboxes, radios, switches, tags, avatars, progress, spinners, skeletons, scrollbars, tabs, banners, tooltips, cards, empty state, table (sortable headers, badges, inline edit, empty state), dialog, drawer and toast. `trel preview --serve [--port 4173] [--open]` starts a loopback HTTP server with an interactive page: clicking buttons, icon buttons, rows, checkboxes, sortable headers, filter/enum comboboxes, inline-editing cells, typing in dialog fields and dismissing the toast all send semantic actions to the running session (POST /action -> act -> fresh semantic tree -> HTML morph), so the browser is a real client of the same state machine. `cargo run -p trel-render-html --example gallery -- <out.html>` renders the full component gallery; add `--drawer <out.html>` for a Tasks screen with the drawer open. The GPU renderer and PNG golden images are not part of this MVP.",
+        "`trel preview [--out FILE] [--open]` snapshots the running session's semantic tree and renders it as a self-contained HTML page styled with the built-in Geist Light design tokens (trel-theme + trel-render-html). Components: buttons (primary/secondary/small/disabled/loading), icon buttons (primary/ghost/sm/lg/busy + hover tooltips), text inputs, textarea, selects, checkboxes, radios, switches, tags, avatars, progress, spinners, skeletons, scrollbars, tabs, banners, tooltips, cards, empty state, table (sortable headers, badges, inline edit, empty state), dialog, drawer and toast. `trel preview --serve [--port 4173] [--open]` (Unix only) starts a loopback HTTP server with an interactive page: clicking buttons, icon buttons, rows, checkboxes, sortable headers, filter/enum comboboxes, inline-editing cells, typing in dialog fields and dismissing the toast all send semantic actions to the running session (POST /action -> act -> fresh semantic tree -> HTML morph) using a per-process token, same-origin checks and a request size limit, so the browser is a real client of the same state machine. `cargo run -p trel-render-html --example gallery -- <out.html>` renders the full component gallery; add `--drawer <out.html>` for a Tasks screen with the drawer open. The GPU renderer and PNG golden images are not part of this MVP.",
     ),
 ];
 

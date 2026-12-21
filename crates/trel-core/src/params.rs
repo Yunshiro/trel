@@ -21,10 +21,9 @@ pub fn req_str(input: &Value, key: &str) -> Result<String, UserError> {
     match present(input, key) {
         Some(Value::String(s)) => Ok(s.clone()),
         Some(other) => Err(type_err(key, "a string", other)),
-        None => Err(UserError::invalid_input(format!(
-            "missing required field `{key}`"
-        ))
-        .with_field(key)),
+        None => {
+            Err(UserError::invalid_input(format!("missing required field `{key}`")).with_field(key))
+        }
     }
 }
 
@@ -41,19 +40,20 @@ pub fn req_uuid(input: &Value, key: &str) -> Result<Uuid, UserError> {
         Some(Value::String(s)) => Uuid::parse_str(s)
             .ok_or_else(|| type_err(key, "a UUID string", &Value::String(s.clone()))),
         Some(other) => Err(type_err(key, "a UUID string", other)),
-        None => Err(UserError::invalid_input(format!(
-            "missing required field `{key}`"
-        ))
-        .with_field(key)),
+        None => {
+            Err(UserError::invalid_input(format!("missing required field `{key}`")).with_field(key))
+        }
     }
 }
 
 pub fn opt_uuid(input: &Value, key: &str) -> Result<Option<Uuid>, UserError> {
     match present(input, key) {
         None => Ok(None),
-        Some(Value::String(s)) => Ok(Some(
-            Uuid::parse_str(s).ok_or_else(|| type_err(key, "a UUID string", &Value::String(s.clone())))?,
-        )),
+        Some(Value::String(s)) => {
+            Ok(Some(Uuid::parse_str(s).ok_or_else(|| {
+                type_err(key, "a UUID string", &Value::String(s.clone()))
+            })?))
+        }
         Some(other) => Err(type_err(key, "a UUID string", other)),
     }
 }
@@ -65,10 +65,8 @@ pub fn req_uuid_list(input: &Value, key: &str) -> Result<Vec<Uuid>, UserError> {
             for (i, item) in items.iter().enumerate() {
                 match item {
                     Value::String(s) => out.push(Uuid::parse_str(s).ok_or_else(|| {
-                        UserError::invalid_input(format!(
-                            "`{key}[{i}]` must be a UUID string"
-                        ))
-                        .with_field(key)
+                        UserError::invalid_input(format!("`{key}[{i}]` must be a UUID string"))
+                            .with_field(key)
                     })?),
                     other => return Err(type_err(key, "an array of UUID strings", other)),
                 }
@@ -76,10 +74,9 @@ pub fn req_uuid_list(input: &Value, key: &str) -> Result<Vec<Uuid>, UserError> {
             Ok(out)
         }
         Some(other) => Err(type_err(key, "an array of UUID strings", other)),
-        None => Err(UserError::invalid_input(format!(
-            "missing required field `{key}`"
-        ))
-        .with_field(key)),
+        None => {
+            Err(UserError::invalid_input(format!("missing required field `{key}`")).with_field(key))
+        }
     }
 }
 
@@ -110,23 +107,30 @@ pub fn opt_bool_patch(input: &Value, key: &str) -> Result<Option<Option<bool>>, 
 
 pub fn req_date(input: &Value, key: &str) -> Result<Date, UserError> {
     match present(input, key) {
-        Some(Value::String(s)) => {
-            Date::parse(s).ok_or_else(|| type_err(key, "a date in YYYY-MM-DD format", &Value::String(s.clone())))
-        }
+        Some(Value::String(s)) => Date::parse(s).ok_or_else(|| {
+            type_err(
+                key,
+                "a date in YYYY-MM-DD format",
+                &Value::String(s.clone()),
+            )
+        }),
         Some(other) => Err(type_err(key, "a date string (YYYY-MM-DD)", other)),
-        None => Err(UserError::invalid_input(format!(
-            "missing required field `{key}`"
-        ))
-        .with_field(key)),
+        None => {
+            Err(UserError::invalid_input(format!("missing required field `{key}`")).with_field(key))
+        }
     }
 }
 
 pub fn opt_date(input: &Value, key: &str) -> Result<Option<Date>, UserError> {
     match present(input, key) {
         None => Ok(None),
-        Some(Value::String(s)) => Ok(Some(
-            Date::parse(s).ok_or_else(|| type_err(key, "a date in YYYY-MM-DD format", &Value::String(s.clone())))?,
-        )),
+        Some(Value::String(s)) => Ok(Some(Date::parse(s).ok_or_else(|| {
+            type_err(
+                key,
+                "a date in YYYY-MM-DD format",
+                &Value::String(s.clone()),
+            )
+        })?)),
         Some(other) => Err(type_err(key, "a date string (YYYY-MM-DD)", other)),
     }
 }
@@ -137,7 +141,11 @@ pub fn opt_date_patch(input: &Value, key: &str) -> Result<Option<Option<Date>>, 
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
         Some(Value::String(s)) => Ok(Some(Some(Date::parse(s).ok_or_else(|| {
-            type_err(key, "a date in YYYY-MM-DD format", &Value::String(s.clone()))
+            type_err(
+                key,
+                "a date in YYYY-MM-DD format",
+                &Value::String(s.clone()),
+            )
         })?))),
         Some(other) => Err(type_err(key, "a date string or null", other)),
     }
@@ -154,10 +162,9 @@ pub fn req_enum<T>(
             UserError::invalid_input(format!("`{key}` must be one of: {allowed}")).with_field(key)
         }),
         Some(other) => Err(type_err(key, "a string", other)),
-        None => Err(UserError::invalid_input(format!(
-            "missing required field `{key}`"
-        ))
-        .with_field(key)),
+        None => {
+            Err(UserError::invalid_input(format!("missing required field `{key}`")).with_field(key))
+        }
     }
 }
 
@@ -187,7 +194,8 @@ pub fn opt_enum_patch<T>(
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
         Some(Value::String(s)) => parse(s).map(|v| Some(Some(v))).ok_or_else(|| {
-            UserError::invalid_input(format!("`{key}` must be one of: {allowed}, or null")).with_field(key)
+            UserError::invalid_input(format!("`{key}` must be one of: {allowed}, or null"))
+                .with_field(key)
         }),
         Some(other) => Err(type_err(key, "a string or null", other)),
     }

@@ -48,9 +48,7 @@ impl App for CounterApp {
                 .action(Action::SetText),
         ];
         if let Some(toast) = &self.toast {
-            children.push(
-                Node::new("toast", Role::Toast, toast.clone()).action(Action::Click),
-            );
+            children.push(Node::new("toast", Role::Toast, toast.clone()).action(Action::Click));
         }
         SemanticTree::new(Node::new("app", Role::Window, "Counter").children(children))
     }
@@ -108,7 +106,12 @@ impl App for CounterApp {
         ]
     }
 
-    fn invoke(&mut self, intent: &str, input: Value, _cx: &mut Ctx) -> Result<TransitionOutcome, UserError> {
+    fn invoke(
+        &mut self,
+        intent: &str,
+        input: Value,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
         match intent {
             "inc" => {
                 let by = input.get("by").and_then(|v| v.as_i64()).unwrap_or(1);
@@ -123,11 +126,14 @@ impl App for CounterApp {
                 self.timer_id += 1;
                 let timer_id = self.timer_id;
                 self.toast = Some(message);
-                Ok(TransitionOutcome::ok(json!({ "timer": timer_id }))
-                    .with_effect(Effect::Timer {
-                        name: format!("clear:{timer_id}"),
-                        after_ms: 1000,
-                    }))
+                Ok(
+                    TransitionOutcome::ok(json!({ "timer": timer_id })).with_effect(
+                        Effect::Timer {
+                            name: format!("clear:{timer_id}"),
+                            after_ms: 1000,
+                        },
+                    ),
+                )
             }
             "fail" => {
                 self.count += 100; // must be rolled back by the runtime
@@ -137,7 +143,13 @@ impl App for CounterApp {
         }
     }
 
-    fn act(&mut self, node: &str, action: Action, arg: Option<&str>, _cx: &mut Ctx) -> Result<TransitionOutcome, UserError> {
+    fn act(
+        &mut self,
+        node: &str,
+        action: Action,
+        arg: Option<&str>,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
         match (node, action) {
             ("button/inc", Action::Click) => Ok(self.increment(1)),
             ("toast", Action::Click) => {
@@ -153,7 +165,11 @@ impl App for CounterApp {
         }
     }
 
-    fn on_event(&mut self, event: HostEvent, _cx: &mut Ctx) -> Result<TransitionOutcome, UserError> {
+    fn on_event(
+        &mut self,
+        event: HostEvent,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
         let HostEvent::TimerFired { name } = event;
         if name == format!("clear:{}", self.timer_id) {
             self.toast = None;
@@ -181,7 +197,9 @@ fn invoke_validates_schema_and_applies_defaults() {
     let err = s.invoke("inc", json!({ "by": 0 })).unwrap_err();
     assert_eq!(err.code, "input/invalid");
 
-    let err = s.invoke("inc", json!({ "by": 2, "extra": true })).unwrap_err();
+    let err = s
+        .invoke("inc", json!({ "by": 2, "extra": true }))
+        .unwrap_err();
     assert_eq!(err.code, "input/invalid");
 
     let err = s.invoke("nope", json!({})).unwrap_err();
@@ -251,7 +269,11 @@ fn observe_reports_tree_changes_since_a_revision() {
     s.invoke("inc", json!({ "by": 1 })).unwrap();
     let since_one = s.observe(Some(1)).unwrap();
     assert_eq!(since_one["rev"], 2);
-    assert!(since_one["changed"].as_array().unwrap().iter().any(|v| v == "label"));
+    assert!(since_one["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "label"));
 
     // Since the current revision there is nothing new.
     let empty = s.observe(Some(2)).unwrap();
@@ -262,9 +284,32 @@ fn observe_reports_tree_changes_since_a_revision() {
     // Omitting `since` diffs against the previous transition.
     let last = s.observe(None).unwrap();
     assert_eq!(last["rev"], 2);
-    assert!(last["changed"].as_array().unwrap().iter().any(|v| v == "label"));
+    assert!(last["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "label"));
 
     assert_eq!(s.observe(Some(99)).unwrap_err().code, "validation/invalid");
+}
+
+#[test]
+fn observation_history_is_bounded() {
+    let mut s = session(7);
+    let total = MAX_SNAPSHOT_HISTORY + 10;
+    for _ in 0..total {
+        s.invoke("inc", json!({})).unwrap();
+    }
+    assert_eq!(s.rev(), total as u64);
+    assert!(s.tree_at(0).is_none());
+    let oldest = s.rev() - MAX_SNAPSHOT_HISTORY as u64 + 1;
+    assert!(s.tree_at(oldest).is_some());
+    assert!(s.tree_at(s.rev()).is_some());
+    let error = s.observe(Some(0)).unwrap_err();
+    assert_eq!(error.code, "validation/invalid");
+    assert!(error.message.contains("no longer retained"));
+    // The default (no `since`) diff still compares against the previous revision.
+    assert_eq!(s.observe(None).unwrap()["rev"], total as u64);
 }
 
 #[test]
@@ -273,7 +318,13 @@ fn timers_run_on_the_virtual_clock() {
     let report = s.invoke("notify", json!({ "message": "saved" })).unwrap();
     assert_eq!(report.effects.len(), 1);
     assert_eq!(report.effects[0].status, "scheduled");
-    assert_eq!(report.effects[0].effect, Effect::Timer { name: "clear:1".into(), after_ms: 1000 });
+    assert_eq!(
+        report.effects[0].effect,
+        Effect::Timer {
+            name: "clear:1".into(),
+            after_ms: 1000
+        }
+    );
     assert_eq!(s.clock_ms(), 0);
     assert_eq!(s.pending_timers(), 1);
     assert!(s.tree().find("toast").is_some());
@@ -348,7 +399,10 @@ fn describe_and_tree_respect_budgets() {
 
     let trimmed = s.describe(Some(8));
     assert_eq!(trimmed["truncated"], true);
-    assert!(serde_json::to_string(&trimmed).unwrap().len() < serde_json::to_string(&full).unwrap().len());
+    assert!(
+        serde_json::to_string(&trimmed).unwrap().len()
+            < serde_json::to_string(&full).unwrap().len()
+    );
 
     let buttons = s
         .query_tree(&TreeQuery {
@@ -412,7 +466,9 @@ fn expect_node_checks_fields() {
     assert_eq!(err.code, "expect/failed");
     assert_eq!(err.details.unwrap()["actual"], "2");
     assert_eq!(
-        s.expect_node("ghost", &NodeCheck::default()).unwrap_err().code,
+        s.expect_node("ghost", &NodeCheck::default())
+            .unwrap_err()
+            .code,
         "node/unknown"
     );
 }
@@ -457,7 +513,13 @@ fn state_query_language() {
     assert_eq!(eval("tasks.missing == 1").unwrap_err().code, "expect/query");
     assert_eq!(eval("tasks.total ~ 3").unwrap_err().code, "expect/query");
     assert_eq!(eval("tasks.total >").unwrap_err().code, "expect/query");
-    assert_eq!(eval("tasks.total < \"a\"").unwrap_err().code, "expect/query");
-    assert_eq!(eval("tasks.total == 3 extra").unwrap_err().code, "expect/query");
+    assert_eq!(
+        eval("tasks.total < \"a\"").unwrap_err().code,
+        "expect/query"
+    );
+    assert_eq!(
+        eval("tasks.total == 3 extra").unwrap_err().code,
+        "expect/query"
+    );
     assert_eq!(eval("").unwrap_err().code, "expect/query");
 }

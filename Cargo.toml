@@ -3,10 +3,18 @@ resolver = "2"
 members = ["crates/*", "examples/tasks"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.80"
+rust-version = "1.85"
+repository = "https://github.com/Yunshiro/trel"
+homepage = "https://github.com/Yunshiro/trel"
+
+[workspace.lints.clippy]
+# `UserError` is 144 bytes by design; boxing it would change every generated hook signature.
+result_large_err = "allow"
+# Generated code constructs struct literals with explicit field names.
+redundant_field_names = "allow"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -18,13 +26,13 @@ syn = { version = "2", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
 
-trel = { path = "crates/trel" }
-trel-core = { path = "crates/trel-core" }
-trel-theme = { path = "crates/trel-theme" }
-trel-render-html = { path = "crates/trel-render-html" }
-trel-spec = { path = "crates/trel-spec" }
-trel-codegen = { path = "crates/trel-codegen" }
-trel-runtime = { path = "crates/trel-runtime" }
-trel-test = { path = "crates/trel-test" }
-trel-proto = { path = "crates/trel-proto" }
-trel-macros = { path = "crates/trel-macros" }
+trel = { version = "0.1.0", path = "crates/trel" }
+trel-core = { version = "0.1.0", path = "crates/trel-core" }
+trel-theme = { version = "0.1.0", path = "crates/trel-theme" }
+trel-render-html = { version = "0.1.0", path = "crates/trel-render-html" }
+trel-spec = { version = "0.1.0", path = "crates/trel-spec" }
+trel-codegen = { version = "0.1.0", path = "crates/trel-codegen" }
+trel-runtime = { version = "0.1.0", path = "crates/trel-runtime" }
+trel-test = { version = "0.1.0", path = "crates/trel-test" }
+trel-proto = { version = "0.1.0", path = "crates/trel-proto" }
+trel-macros = { version = "0.1.0", path = "crates/trel-macros" }

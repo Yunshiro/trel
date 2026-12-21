@@ -41,8 +41,8 @@ enum Command {
         /// Target directory (default: ./<name>)
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Local path to the trel facade crate for development (default: git dependency on
-        /// https://github.com/Yunshiro/trel.git)
+        /// Local path to the trel facade crate for development (default: crates.io version
+        /// matching this CLI)
         #[arg(long)]
         trel_path: Option<String>,
     },
@@ -440,10 +440,17 @@ fn run(cli: Cli) -> i32 {
                 if json_mode {
                     project::emit(&rule, pretty);
                 } else {
-                    println!("{} — {}", rule["code"].as_str().unwrap_or(""), rule["title"].as_str().unwrap_or(""));
+                    println!(
+                        "{} — {}",
+                        rule["code"].as_str().unwrap_or(""),
+                        rule["title"].as_str().unwrap_or("")
+                    );
                     println!("\nCause:\n  {}", rule["cause"].as_str().unwrap_or(""));
                     println!("\nFix:\n  {}", rule["fix"].as_str().unwrap_or(""));
-                    println!("\nExample:\n  {}", rule["example"].as_str().unwrap_or("").replace('\n', "\n  "));
+                    println!(
+                        "\nExample:\n  {}",
+                        rule["example"].as_str().unwrap_or("").replace('\n', "\n  ")
+                    );
                     println!("\nDocs: {}", rule["docs"].as_str().unwrap_or(""));
                 }
                 0
@@ -465,7 +472,10 @@ fn run(cli: Cli) -> i32 {
                 0
             }
             Err(message) => {
-                client::emit_error(&json!({ "code": "catalog/unknown", "message": message }), pretty);
+                client::emit_error(
+                    &json!({ "code": "catalog/unknown", "message": message }),
+                    pretty,
+                );
                 1
             }
         },
@@ -506,7 +516,8 @@ fn cmd_preview(
             return 1;
         }
     };
-    let html = trel_render_html::render_document(&tree, &trel_render_html::RenderOptions::default());
+    let html =
+        trel_render_html::render_document(&tree, &trel_render_html::RenderOptions::default());
     let out_path = out.unwrap_or_else(|| project.join(".trel").join("preview.html"));
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -549,6 +560,7 @@ fn open_in_browser(path: &Path) -> std::io::Result<()> {
     open_target(&absolute.to_string_lossy())
 }
 
+#[cfg(unix)]
 fn open_url(url: &str) -> std::io::Result<()> {
     open_target(url)
 }
@@ -578,6 +590,10 @@ fn open_target(target: &str) -> std::io::Result<()> {
     }
 }
 
+#[cfg(unix)]
+const MAX_PREVIEW_BODY: usize = 256 * 1024;
+
+#[cfg(unix)]
 fn html_escape(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -586,7 +602,34 @@ fn html_escape(input: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn render_live_html(project: &Path) -> Result<String, String> {
+#[cfg(unix)]
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[cfg(unix)]
+fn host_allowed(host: &str, allowed: &[String]) -> bool {
+    allowed
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(host))
+}
+
+#[cfg(unix)]
+fn origin_allowed(origin: &str, allowed: &[String]) -> bool {
+    allowed
+        .iter()
+        .any(|host| format!("http://{host}").eq_ignore_ascii_case(origin))
+}
+
+#[cfg(unix)]
+fn render_live_html(project: &Path, token: &str) -> Result<String, String> {
     let snapshot = match client::rpc(project, "snapshot", json!({})) {
         Ok(value) => value,
         Err(client::RpcError::Transport(message)) => return Err(message),
@@ -605,11 +648,13 @@ fn render_live_html(project: &Path) -> Result<String, String> {
         footer_left: "Trel · interactive preview".into(),
         footer_right: "Geist Light · click, type, sort — actions drive the live session".into(),
         interactive: true,
+        preview_token: Some(token.to_string()),
         ..trel_render_html::RenderOptions::default()
     };
     Ok(trel_render_html::render_document(&tree, &options))
 }
 
+#[cfg(unix)]
 fn http_respond(
     stream: &mut std::net::TcpStream,
     status: &str,
@@ -619,13 +664,36 @@ fn http_respond(
     use std::io::Write;
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(body)?;
     stream.flush()
 }
 
+#[cfg(unix)]
+fn preview_json_error(
+    stream: &mut std::net::TcpStream,
+    status: &str,
+    code: &str,
+    message: &str,
+) -> std::io::Result<()> {
+    let response = json!({ "ok": false, "error": { "code": code, "message": message } });
+    http_respond(
+        stream,
+        status,
+        "application/json; charset=utf-8",
+        response.to_string().as_bytes(),
+    )
+}
+
+#[cfg(not(unix))]
+fn serve_preview(_project: &Path, _port: u16, _open: bool, _pretty: bool) -> i32 {
+    eprintln!("error: `trel preview --serve` requires Unix domain sockets (macOS / Linux)");
+    1
+}
+
+#[cfg(unix)]
 fn serve_preview(project: &Path, port: u16, open: bool, pretty: bool) -> i32 {
     let addr = format!("127.0.0.1:{port}");
     let listener = match std::net::TcpListener::bind(&addr) {
@@ -635,13 +703,15 @@ fn serve_preview(project: &Path, port: u16, open: bool, pretty: bool) -> i32 {
             return 1;
         }
     };
-    let url = format!("http://{addr}/");
+    let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    let url = format!("http://127.0.0.1:{bound_port}/");
+    let token = client::random_hex(24);
     client::emit(
         &json!({
             "ok": true,
             "interactive": true,
             "url": url,
-            "hint": "serving the live session on loopback; press Ctrl+C to stop the preview server (the session keeps running)",
+            "hint": "serving the live session on loopback; actions require the page's per-process token and same-origin requests; press Ctrl+C to stop (the session keeps running)",
         }),
         pretty,
     );
@@ -650,23 +720,34 @@ fn serve_preview(project: &Path, port: u16, open: bool, pretty: bool) -> i32 {
             eprintln!("warning: could not open the browser automatically: {error}");
         }
     }
+    let allowed_hosts = vec![
+        format!("127.0.0.1:{bound_port}"),
+        format!("localhost:{bound_port}"),
+    ];
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let project = project.to_path_buf();
+        let token = token.clone();
+        let allowed_hosts = allowed_hosts.clone();
         std::thread::spawn(move || {
-            let _ = handle_preview_connection(stream, &project);
+            let _ = handle_preview_connection(stream, &project, &token, &allowed_hosts);
         });
     }
     0
 }
 
+#[cfg(unix)]
 fn handle_preview_connection(
     mut stream: std::net::TcpStream,
     project: &Path,
+    token: &str,
+    allowed_hosts: &[String],
 ) -> std::io::Result<()> {
+    use std::collections::HashMap;
     use std::io::Read;
     use std::time::Duration;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let header_end = loop {
@@ -687,13 +768,33 @@ fn handle_preview_connection(
     let mut parts = lines.next().unwrap_or("").split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("/").to_string();
-    let mut content_length = 0usize;
+    let mut headers: HashMap<String, String> = HashMap::new();
     for line in lines {
         if let Some((key, value)) = line.split_once(':') {
-            if key.trim().eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse().unwrap_or(0);
-            }
+            headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
         }
+    }
+    let content_length = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if content_length > MAX_PREVIEW_BODY {
+        return preview_json_error(
+            &mut stream,
+            "413 Payload Too Large",
+            "preview/too-large",
+            "request body exceeds 256 KiB",
+        );
+    }
+    // Reject DNS-rebinding / non-loopback Host headers before touching the session.
+    let host = headers.get("host").map(String::as_str).unwrap_or("");
+    if !host_allowed(host, allowed_hosts) {
+        return preview_json_error(
+            &mut stream,
+            "403 Forbidden",
+            "preview/forbidden-host",
+            "preview requests must target the loopback address printed by `trel preview --serve`",
+        );
     }
     let mut body = buf[header_end + 4..].to_vec();
     while body.len() < content_length {
@@ -702,13 +803,26 @@ fn handle_preview_connection(
             break;
         }
         body.extend_from_slice(&tmp[..n]);
+        if body.len() > MAX_PREVIEW_BODY {
+            return preview_json_error(
+                &mut stream,
+                "413 Payload Too Large",
+                "preview/too-large",
+                "request body exceeds 256 KiB",
+            );
+        }
     }
     body.truncate(content_length);
 
     let path_only = path.split('?').next().unwrap_or("/");
     match (method.as_str(), path_only) {
-        ("GET", "/") => match render_live_html(project) {
-            Ok(html) => http_respond(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes()),
+        ("GET", "/") => match render_live_html(project, token) {
+            Ok(html) => http_respond(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+            ),
             Err(message) => {
                 let page = format!(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Trel preview offline</title></head><body style=\"font-family:ui-monospace,Menlo,monospace;padding:48px;max-width:720px;margin:0 auto\"><h1 style=\"letter-spacing:-0.03em\">Preview server cannot reach the session</h1><p>{}</p><p>Start a session first: <code>trel run --headless --detach --seed 7</code></p></body></html>",
@@ -723,6 +837,40 @@ fn handle_preview_connection(
             }
         },
         ("POST", "/action") => {
+            let content_type_ok = headers
+                .get("content-type")
+                .map(|v| v.to_ascii_lowercase().starts_with("application/json"))
+                .unwrap_or(false);
+            if !content_type_ok {
+                return preview_json_error(
+                    &mut stream,
+                    "415 Unsupported Media Type",
+                    "preview/unsupported-media-type",
+                    "POST /action requires Content-Type: application/json",
+                );
+            }
+            if let Some(origin) = headers.get("origin") {
+                if !origin_allowed(origin, allowed_hosts) {
+                    return preview_json_error(
+                        &mut stream,
+                        "403 Forbidden",
+                        "preview/forbidden-origin",
+                        "cross-origin preview actions are not allowed",
+                    );
+                }
+            }
+            let provided = headers
+                .get("x-trel-preview-token")
+                .map(String::as_str)
+                .unwrap_or("");
+            if !constant_time_eq(provided.as_bytes(), token.as_bytes()) {
+                return preview_json_error(
+                    &mut stream,
+                    "403 Forbidden",
+                    "preview/unauthorized",
+                    "missing or invalid preview token; reload the page served by `trel preview --serve`",
+                );
+            }
             let request: Value = match serde_json::from_slice(&body) {
                 Ok(value) => value,
                 Err(error) => {
@@ -755,7 +903,7 @@ fn handle_preview_connection(
                     json!({ "code": "preview/session", "message": message }),
                 ),
             };
-            let html = render_live_html(project).ok();
+            let html = render_live_html(project, token).ok();
             let response = if ok {
                 json!({
                     "ok": true,
@@ -774,7 +922,12 @@ fn handle_preview_connection(
             )
         }
         ("GET", "/favicon.ico") => http_respond(&mut stream, "204 No Content", "image/x-icon", b""),
-        _ => http_respond(&mut stream, "404 Not Found", "text/plain; charset=utf-8", b"not found"),
+        _ => http_respond(
+            &mut stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            b"not found",
+        ),
     }
 }
 
@@ -803,6 +956,26 @@ fn session_call(project: &Path, method: &str, params: Value, pretty: bool) -> Re
             client::emit_error(&error, pretty);
             Err(1)
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod preview_tests {
+    use super::{constant_time_eq, host_allowed, origin_allowed};
+
+    #[test]
+    fn preview_rejects_foreign_hosts_origins_and_bad_tokens() {
+        let allowed = vec!["127.0.0.1:4173".to_string(), "localhost:4173".to_string()];
+        assert!(host_allowed("127.0.0.1:4173", &allowed));
+        assert!(host_allowed("LOCALHOST:4173", &allowed));
+        assert!(!host_allowed("evil.example:4173", &allowed));
+        assert!(!host_allowed("127.0.0.1:9999", &allowed));
+        assert!(origin_allowed("http://127.0.0.1:4173", &allowed));
+        assert!(!origin_allowed("http://evil.example", &allowed));
+        assert!(!origin_allowed("https://127.0.0.1:4173", &allowed));
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secrex"));
+        assert!(!constant_time_eq(b"secret", b"secre"));
     }
 }
 

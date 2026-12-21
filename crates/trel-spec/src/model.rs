@@ -25,7 +25,7 @@ impl Spec {
         self.dialogs.values().next()
     }
 
-    pub fn intents_for(&self, screen: &str) -> Option<&[ (String, IntentDecl) ]> {
+    pub fn intents_for(&self, screen: &str) -> Option<&[(String, IntentDecl)]> {
         self.patterns.get(screen).map(|p| p.intents.as_slice())
     }
 
@@ -117,7 +117,9 @@ impl FieldType {
             let (min_part, max_part) = inner
                 .split_once("..=")
                 .or_else(|| inner.split_once(".."))
-                .ok_or_else(|| "expected `Text(min..=max)`, `Text(min..)` or `Text(..=max)`".to_string())?;
+                .ok_or_else(|| {
+                "expected `Text(min..=max)`, `Text(min..)` or `Text(..=max)`".to_string()
+            })?;
             let inclusive = inner.contains("..=");
             let min = if min_part.trim().is_empty() {
                 None
@@ -194,12 +196,56 @@ pub fn is_ident(s: &str) -> bool {
     }
     !matches!(
         s,
-        "as" | "async" | "await" | "break" | "const" | "continue" | "crate" | "dyn" | "else"
-            | "enum" | "extern" | "false" | "fn" | "for" | "if" | "impl" | "in" | "let" | "loop"
-            | "match" | "mod" | "move" | "mut" | "pub" | "ref" | "return" | "self" | "Self"
-            | "static" | "struct" | "super" | "trait" | "true" | "type" | "unsafe" | "use"
-            | "where" | "while" | "abstract" | "become" | "box" | "do" | "final" | "macro"
-            | "override" | "priv" | "typeof" | "unsized" | "virtual" | "yield" | "try"
+        "as" | "async"
+            | "await"
+            | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "Self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "abstract"
+            | "become"
+            | "box"
+            | "do"
+            | "final"
+            | "macro"
+            | "override"
+            | "priv"
+            | "typeof"
+            | "unsized"
+            | "virtual"
+            | "yield"
+            | "try"
     )
 }
 

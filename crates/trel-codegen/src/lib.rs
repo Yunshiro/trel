@@ -87,13 +87,19 @@ fn precheck(spec: &Spec) -> Vec<Diagnostic> {
         );
     }
     let has_dialog = spec.open_dialog().is_some();
-    if has_dialog && spec.intent(&screen.name, "create").is_none() && spec.intent(&screen.name, "edit").is_none() {
+    if has_dialog
+        && spec.intent(&screen.name, "create").is_none()
+        && spec.intent(&screen.name, "edit").is_none()
+    {
         diags.push(
             Diagnostic::error(
                 "TREL-SPEC-0201",
                 "a form dialog needs at least one of `create` or `edit` intents to submit",
                 file,
-                format!("/dialogs/{}", spec.open_dialog().map(|d| d.name.as_str()).unwrap_or("")),
+                format!(
+                    "/dialogs/{}",
+                    spec.open_dialog().map(|d| d.name.as_str()).unwrap_or("")
+                ),
             )
             .with_expected("declare [patterns.<Screen>.intents.create] or .edit"),
         );
@@ -142,11 +148,11 @@ impl<'a> Gen<'a> {
         let edit = spec.intent(&screen.name, "edit");
         let complete = spec.intent(&screen.name, "complete");
         let delete = spec.intent(&screen.name, "delete");
-        let bool_col = screen.table.columns.iter().find_map(|c| {
-            record
-                .field(c)
-                .filter(|f| matches!(f.ty, FieldType::Bool))
-        });
+        let bool_col = screen
+            .table
+            .columns
+            .iter()
+            .find_map(|c| record.field(c).filter(|f| matches!(f.ty, FieldType::Bool)));
         let sort_cols = screen
             .table
             .sortable

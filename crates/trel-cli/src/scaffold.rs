@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn pascal(s: &str) -> String {
-    s.split(|c| c == '-' || c == '_')
+    s.split(['-', '_'])
         .filter(|p| !p.is_empty())
         .map(|p| {
             let mut c = p.chars();
@@ -17,7 +17,7 @@ fn pascal(s: &str) -> String {
 }
 
 fn title_words(s: &str) -> String {
-    s.split(|c| c == '-' || c == '_')
+    s.split(['-', '_'])
         .filter(|p| !p.is_empty())
         .map(|p| {
             let mut c = p.chars();
@@ -54,14 +54,25 @@ pub fn scaffold(name: &str, dir: &Path, trel_path: Option<&str>) -> Result<Vec<P
         || !name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-        || !name.chars().next().map(|c| c.is_ascii_lowercase()).unwrap_or(false)
+        || !name
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_lowercase())
+            .unwrap_or(false)
     {
         return Err(format!(
             "invalid project name `{name}`: use lowercase letters, digits, `-` or `_` (must start with a letter)"
         ));
     }
-    if dir.exists() && fs::read_dir(dir).map(|mut d| d.next().is_some()).unwrap_or(false) {
-        return Err(format!("directory `{}` already exists and is not empty", dir.display()));
+    if dir.exists()
+        && fs::read_dir(dir)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false)
+    {
+        return Err(format!(
+            "directory `{}` already exists and is not empty",
+            dir.display()
+        ));
     }
 
     let package = name.to_string();
@@ -78,7 +89,8 @@ pub fn scaffold(name: &str, dir: &Path, trel_path: Option<&str>) -> Result<Vec<P
     let mut write = |rel: &str, content: String| -> Result<(), String> {
         let path: PathBuf = dir.join(rel);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
         fs::write(&path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         written.push(path);
@@ -87,9 +99,7 @@ pub fn scaffold(name: &str, dir: &Path, trel_path: Option<&str>) -> Result<Vec<P
 
     let trel_dep = match trel_path {
         Some(path) => format!("trel = {{ path = {path:?} }}"),
-        None => {
-            "trel = { git = \"https://github.com/Yunshiro/trel.git\", branch = \"main\" }".to_string()
-        }
+        None => format!("trel = \"{}\"", env!("CARGO_PKG_VERSION")),
     };
     write(
         "Cargo.toml",
@@ -379,4 +389,21 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
     write(".gitignore", "/target\n/.trel\n".to_string())?;
 
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scaffold;
+
+    #[test]
+    fn default_dependency_pins_the_cli_version() {
+        let dir = std::env::temp_dir().join(format!("trel-scaffold-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = scaffold("demo", &dir, None).expect("scaffold demo");
+        assert!(files.len() > 3);
+        let cargo = std::fs::read_to_string(dir.join("Cargo.toml")).expect("read Cargo.toml");
+        let expected = format!("trel = \"{}\"", env!("CARGO_PKG_VERSION"));
+        assert!(cargo.contains(&expected), "Cargo.toml was:\n{cargo}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

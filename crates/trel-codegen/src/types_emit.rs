@@ -38,12 +38,16 @@ pub fn emit_types(g: &Gen) -> String {
 
 fn emit_enum(s: &mut String, e: &EnumType) {
     let name = &e.name;
+    let default_variant = e.default_variant();
     let _ = writeln!(
         s,
-        "#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]"
+        "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]"
     );
     let _ = writeln!(s, "pub enum {name} {{");
     for v in &e.variants {
+        if v == default_variant {
+            let _ = writeln!(s, "    #[default]");
+        }
         let _ = writeln!(s, "    {v},");
     }
     let _ = writeln!(s, "}}\n");
@@ -82,11 +86,6 @@ fn emit_enum(s: &mut String, e: &EnumType) {
     );
     let _ = writeln!(s, "}}\n");
 
-    let default_variant = e.default_variant();
-    let _ = writeln!(
-        s,
-        "impl Default for {name} {{\n    fn default() -> Self {{ {name}::{default_variant} }}\n}}"
-    );
     let _ = writeln!(
         s,
         "impl std::fmt::Display for {name} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        f.write_str(self.as_str())\n    }}\n}}\n"
@@ -94,7 +93,10 @@ fn emit_enum(s: &mut String, e: &EnumType) {
 }
 
 fn emit_record(s: &mut String, g: &Gen) {
-    let _ = writeln!(s, "#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]");
+    let _ = writeln!(
+        s,
+        "#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]"
+    );
     let _ = writeln!(s, "pub struct {} {{", g.record.name);
     for f in &g.record.fields {
         let _ = writeln!(s, "    pub {}: {},", f.name, g.rust_ty(&f.ty));
@@ -109,7 +111,10 @@ fn emit_draft(s: &mut String, g: &Gen) {
         s,
         "/// Editable copy of `{rec}`. Passed to `clean_draft` hooks; `From<{draft}>` turns it back into `{rec}`."
     );
-    let _ = writeln!(s, "#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]");
+    let _ = writeln!(
+        s,
+        "#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]"
+    );
     let _ = writeln!(s, "pub struct {draft} {{");
     for f in &g.record.fields {
         let _ = writeln!(s, "    pub {}: {},", f.name, g.rust_ty(&f.ty));
@@ -137,7 +142,7 @@ fn emit_draft(s: &mut String, g: &Gen) {
         .join(", ");
     let _ = writeln!(
         s,
-        "#[allow(dead_code)]\nimpl {rec} {{\n    /// Copies this record into an editable draft (used when opening edit forms).\n    pub fn draft(&self) -> {draft} {{\n        {draft} {{ {fields_clone} }}\n    }}\n}}\n"
+        "#[allow(dead_code, clippy::clone_on_copy)]\nimpl {rec} {{\n    /// Copies this record into an editable draft (used when opening edit forms).\n    pub fn draft(&self) -> {draft} {{\n        {draft} {{ {fields_clone} }}\n    }}\n}}\n"
     );
 }
 

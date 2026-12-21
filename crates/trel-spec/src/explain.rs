@@ -68,6 +68,20 @@ pub static RULES: &[RuleDoc] = &[
         example: "sortable = [\"title\", \"priority\"]",
     },
     RuleDoc {
+        code: "TREL-SPEC-0013",
+        title: "Unsupported theme",
+        cause: "This build ships only the built-in Geist Light design tokens; `app.theme` points at a custom theme that would be ignored.",
+        fix: "Remove `theme` or set it to `design/tokens.toml`.",
+        example: "[app]\nname = \"Tasks\"\ntheme = \"design/tokens.toml\"",
+    },
+    RuleDoc {
+        code: "TREL-SPEC-0014",
+        title: "Unsupported store",
+        cause: "This build only implements the in-memory store; other `app.store` values are not available yet.",
+        fix: "Set `store = \"memory\"` or remove the key.",
+        example: "[app]\nname = \"Tasks\"\nstore = \"memory\"",
+    },
+    RuleDoc {
         code: "TREL-SPEC-0020",
         title: "Unknown enum",
         cause: "A field type references an enum that is not declared under [enums.<Name>].",

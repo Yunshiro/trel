@@ -4,9 +4,10 @@
 use serde::{Deserialize, Serialize};
 use trel::prelude::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Priority {
     Low,
+    #[default]
     Normal,
     High,
 }
@@ -34,9 +35,6 @@ impl Priority {
     pub fn allowed() -> &'static str { "Low, Normal, High" }
 }
 
-impl Default for Priority {
-    fn default() -> Self { Priority::Normal }
-}
 impl std::fmt::Display for Priority {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
@@ -68,7 +66,7 @@ impl From<TaskDraft> for Task {
     }
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, clippy::clone_on_copy)]
 impl Task {
     /// Copies this record into an editable draft (used when opening edit forms).
     pub fn draft(&self) -> TaskDraft {

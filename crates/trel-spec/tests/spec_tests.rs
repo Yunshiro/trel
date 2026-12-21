@@ -1,8 +1,8 @@
-use trel_spec::{
-    explain, parse_str, spec_fingerprint, Confirm, FieldType, Risk, Selectable,
-};
+use trel_spec::{explain, parse_str, spec_fingerprint, Confirm, FieldType, Risk, Selectable};
 
-const TASKS_SPEC: &str = include_str!("../../../examples/tasks/app.toml");
+fn tasks_spec() -> String {
+    include_str!("../../../examples/tasks/app.toml").replace("\r\n", "\n")
+}
 
 fn codes(diags: &[trel_spec::Diagnostic]) -> Vec<&str> {
     diags.iter().map(|d| d.code.as_str()).collect()
@@ -10,7 +10,7 @@ fn codes(diags: &[trel_spec::Diagnostic]) -> Vec<&str> {
 
 #[test]
 fn example_spec_parses_and_fingerprint_is_stable() {
-    let spec = parse_str(TASKS_SPEC, "app.toml").expect("example spec must validate");
+    let spec = parse_str(&tasks_spec(), "app.toml").expect("example spec must validate");
     assert_eq!(spec.schema, 1);
     assert_eq!(spec.app.name, "Tasks");
     assert_eq!(spec.app.session.as_deref(), Some("tasks-app"));
@@ -25,14 +25,20 @@ fn example_spec_parses_and_fingerprint_is_stable() {
             max: Some(80)
         }
     );
-    assert!(matches!(task.field("due").unwrap().ty, FieldType::Optional(_)));
+    assert!(matches!(
+        task.field("due").unwrap().ty,
+        FieldType::Optional(_)
+    ));
     assert_eq!(
         spec.enums.get("Priority").unwrap().variants,
         vec!["Low", "Normal", "High"]
     );
 
     let screen = spec.table_screen().unwrap();
-    assert_eq!(screen.table.columns, vec!["done", "title", "priority", "due"]);
+    assert_eq!(
+        screen.table.columns,
+        vec!["done", "title", "priority", "due"]
+    );
     assert_eq!(screen.table.selectable, Selectable::Multi);
     assert_eq!(screen.table.bulk, vec!["complete", "delete"]);
 
@@ -48,14 +54,14 @@ fn example_spec_parses_and_fingerprint_is_stable() {
     assert_eq!(delete.confirm, Confirm::Always);
 
     // Fingerprint is deterministic and independent of parsing twice.
-    let again = parse_str(TASKS_SPEC, "app.toml").unwrap();
+    let again = parse_str(&tasks_spec(), "app.toml").unwrap();
     assert_eq!(spec_fingerprint(&spec), spec_fingerprint(&again));
     assert_eq!(spec_fingerprint(&spec).len(), 16);
 }
 
 #[test]
 fn unknown_column_reports_the_documented_diagnostic() {
-    let spec = TASKS_SPEC.replace(
+    let spec = tasks_spec().replace(
         "columns     = [\"done\", \"title\", \"priority\", \"due\"]",
         "columns     = [\"done\", \"title\", \"priority\", \"due\", \"assignee\"]",
     );
@@ -65,17 +71,20 @@ fn unknown_column_reports_the_documented_diagnostic() {
         .find(|d| d.code == "TREL-SPEC-0142")
         .expect("missing TREL-SPEC-0142");
     assert_eq!(diag.message, "unknown column `assignee` in table columns");
+    assert_eq!(diag.location.pointer, "/patterns/Tasks/table/columns/4");
     assert_eq!(
-        diag.location.pointer,
-        "/patterns/Tasks/table/columns/4"
+        diag.expected.as_deref(),
+        Some("one of: done, title, priority, due")
     );
-    assert_eq!(diag.expected.as_deref(), Some("one of: done, title, priority, due"));
-    assert_eq!(diag.docs.as_deref(), Some("trel://diagnostics/TREL-SPEC-0142"));
+    assert_eq!(
+        diag.docs.as_deref(),
+        Some("trel://diagnostics/TREL-SPEC-0142")
+    );
 }
 
 #[test]
 fn destructive_intent_cannot_skip_confirmation() {
-    let spec = TASKS_SPEC.replace(
+    let spec = tasks_spec().replace(
         "[patterns.Tasks.intents.delete]\ntitle    = \"Delete tasks\"\nrisk     = \"destructive\"\nconfirm  = \"always\"",
         "[patterns.Tasks.intents.delete]\ntitle    = \"Delete tasks\"\nrisk     = \"destructive\"\nconfirm  = \"never\"",
     );
@@ -128,7 +137,7 @@ note = "Strng"
 
 #[test]
 fn primary_key_cannot_be_a_table_column() {
-    let spec = TASKS_SPEC.replace(
+    let spec = tasks_spec().replace(
         "columns     = [\"done\", \"title\", \"priority\", \"due\"]",
         "columns     = [\"id\", \"title\"]",
     );
@@ -142,6 +151,24 @@ fn invalid_toml_is_a_single_diagnostic() {
     let diags = parse_str("schema = [", "app.toml").unwrap_err();
     assert_eq!(diags.len(), 1);
     assert_eq!(diags[0].code, "TREL-SPEC-0001");
+}
+
+#[test]
+fn unsupported_store_and_theme_are_diagnosed() {
+    let store_spec = tasks_spec().replace("store   = \"memory\"", "store   = \"sqlite\"");
+    let diags = parse_str(&store_spec, "app.toml").unwrap_err();
+    let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0014").unwrap();
+    assert_eq!(diag.location.pointer, "/app/store");
+    assert!(diag.message.contains("sqlite"));
+
+    let theme_spec = tasks_spec().replace(
+        "theme   = \"design/tokens.toml\"",
+        "theme   = \"design/custom.toml\"",
+    );
+    let diags = parse_str(&theme_spec, "app.toml").unwrap_err();
+    let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0013").unwrap();
+    assert_eq!(diag.location.pointer, "/app/theme");
+    assert!(diag.message.contains("custom"));
 }
 
 #[test]

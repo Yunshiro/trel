@@ -5,7 +5,9 @@ use std::path::Path;
 use toml::Value as Toml;
 use trel_core::{Confirm, Risk};
 
-const TOP_KEYS: &[&str] = &["schema", "app", "types", "enums", "screens", "dialogs", "patterns"];
+const TOP_KEYS: &[&str] = &[
+    "schema", "app", "types", "enums", "screens", "dialogs", "patterns",
+];
 const APP_KEYS: &[&str] = &["name", "theme", "store", "session", "init"];
 const TABLE_KEYS: &[&str] = &[
     "columns",
@@ -93,7 +95,11 @@ fn toml_type_name(v: &Toml) -> &'static str {
 }
 
 fn is_type_name(s: &str) -> bool {
-    is_ident(s) && s.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+    is_ident(s)
+        && s.chars()
+            .next()
+            .map(|c| c.is_ascii_uppercase())
+            .unwrap_or(false)
 }
 
 fn is_snake(s: &str) -> bool {
@@ -146,7 +152,12 @@ impl Cx {
         }
     }
 
-    fn table<'a>(&mut self, tbl: &'a toml::Table, key: &str, pointer: &str) -> Option<&'a toml::Table> {
+    fn table<'a>(
+        &mut self,
+        tbl: &'a toml::Table,
+        key: &str,
+        pointer: &str,
+    ) -> Option<&'a toml::Table> {
         let p = join(pointer, key);
         match tbl.get(key) {
             None => None,
@@ -205,13 +216,7 @@ impl Cx {
         }
     }
 
-    fn opt_bool(
-        &mut self,
-        tbl: &toml::Table,
-        key: &str,
-        pointer: &str,
-        default: bool,
-    ) -> bool {
+    fn opt_bool(&mut self, tbl: &toml::Table, key: &str, pointer: &str, default: bool) -> bool {
         let p = join(pointer, key);
         match tbl.get(key) {
             None => default,
@@ -228,12 +233,7 @@ impl Cx {
         }
     }
 
-    fn string_array(
-        &mut self,
-        tbl: &toml::Table,
-        key: &str,
-        pointer: &str,
-    ) -> Option<Vec<String>> {
+    fn string_array(&mut self, tbl: &toml::Table, key: &str, pointer: &str) -> Option<Vec<String>> {
         let p = join(pointer, key);
         match tbl.get(key) {
             None => None,
@@ -297,7 +297,10 @@ impl Cx {
                 self.err_expected(
                     "TREL-SPEC-0012",
                     "/schema",
-                    format!("`schema` must be an integer, found {}", toml_type_name(other)),
+                    format!(
+                        "`schema` must be an integer, found {}",
+                        toml_type_name(other)
+                    ),
                     "1",
                 );
                 1
@@ -338,10 +341,36 @@ impl Cx {
                         );
                     }
                 }
+                let theme = self.opt_str(t, "theme", "/app");
+                if let Some(theme) = &theme {
+                    if theme != "design/tokens.toml" {
+                        self.err_expected(
+                            "TREL-SPEC-0013",
+                            "/app/theme",
+                            format!(
+                                "unsupported theme `{theme}`: this build ships only the built-in Geist Light theme"
+                            ),
+                            "remove `theme` or use \"design/tokens.toml\"",
+                        );
+                    }
+                }
+                let store = self.opt_str(t, "store", "/app");
+                if let Some(store) = &store {
+                    if store != "memory" {
+                        self.err_expected(
+                            "TREL-SPEC-0014",
+                            "/app/store",
+                            format!(
+                                "unsupported store `{store}`: this build only supports the in-memory store"
+                            ),
+                            "store = \"memory\"",
+                        );
+                    }
+                }
                 AppSpec {
                     name,
-                    theme: self.opt_str(t, "theme", "/app"),
-                    store: self.opt_str(t, "store", "/app"),
+                    theme,
+                    store,
                     session: self.opt_str(t, "session", "/app"),
                     init,
                 }
@@ -541,7 +570,9 @@ impl Cx {
                         self.err_expected(
                             "TREL-SPEC-0100",
                             &join(&pointer, "id"),
-                            format!("`id` field of record `{name}` must have type Uuid (found `{s}`)"),
+                            format!(
+                                "`id` field of record `{name}` must have type Uuid (found `{s}`)"
+                            ),
                             "id = \"Uuid\"",
                         );
                         ok = false;
@@ -823,7 +854,10 @@ impl Cx {
                         self.err_expected(
                             "TREL-SPEC-0012",
                             &join(&table_pointer, "selectable"),
-                            format!("`selectable` must be a string, found {}", toml_type_name(other)),
+                            format!(
+                                "`selectable` must be a string, found {}",
+                                toml_type_name(other)
+                            ),
                             "selectable = \"multi\"",
                         );
                         Selectable::Multi
@@ -837,9 +871,7 @@ impl Cx {
                 if let Some(record) = &record {
                     let bool_columns: Vec<&String> = valid_columns
                         .iter()
-                        .filter(|c| {
-                            matches!(record.field(c).map(|f| &f.ty), Some(FieldType::Bool))
-                        })
+                        .filter(|c| matches!(record.field(c).map(|f| &f.ty), Some(FieldType::Bool)))
                         .collect();
                     if bool_columns.len() > 1 {
                         self.err_expected(
@@ -976,7 +1008,8 @@ impl Cx {
                         let risk_known = risk;
                         let risk = risk.unwrap_or(Risk::Write);
 
-                        let default_confirm = if matches!(risk, Risk::Destructive | Risk::External) {
+                        let default_confirm = if matches!(risk, Risk::Destructive | Risk::External)
+                        {
                             Confirm::Always
                         } else {
                             Confirm::Never
@@ -999,7 +1032,10 @@ impl Cx {
                                 self.err_expected(
                                     "TREL-SPEC-0012",
                                     &join(&ip, "confirm"),
-                                    format!("`confirm` must be a string, found {}", toml_type_name(other)),
+                                    format!(
+                                        "`confirm` must be a string, found {}",
+                                        toml_type_name(other)
+                                    ),
                                     "one of: never, always, when_tainted",
                                 );
                                 default_confirm
@@ -1233,9 +1269,10 @@ impl Cx {
                     let op = format!("{}/open_from/{i}", pointer);
                     match entry.split_once('.') {
                         Some((screen_name, intent_name))
-                            if patterns.get(screen_name).map(|p| {
-                                p.intents.iter().any(|(n, _)| n == intent_name)
-                            }) == Some(true) =>
+                            if patterns
+                                .get(screen_name)
+                                .map(|p| p.intents.iter().any(|(n, _)| n == intent_name))
+                                == Some(true) =>
                         {
                             open_from.push(entry);
                         }
@@ -1243,9 +1280,7 @@ impl Cx {
                             let available: Vec<String> = patterns
                                 .iter()
                                 .flat_map(|(s, p)| {
-                                    p.intents
-                                        .iter()
-                                        .map(move |(n, _)| format!("{s}.{n}"))
+                                    p.intents.iter().map(move |(n, _)| format!("{s}.{n}"))
                                 })
                                 .collect();
                             self.err_expected(
@@ -1253,7 +1288,8 @@ impl Cx {
                                 &op,
                                 format!("unknown intent `{entry}` in dialog open_from"),
                                 if available.is_empty() {
-                                    "declare the intent under [patterns.<Screen>.intents]".to_string()
+                                    "declare the intent under [patterns.<Screen>.intents]"
+                                        .to_string()
                                 } else {
                                     format!("one of: {}", available.join(", "))
                                 },
@@ -1328,9 +1364,11 @@ impl Cx {
         // Patterns without a matching valid screen are reported above; make sure every screen
         // has an intents entry (possibly empty).
         for screen_name in screens.keys() {
-            patterns.entry(screen_name.clone()).or_insert(ScreenPatterns {
-                intents: Vec::new(),
-            });
+            patterns
+                .entry(screen_name.clone())
+                .or_insert(ScreenPatterns {
+                    intents: Vec::new(),
+                });
         }
 
         Some(Spec {

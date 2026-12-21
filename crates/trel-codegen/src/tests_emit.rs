@@ -93,7 +93,7 @@ pub fn emit(g: &Gen) -> String {
 
     let mut s = String::new();
     s.push_str(&g.header);
-    let _ = sub(
+    sub(
         r#"//! Default pattern tests generated from app.toml. Regenerate with `trel gen`.
 
 #[allow(unused_imports)]
@@ -104,10 +104,7 @@ use trel::test::TestApp;
 #[allow(unused_imports)]
 use @crate@::@alias@;
 "#,
-        &[
-            ("crate", &g.crate_name),
-            ("alias", alias),
-        ],
+        &[("crate", &g.crate_name), ("alias", alias)],
     )
     .pipe(&mut s);
 

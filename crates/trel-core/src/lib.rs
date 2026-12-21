@@ -16,14 +16,13 @@ pub use error::UserError;
 pub use id::{Actor, Date, Uuid};
 pub use intent::{Confirm, IntentSpec, Risk};
 pub use outcome::TransitionOutcome;
-pub use semantic::{
-    Node, NodeState, Origin, Role, SemanticTree, Source, Trust,
-};
+pub use semantic::{Node, NodeState, Origin, Role, SemanticTree, Source, Trust};
 
 /// Sort direction shared by generated table states.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortDirection {
+    #[default]
     Asc,
     Desc,
 }
@@ -49,12 +48,6 @@ impl SortDirection {
             SortDirection::Asc => SortDirection::Desc,
             SortDirection::Desc => SortDirection::Asc,
         }
-    }
-}
-
-impl Default for SortDirection {
-    fn default() -> Self {
-        SortDirection::Asc
     }
 }
 
@@ -104,7 +97,10 @@ mod tests {
         for action in Action::ALL {
             assert_eq!(Action::parse(action.as_str()), Some(action));
         }
-        assert_eq!(serde_json::to_string(&Action::SetText).unwrap(), "\"set-text\"");
+        assert_eq!(
+            serde_json::to_string(&Action::SetText).unwrap(),
+            "\"set-text\""
+        );
         assert_eq!(Action::ScrollIntoView.as_str(), "scroll-into-view");
         assert!(Action::SetText.needs_arg());
         assert!(!Action::Click.needs_arg());
@@ -142,7 +138,10 @@ mod tests {
         assert_eq!(params::req_str(&input, "title").unwrap(), "x");
         assert!(params::opt_str(&input, "missing").unwrap().is_none());
         assert_eq!(params::opt_bool_patch(&input, "due").unwrap(), Some(None));
-        assert_eq!(params::opt_bool_patch(&input, "done").unwrap(), Some(Some(true)));
+        assert_eq!(
+            params::opt_bool_patch(&input, "done").unwrap(),
+            Some(Some(true))
+        );
         assert_eq!(params::opt_bool_patch(&input, "missing").unwrap(), None);
         assert_eq!(
             params::req_str(&input, "missing").unwrap_err().code,

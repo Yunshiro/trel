@@ -65,7 +65,11 @@ impl UserError {
             "node/action-not-allowed",
             format!(
                 "action `{action}` is not available on `{node}` (allowed: {})",
-                if allowed.is_empty() { "none".to_string() } else { allowed.join(", ") }
+                if allowed.is_empty() {
+                    "none".to_string()
+                } else {
+                    allowed.join(", ")
+                }
             ),
         )
         .with_details(json!({ "allowed": allowed }))

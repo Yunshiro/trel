@@ -12,16 +12,16 @@ pub fn json_expr(v: &Value) -> String {
         Value::String(s) => serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()),
         Value::Array(items) => format!(
             "[{}]",
-            items
-                .iter()
-                .map(json_expr)
-                .collect::<Vec<_>>()
-                .join(", ")
+            items.iter().map(json_expr).collect::<Vec<_>>().join(", ")
         ),
         Value::Object(map) => format!(
             "{{ {} }}",
             map.iter()
-                .map(|(k, v)| format!("{}: {}", serde_json::to_string(k).unwrap_or_default(), json_expr(v)))
+                .map(|(k, v)| format!(
+                    "{}: {}",
+                    serde_json::to_string(k).unwrap_or_default(),
+                    json_expr(v)
+                ))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -32,7 +32,9 @@ pub fn field_schema(g: &Gen, ty: &FieldType) -> Value {
     match ty {
         FieldType::Uuid => json!({ "type": "string", "format": "uuid" }),
         FieldType::Bool => json!({ "type": "boolean" }),
-        FieldType::Date => json!({ "type": "string", "format": "date", "description": "YYYY-MM-DD" }),
+        FieldType::Date => {
+            json!({ "type": "string", "format": "date", "description": "YYYY-MM-DD" })
+        }
         FieldType::Text { min, max } => {
             let mut m = Map::new();
             m.insert("type".into(), json!("string"));
@@ -99,10 +101,7 @@ pub fn capabilities(g: &Gen) -> Vec<IntentSpec> {
             match &f.ty {
                 FieldType::Enum(name) => {
                     if let Some(obj) = schema.as_object_mut() {
-                        obj.insert(
-                            "default".into(),
-                            json!(g.enums[name].default_variant()),
-                        );
+                        obj.insert("default".into(), json!(g.enums[name].default_variant()));
                     }
                 }
                 FieldType::Bool => {
@@ -340,6 +339,7 @@ pub fn manifest_json(g: &Gen) -> String {
     let manifest = json!({
         "app": g.spec.app.name,
         "screen": g.screen.name,
+        "route": g.screen.route,
         "specHash": g.hash,
         "intents": caps,
     });

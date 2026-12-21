@@ -30,7 +30,7 @@ Trel 是一个用 Rust 编写的**语义驱动 UI 组件库**：每个组件都�
 
 ## 安装与快速开始
 
-环境：Rust stable 1.80+。项目暂未发布到 crates.io，直接从 GitHub 使用。
+环境：Rust stable 1.85+。项目暂未发布到 crates.io，直接从 GitHub 使用。
 
 ### 1. 安装 CLI
 
@@ -55,8 +55,7 @@ trel preview --serve --open --port 4173   # 打开 http://127.0.0.1:4173/，可�
 trel stop
 ```
 
-- `trel new` 默认生成 `trel = { git = "https://github.com/Yunshiro/trel.git", branch = "main" }`；本地开发可加 `--trel-path "$PWD/crates/trel"` 依赖本地源码。
-- 想锁定版本可把依赖写成 `trel = { git = "https://github.com/Yunshiro/trel.git", rev = "<commit>" }`。
+- `trel new` 默认生成 `trel = "0.1.0"`（与本 CLI 版本一致，发布到 crates.io 后可直接解析）；本地开发可加 `--trel-path "$PWD/crates/trel"` 依赖本地源码，或用 `trel = { git = "https://github.com/Yunshiro/trel.git", tag = "v0.1.0" }` / `rev = "<commit>"` 锁定版本。
 - 改业务：修改 `app.toml`（事实）或 `src/rules.rs`（校验/种子数据钩子），然后重新 `trel gen && trel check && trel test`。
 
 ### 3. 静态与交互式预览
@@ -76,7 +75,9 @@ trel preview --serve --open --port 4173
 
 ```toml
 [dependencies]
-trel = { git = "https://github.com/Yunshiro/trel.git", branch = "main" }
+trel = "0.1.0"
+# 或者锁定某个 git 提交：
+# trel = { git = "https://github.com/Yunshiro/trel.git", rev = "<commit>" }
 ```
 
 ```rust
@@ -179,10 +180,14 @@ cd examples/tasks
 ## 当前状态与边界
 
 - 组件库目前是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动），还不是 GPU 原生渲染器；暂无文本整形、布局引擎、原生窗口或 PNG 黄金截图流水线。
-- 规格生成器目前支持单个 `table` 屏 + 至多一个 `form` 对话框；数据保存在内存状态中，尚未接入 SQLite 持久化；`confirm = "always"` 尚未在运行时强制拦截。
-- 会话协议仅支持 Unix domain socket（macOS / Linux）。
-- 尚未发布到 crates.io，请使用 git 依赖并通过 `rev` 锁定版本。
+- 规格生成器目前支持单个 `table` 屏 + 至多一个 `form` 对话框；数据保存在内存状态中（`app.store` 仅接受 `memory`，其他值会得到 `TREL-SPEC-0014` 诊断），尚未接入 SQLite 持久化；主题固定为内置 Geist Light（`app.theme` 仅接受 `design/tokens.toml`，其他值会得到 `TREL-SPEC-0013` 诊断）；`confirm = "always"` 尚未在运行时强制拦截。
+- 会话协议仅支持 Unix domain socket（macOS / Linux）：`trel run`、`invoke`、`act`、`observe`、`preview --serve` 等会话命令在 Windows 上会明确报错，但 CLI 仍可在 Windows 编译并使用 `new` / `gen` / `check` / `test` / `explain` / `catalog` / `docs` 等静态命令。
+- `trel preview --serve` 为每个进程生成独立的预览 token（`X-Trel-Preview-Token`），校验 `Host` / `Origin` 与 `Content-Type`，限制请求体为 256 KiB，并设置 10 秒读写超时与防点击劫持响应头。
+- 会话协议为每个连接使用独立线程（请求串行进入同一会话线程），限制单行请求 1 MiB 并带 30 秒空闲超时，慢/空闲客户端不会阻塞其他客户端；CLI 的 RPC 也带 30 秒读写超时。
+- `trel run` 先通过 `cargo build --bin` 构建，再直接启动会话二进制（记录真实 pid），会自动清理崩溃遗留的 `.trel/session.json` 与 socket；`trel stop` 在 RPC 不可用时会按 pid 发送 TERM/KILL 兜底终止并清理陈旧文件。
+- 运行时保留最近 256 个 revision 的语义树快照用于 `observe --since`（更早的 revision 会返回 `validation/invalid`），事件日志保留最近 10,000 条。
+- 尚未发布到 crates.io，请使用 git 依赖并通过 tag / `rev` 锁定版本。
 
 ## 许可证
 
-MIT OR Apache-2.0
+MIT

@@ -3,6 +3,12 @@ name = "trel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Facade crate for Trel: semantic-tree UI components, deterministic runtime, HTML preview and test macros."
+keywords = ["ui", "semantic", "components", "headless", "html"]
+categories = ["gui", "development-tools"]
 
 [dependencies]
 trel-core.workspace = true
@@ -12,3 +18,6 @@ trel-runtime.workspace = true
 trel-macros.workspace = true
 trel-test.workspace = true
 trel-proto.workspace = true
+
+[lints]
+workspace = true

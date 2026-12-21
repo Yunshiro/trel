@@ -380,7 +380,7 @@ checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "trel"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "trel-core",
  "trel-macros",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "trel-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "trel-codegen"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde_json",
  "trel-core",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "trel-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "trel-macros"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "trel-proto"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde_json",
  "trel-core",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "trel-render-html"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "trel-core",
  "trel-theme",
@@ -449,7 +449,7 @@ dependencies = [
 
 [[package]]
 name = "trel-runtime"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "trel-spec"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "trel-test"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde_json",
  "trel-core",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "trel-theme"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "typenum"

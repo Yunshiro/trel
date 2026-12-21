@@ -58,7 +58,7 @@ fn check(schema: &Value, value: &mut Value, pointer: &str) -> Result<(), UserErr
             _ => Vec::new(),
         };
         if !allowed.is_empty() && !allowed.iter().any(|t| type_matches(t, value)) {
-            return Err(err(pointer, format!("{}", allowed.join(" or "))));
+            return Err(err(pointer, allowed.join(" or ")));
         }
     }
 
@@ -87,12 +87,18 @@ fn check(schema: &Value, value: &mut Value, pointer: &str) -> Result<(), UserErr
         let len = s.chars().count();
         if let Some(min) = schema_obj.get("minLength").and_then(|v| v.as_u64()) {
             if (len as u64) < min {
-                return Err(err(pointer, format!("a string of at least {min} characters")));
+                return Err(err(
+                    pointer,
+                    format!("a string of at least {min} characters"),
+                ));
             }
         }
         if let Some(max) = schema_obj.get("maxLength").and_then(|v| v.as_u64()) {
             if (len as u64) > max {
-                return Err(err(pointer, format!("a string of at most {max} characters")));
+                return Err(err(
+                    pointer,
+                    format!("a string of at most {max} characters"),
+                ));
             }
         }
     }
@@ -114,7 +120,10 @@ fn check(schema: &Value, value: &mut Value, pointer: &str) -> Result<(), UserErr
         let props = schema_obj.get("properties").and_then(|v| v.as_object());
         if let Some(required) = schema_obj.get("required").and_then(|v| v.as_array()) {
             for key in required.iter().filter_map(|v| v.as_str()) {
-                let present = value.as_object().map(|m| m.contains_key(key)).unwrap_or(false);
+                let present = value
+                    .as_object()
+                    .map(|m| m.contains_key(key))
+                    .unwrap_or(false);
                 if !present {
                     return Err(err(&pointer_join(pointer, key), "a required property"));
                 }

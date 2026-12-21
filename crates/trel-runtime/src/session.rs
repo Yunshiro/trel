@@ -182,6 +182,11 @@ struct UndoFrame {
     timers: BinaryHeap<TimerEntry>,
 }
 
+/// Maximum number of recent revisions retained for `observe --since` and `tree_at`.
+pub const MAX_SNAPSHOT_HISTORY: usize = 256;
+/// Maximum number of event-log entries retained for `trace` (oldest entries are dropped).
+pub const MAX_LOG_ENTRIES: usize = 10_000;
+
 /// The deterministic headless runtime. Owns the app state, virtual clock, seeded RNG,
 /// event log, undo stack and semantic-tree history.
 pub struct Session<A: App> {
@@ -292,6 +297,22 @@ impl<A: App> Session<A> {
         self.actor = actor;
     }
 
+    fn record_snapshot(&mut self, rev: u64, tree: SemanticTree) {
+        self.snapshots.push((rev, tree));
+        if self.snapshots.len() > MAX_SNAPSHOT_HISTORY {
+            let excess = self.snapshots.len() - MAX_SNAPSHOT_HISTORY;
+            self.snapshots.drain(0..excess);
+        }
+    }
+
+    fn record_log(&mut self, entry: LogEntry) {
+        self.log.push(entry);
+        if self.log.len() > MAX_LOG_ENTRIES {
+            let excess = self.log.len() - MAX_LOG_ENTRIES;
+            self.log.drain(0..excess);
+        }
+    }
+
     fn run_transition<F>(
         &mut self,
         command: CommandRecord,
@@ -365,9 +386,9 @@ impl<A: App> Session<A> {
         let new_tree = self.app.view();
         let delta = merge_delta(tree_diff(&prev_tree, &new_tree), outcome.delta);
         self.last_tree = new_tree.clone();
-        self.snapshots.push((self.rev, new_tree));
+        self.record_snapshot(self.rev, new_tree);
         self.state_hash = hash_state(&self.app.state());
-        self.log.push(LogEntry {
+        self.record_log(LogEntry {
             seq: self.rev,
             rev: self.rev,
             ts_ms: self.clock_ms,
@@ -396,9 +417,9 @@ impl<A: App> Session<A> {
             .find(|c| c.name == intent)
             .cloned()
             .ok_or_else(|| {
-                let available: Vec<String> = self.capabilities.iter().map(|c| c.name.clone()).collect();
-                UserError::unknown_intent(intent)
-                    .with_details(json!({ "available": available }))
+                let available: Vec<String> =
+                    self.capabilities.iter().map(|c| c.name.clone()).collect();
+                UserError::unknown_intent(intent).with_details(json!({ "available": available }))
             })?;
         let mut input = if input.is_null() { json!({}) } else { input };
         validate_with_defaults(&spec.input_schema, &mut input)?;
@@ -418,7 +439,12 @@ impl<A: App> Session<A> {
 
     /// Perform a semantic action on a node. The runtime verifies that the node exists, lists
     /// the action and is enabled before delegating to the app.
-    pub fn act(&mut self, node: &str, action: Action, arg: Option<&str>) -> Result<OpReport, UserError> {
+    pub fn act(
+        &mut self,
+        node: &str,
+        action: Action,
+        arg: Option<&str>,
+    ) -> Result<OpReport, UserError> {
         let (allowed, enabled) = {
             let found = self
                 .last_tree
@@ -485,18 +511,16 @@ impl<A: App> Session<A> {
             return Err(UserError::new("undo/empty", "nothing to undo"));
         };
         let prev_tree = self.last_tree.clone();
-        if let Err(e) = self.app.restore(frame.snapshot) {
-            return Err(e);
-        }
+        self.app.restore(frame.snapshot)?;
         self.timers = frame.timers;
         self.rev += 1;
         let new_tree = self.app.view();
         let delta = merge_delta(tree_diff(&prev_tree, &new_tree), None);
         self.last_tree = new_tree.clone();
-        self.snapshots.push((self.rev, new_tree));
+        self.record_snapshot(self.rev, new_tree);
         self.state_hash = hash_state(&self.app.state());
         let result = json!({ "undone": frame.label });
-        self.log.push(LogEntry {
+        self.record_log(LogEntry {
             seq: self.rev,
             rev: self.rev,
             ts_ms: self.clock_ms,
@@ -537,7 +561,11 @@ impl<A: App> Session<A> {
                 .iter()
                 .find(|(rev, _)| *rev == since)
                 .map(|(_, tree)| tree)
-                .ok_or_else(|| UserError::internal(format!("no snapshot recorded for rev {since}")))?;
+                .ok_or_else(|| {
+                    UserError::invalid(format!(
+                        "snapshot for rev {since} is no longer retained (history keeps at most {MAX_SNAPSHOT_HISTORY} revisions)"
+                    ))
+                })?;
             return Ok(observe_json(tree_diff(snapshot, &self.last_tree), self.rev));
         }
         let prev = if self.snapshots.len() >= 2 {
@@ -572,11 +600,9 @@ impl<A: App> Session<A> {
         if let Some(role) = &q.role {
             if Role::parse(role).is_none() {
                 let allowed: Vec<&str> = Role::ALL.iter().map(|r| r.as_str()).collect();
-                return Err(
-                    UserError::invalid_input(format!("unknown role `{role}`"))
-                        .with_field("role")
-                        .with_details(json!({ "allowed": allowed })),
-                );
+                return Err(UserError::invalid_input(format!("unknown role `{role}`"))
+                    .with_field("role")
+                    .with_details(json!({ "allowed": allowed })));
             }
         }
         let label_filter = q.label.as_ref().map(|s| s.to_lowercase());
@@ -680,7 +706,11 @@ impl<A: App> Session<A> {
         }
         if let Some(enabled) = check.enabled {
             if node.state.enabled != enabled {
-                return Err(fail("enabled", enabled.to_string(), json!(node.state.enabled)));
+                return Err(fail(
+                    "enabled",
+                    enabled.to_string(),
+                    json!(node.state.enabled),
+                ));
             }
         }
         if let Some(checked) = check.checked {

@@ -2,7 +2,9 @@
 //! Every request must carry the per-session token; the socket and descriptor are user-only.
 
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::BufRead;
+#[cfg(unix)]
+use std::io::{BufReader, Write};
 use trel_core::{Action, UserError};
 use trel_runtime::{App, AppInit, NodeCheck, Session, TreeQuery};
 
@@ -69,15 +71,151 @@ pub fn serve<A: App>(session: Session<A>, socket: &str, token: &str) {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 enum DispatchOut {
     Reply(Value),
     Shutdown(Value),
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+#[cfg(unix)]
+const IDLE_TIMEOUT_SECS: u64 = 30;
+
+/// Reads one newline-terminated line without ever buffering more than `limit` bytes.
+/// Returns `Ok(None)` at EOF, or an `InvalidData` error when a line exceeds `limit`.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn read_line_bounded<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    loop {
+        let (found, chunk_len) = {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                return if out.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(out))
+                };
+            }
+            match available.iter().position(|&b| b == b'\n') {
+                Some(pos) => {
+                    if out.len() + pos + 1 > limit {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "request line exceeds size limit",
+                        ));
+                    }
+                    out.extend_from_slice(&available[..=pos]);
+                    (true, pos + 1)
+                }
+                None => {
+                    let len = available.len();
+                    if out.len() + len > limit {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "request line exceeds size limit",
+                        ));
+                    }
+                    out.extend_from_slice(available);
+                    (false, len)
+                }
+            }
+        };
+        reader.consume(chunk_len);
+        if found {
+            return Ok(Some(out));
+        }
+    }
+}
+
+#[cfg(unix)]
+struct SessionJob {
+    line: String,
+    reply: std::sync::mpsc::Sender<(String, bool)>,
+    /// Main thread waits on this after sending the reply (used for the shutdown path).
+    ack: std::sync::mpsc::Receiver<()>,
+}
+
+/// Handles one client connection on its own thread. Requests are serialized through the
+/// session channel because `Session<A>` stays on the main thread; a slow or idle connection
+/// therefore never blocks other clients.
+#[cfg(unix)]
+fn handle_connection(
+    mut stream: std::os::unix::net::UnixStream,
+    job_tx: std::sync::mpsc::Sender<SessionJob>,
+) {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let Ok(read_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_stream);
+    loop {
+        match read_line_bounded(&mut reader, MAX_REQUEST_BYTES) {
+            Ok(Some(bytes)) => {
+                let line = String::from_utf8_lossy(&bytes).to_string();
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let (reply_tx, reply_rx) = mpsc::channel();
+                let (ack_tx, ack_rx) = mpsc::channel();
+                if job_tx
+                    .send(SessionJob {
+                        line,
+                        reply: reply_tx,
+                        ack: ack_rx,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                let Ok((text, should_shutdown)) =
+                    reply_rx.recv_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS))
+                else {
+                    break;
+                };
+                let written = writeln!(stream, "{text}")
+                    .and_then(|_| stream.flush())
+                    .is_ok();
+                let _ = ack_tx.send(());
+                if !written || should_shutdown {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) {
+                    break;
+                }
+                let response = error_response(
+                    Value::Null,
+                    UserError::new(
+                        "protocol/request-too-large",
+                        format!("request line rejected: {error}"),
+                    ),
+                );
+                let text = serde_json::to_string(&response).unwrap_or_else(|_| {
+                    "{\"ok\":false,\"error\":{\"code\":\"protocol/request-too-large\",\"message\":\"request line rejected\"}}"
+                        .into()
+                });
+                let _ = writeln!(stream, "{text}").and_then(|_| stream.flush());
+                break;
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
 fn serve_unix<A: App>(mut session: Session<A>, socket_path: &str, token: &str) {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
 
     let _ = std::fs::remove_file(socket_path);
     let listener = match UnixListener::bind(socket_path) {
@@ -88,42 +226,53 @@ fn serve_unix<A: App>(mut session: Session<A>, socket_path: &str, token: &str) {
         }
     };
     let _ = std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600));
+    if let Err(error) = listener.set_nonblocking(true) {
+        eprintln!("trel-proto: cannot configure listener: {error}");
+        std::process::exit(1);
+    }
 
-    let mut shutdown = false;
-    while !shutdown {
-        let Ok((stream, _)) = listener.accept() else {
-            continue;
-        };
-        let Ok(read_stream) = stream.try_clone() else {
-            continue;
-        };
-        let reader = BufReader::new(read_stream);
-        let mut writer = stream;
-        for line in reader.lines() {
-            let Ok(line) = line else { break };
-            if line.trim().is_empty() {
-                continue;
-            }
-            let (response, should_shutdown) = handle_line(&mut session, token, &line);
-            let text = serde_json::to_string(&response).unwrap_or_else(|_| {
-                "{\"ok\":false,\"error\":{\"code\":\"internal\",\"message\":\"failed to serialize response\"}}"
-                    .into()
-            });
-            if writeln!(writer, "{text}")
-                .and_then(|_| writer.flush())
-                .is_err()
-            {
-                break;
-            }
-            if should_shutdown {
-                shutdown = true;
-                break;
+    let (job_tx, job_rx) = mpsc::channel::<SessionJob>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let accept_stop = Arc::clone(&stop);
+    let accept_handle = std::thread::spawn(move || {
+        while !accept_stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(IDLE_TIMEOUT_SECS)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(IDLE_TIMEOUT_SECS)));
+                    let job_tx = job_tx.clone();
+                    std::thread::spawn(move || handle_connection(stream, job_tx));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
         }
+    });
+
+    while let Ok(job) = job_rx.recv() {
+        let (response, should_shutdown) = handle_line(&mut session, token, &job.line);
+        let text = serde_json::to_string(&response).unwrap_or_else(|_| {
+            "{\"ok\":false,\"error\":{\"code\":\"internal\",\"message\":\"failed to serialize response\"}}"
+                .into()
+        });
+        let _ = job.reply.send((text, should_shutdown));
+        if should_shutdown {
+            // Wait for the worker to flush the shutdown reply before returning/exiting.
+            let _ = job.ack.recv_timeout(Duration::from_secs(5));
+            break;
+        }
     }
+    stop.store(true, Ordering::Relaxed);
+    let _ = accept_handle.join();
     let _ = std::fs::remove_file(socket_path);
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -135,10 +284,12 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn error_response(id: Value, error: UserError) -> Value {
     json!({ "id": id, "ok": false, "error": error })
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn handle_line<A: App>(session: &mut Session<A>, token: &str, line: &str) -> (Value, bool) {
     let request: Value = match serde_json::from_str(line) {
         Ok(value) => value,
@@ -185,6 +336,7 @@ fn handle_line<A: App>(session: &mut Session<A>, token: &str, line: &str) -> (Va
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, UserError> {
     params
         .get(key)
@@ -192,21 +344,31 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, UserError> {
         .ok_or_else(|| UserError::invalid_input(format!("missing `{key}`")).with_field(key))
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn opt_usize(params: &Value, key: &str) -> Option<usize> {
     params.get(key).and_then(|v| v.as_u64()).map(|n| n as usize)
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn dispatch<A: App>(
     session: &mut Session<A>,
     method: &str,
     params: &Value,
 ) -> Result<DispatchOut, UserError> {
     match method {
-        "describe" => Ok(DispatchOut::Reply(session.describe(opt_usize(params, "budget")))),
+        "describe" => Ok(DispatchOut::Reply(
+            session.describe(opt_usize(params, "budget")),
+        )),
         "tree" => {
             let query = TreeQuery {
-                role: params.get("role").and_then(|v| v.as_str()).map(str::to_string),
-                label: params.get("label").and_then(|v| v.as_str()).map(str::to_string),
+                role: params
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                label: params
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
                 depth: opt_usize(params, "depth"),
                 budget: opt_usize(params, "budget"),
                 cursor: params
@@ -221,7 +383,8 @@ fn dispatch<A: App>(
             let node = str_param(params, "node")?;
             let action_str = str_param(params, "action")?;
             let action = Action::parse(action_str).ok_or_else(|| {
-                UserError::invalid_input(format!("unknown action `{action_str}`")).with_field("action")
+                UserError::invalid_input(format!("unknown action `{action_str}`"))
+                    .with_field("action")
             })?;
             let arg = params.get("arg").and_then(|v| v.as_str());
             let report = session.act(node, action, arg)?;
@@ -238,7 +401,10 @@ fn dispatch<A: App>(
             Ok(DispatchOut::Reply(session.observe(since)?))
         }
         "expect" => {
-            let kind = params.get("kind").and_then(|v| v.as_str()).unwrap_or("state");
+            let kind = params
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("state");
             match kind {
                 "state" => {
                     let query = str_param(params, "query")?;
@@ -261,7 +427,9 @@ fn dispatch<A: App>(
         }
         "trace" => {
             let last = opt_usize(params, "last");
-            Ok(DispatchOut::Reply(json!({ "entries": session.trace(last) })))
+            Ok(DispatchOut::Reply(
+                json!({ "entries": session.trace(last) }),
+            ))
         }
         "snapshot" => Ok(DispatchOut::Reply(session.tree_json())),
         "wait" => {
@@ -279,5 +447,31 @@ fn dispatch<A: App>(
             "protocol/unknown-method",
             format!("unknown method `{other}`"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_line_bounded;
+    use std::io::Cursor;
+
+    #[test]
+    fn reads_newline_delimited_lines_and_eof() {
+        let data = b"one\ntwo\nthree".to_vec();
+        let mut cursor = Cursor::new(data);
+        let first = read_line_bounded(&mut cursor, 16).unwrap().unwrap();
+        assert_eq!(first, b"one\n");
+        let second = read_line_bounded(&mut cursor, 16).unwrap().unwrap();
+        assert_eq!(second, b"two\n");
+        let third = read_line_bounded(&mut cursor, 16).unwrap().unwrap();
+        assert_eq!(third, b"three");
+        assert!(read_line_bounded(&mut cursor, 16).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_lines_larger_than_limit() {
+        let mut cursor = Cursor::new(b"0123456789\n".to_vec());
+        let error = read_line_bounded(&mut cursor, 8).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 }

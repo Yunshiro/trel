@@ -22,6 +22,9 @@ pub struct RenderOptions {
     /// When true, embeds a small client script that sends clicks/typing to the preview
     /// server (`trel preview --serve`) and morphs the page from the returned HTML.
     pub interactive: bool,
+    /// Optional per-process token embedded as `<meta name="trel-preview-token">`; the
+    /// interactive script sends it as `X-Trel-Preview-Token` on `POST /action`.
+    pub preview_token: Option<String>,
 }
 
 impl Default for RenderOptions {
@@ -32,6 +35,7 @@ impl Default for RenderOptions {
             footer_left: "Trel · semantic tree → HTML preview".into(),
             footer_right: "Geist Light · 1px grid · deterministic snapshot".into(),
             interactive: false,
+            preview_token: None,
         }
     }
 }
@@ -126,11 +130,7 @@ fn render_button(node: &Node, small: bool) -> String {
     if busy {
         classes.push_str(" is-loading");
     }
-    let disabled = if node.state.enabled {
-        ""
-    } else {
-        " disabled"
-    };
+    let disabled = if node.state.enabled { "" } else { " disabled" };
     let aria_busy = if busy { r#" aria-busy="true""# } else { "" };
     let spinner = if busy {
         r#"<span class="btn-spinner" aria-hidden="true"></span>"#
@@ -150,19 +150,29 @@ fn icon_svg(name: &str, size: u32) -> String {
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
         "x" => r#"<path d="M6 6l12 12M18 6 6 18"/>"#,
         "search" => r#"<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/>"#,
-        "more" => r#"<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>"#,
+        "more" => {
+            r#"<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>"#
+        }
         "check" => r#"<path d="M5 12.5l4.5 4.5L19 7"/>"#,
         "chevron-down" => r#"<path d="M6 9l6 6 6-6"/>"#,
         "chevron-right" => r#"<path d="M9 6l6 6-6 6"/>"#,
-        "pencil" => r#"<path d="M4 20l4.2-.9L19 8.3 15.7 5 5 15.8 4 20z"/><path d="M13.5 7.2l3.3 3.3"/>"#,
+        "pencil" => {
+            r#"<path d="M4 20l4.2-.9L19 8.3 15.7 5 5 15.8 4 20z"/><path d="M13.5 7.2l3.3 3.3"/>"#
+        }
         "trash" => r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>"#,
         "filter" => r#"<path d="M4 5h16l-6 7v6l-4 2v-8L4 5z"/>"#,
-        "sliders" => r#"<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>"#,
+        "sliders" => {
+            r#"<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>"#
+        }
         "download" => r#"<path d="M12 4v10M7 10l5 5 5-5M5 20h14"/>"#,
         "refresh" => r#"<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/>"#,
-        "external" => r#"<path d="M14 4h6v6M20 4l-9 9M10 6H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5"/>"#,
+        "external" => {
+            r#"<path d="M14 4h6v6M20 4l-9 9M10 6H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5"/>"#
+        }
         "menu" => r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#,
-        "inbox" => r#"<path d="M4 13l2.2-7h11.6L20 13v6H4v-6z"/><path d="M4 13h4.6l1.2 2.2h4.4L15.4 13H20"/>"#,
+        "inbox" => {
+            r#"<path d="M4 13l2.2-7h11.6L20 13v6H4v-6z"/><path d="M4 13h4.6l1.2 2.2h4.4L15.4 13H20"/>"#
+        }
         _ => r#"<path d="M5 12h14M12 5v14"/>"#,
     };
     format!(
@@ -356,11 +366,7 @@ fn render_select_inline(node: &Node) -> String {
         node.label.clone()
     };
     let value = node.value.clone().unwrap_or_default();
-    let disabled = if node.state.enabled {
-        ""
-    } else {
-        " disabled"
-    };
+    let disabled = if node.state.enabled { "" } else { " disabled" };
     let title = node
         .description
         .clone()
@@ -403,11 +409,7 @@ fn render_cell(node: &Node) -> String {
     match node.role {
         Role::Checkbox => {
             let checked = node.state.checked.unwrap_or(false);
-            let disabled = if node.state.enabled {
-                ""
-            } else {
-                " disabled"
-            };
+            let disabled = if node.state.enabled { "" } else { " disabled" };
             let check = if checked { CHECK_SVG } else { "" };
             let mut classes = String::from("checkbox");
             if checked {
@@ -439,7 +441,10 @@ fn render_cell(node: &Node) -> String {
                 escape_html(&value)
             )
         }
-        Role::Button => format!(r#"<td class="col-action">{}</td>"#, render_button(node, true)),
+        Role::Button => format!(
+            r#"<td class="col-action">{}</td>"#,
+            render_button(node, true)
+        ),
         Role::Cell => {
             let kind = column_kind(node);
             let editable = node
@@ -549,10 +554,7 @@ fn render_table(node: &Node) -> String {
                 } else {
                     format!("<span>{}</span>", escape_html(&header.label))
                 };
-                let _ = write!(
-                    out,
-                    r#"<th scope="col" class="{th_class}">{content}</th>"#
-                );
+                let _ = write!(out, r#"<th scope="col" class="{th_class}">{content}</th>"#);
             }
             None => {
                 let _ = write!(
@@ -1109,7 +1111,10 @@ fn render_component(node: &Node) -> String {
         Role::ListItem => render_list_item(node),
         Role::Row => format!(
             r#"<div class="g-row">{}</div>"#,
-            node.children.iter().map(render_component).collect::<String>()
+            node.children
+                .iter()
+                .map(render_component)
+                .collect::<String>()
         ),
         Role::Heading => format!(
             r#"<h3 class="group-title">{}</h3>"#,
@@ -1167,11 +1172,7 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
         .iter()
         .find(|c| c.role == Role::Dialog)
         .or_else(|| screen.and_then(|s| s.children.iter().find(|c| c.role == Role::Dialog)));
-    let heading = screen.and_then(|s| {
-        s.children
-            .iter()
-            .find(|c| c.role == Role::Heading)
-    });
+    let heading = screen.and_then(|s| s.children.iter().find(|c| c.role == Role::Heading));
     let title = heading
         .map(|h| h.label.clone())
         .unwrap_or_else(|| window.label.clone());
@@ -1196,9 +1197,7 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
                 .iter()
                 .filter(|c| c.role == Role::Row && c.state.selected)
                 .count();
-            let toolbar_html = toolbar
-                .map(|t| render_toolbar(t))
-                .unwrap_or_default();
+            let toolbar_html = toolbar.map(render_toolbar).unwrap_or_default();
             let table_html = render_table(table);
             let meta = format!(
                 r#"<div class="stage-meta"><span>{rows} {rows_word} · {selected} selected</span><span>semantic tree → html</span></div>"#,
@@ -1224,12 +1223,24 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
     html.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
     html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     html.push_str("<meta name=\"color-scheme\" content=\"light\">\n");
+    if options.interactive {
+        if let Some(token) = &options.preview_token {
+            let _ = writeln!(
+                html,
+                "<meta name=\"trel-preview-token\" content=\"{}\">",
+                escape_html(token)
+            );
+        }
+    }
     let _ = writeln!(
         html,
         "<title>{} · Trel preview</title>",
         escape_html(&title)
     );
-    let _ = writeln!(html, "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">");
+    let _ = writeln!(
+        html,
+        "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"
+    );
     let _ = writeln!(
         html,
         "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>"
@@ -1247,10 +1258,9 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
     html.push_str("<main class=\"page\">\n");
 
     // Top bar
-    let _ = write!(
+    let _ = writeln!(
         html,
-        r#"<header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true">T</span><span class="brand-name">TREL</span><span class="brand-sep" aria-hidden="true">/</span><span class="brand-page">{}</span></div><span class="pill pill--sm"><span class="dot dot--live" aria-hidden="true"></span>{}</span></header>
-"#,
+        r#"<header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true">T</span><span class="brand-name">TREL</span><span class="brand-sep" aria-hidden="true">/</span><span class="brand-page">{}</span></div><span class="pill pill--sm"><span class="dot dot--live" aria-hidden="true"></span>{}</span></header>"#,
         escape_html(&window.label),
         escape_html(&options.status)
     );
@@ -1260,7 +1270,11 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
     html.push_str("<span class=\"crosshair crosshair--l\" aria-hidden=\"true\">+</span><span class=\"crosshair crosshair--r\" aria-hidden=\"true\">+</span>\n");
     html.push_str("<div class=\"pill\"><span class=\"dot dot--live\" aria-hidden=\"true\"></span>Semantic tree · live preview</div>\n");
     let _ = writeln!(html, "<h1 class=\"display\">{}</h1>", escape_html(&title));
-    let _ = writeln!(html, "<p class=\"lede\">{}</p>", escape_html(&options.subtitle));
+    let _ = writeln!(
+        html,
+        "<p class=\"lede\">{}</p>",
+        escape_html(&options.subtitle)
+    );
     html.push_str("<div class=\"hero-meta\"><span>Stable node IDs</span><span class=\"slash\">/</span><span>Origin on every node</span><span class=\"slash\">/</span><span>Deterministic session</span></div>\n");
     html.push_str("</section>\n");
 
@@ -1284,7 +1298,12 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
     // Footer
     html.push_str("<footer class=\"footer zone\">\n");
     html.push_str("<span class=\"crosshair crosshair--l\" aria-hidden=\"true\">+</span><span class=\"crosshair crosshair--r\" aria-hidden=\"true\">+</span>\n");
-    let _ = writeln!(html, "<span>{}</span><span>{}</span>", escape_html(&options.footer_left), escape_html(&options.footer_right));
+    let _ = writeln!(
+        html,
+        "<span>{}</span><span>{}</span>",
+        escape_html(&options.footer_left),
+        escape_html(&options.footer_right)
+    );
     html.push_str("</footer>\n");
     html.push_str("</main>\n");
 
@@ -2398,12 +2417,19 @@ const INTERACTIVE_JS: &str = r##"(() => {
       }
     } catch (error) { /* ignore focus restore failures */ }
   }
+  function previewToken() {
+    const meta = document.querySelector('meta[name="trel-preview-token"]');
+    return meta ? (meta.getAttribute('content') || '') : '';
+  }
   async function postAction(node, action, arg) {
     const payload = { node, action };
     if (arg !== undefined && arg !== null) payload.arg = String(arg);
+    const headers = { 'Content-Type': 'application/json' };
+    const token = previewToken();
+    if (token) headers['X-Trel-Preview-Token'] = token;
     const response = await fetch('/action', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
     });
     const data = await response.json();
@@ -2517,6 +2543,19 @@ mod tests {
     }
 
     #[test]
+    fn interactive_preview_embeds_token_meta_and_header() {
+        let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+        let options = RenderOptions {
+            interactive: true,
+            preview_token: Some("secret-token".into()),
+            ..RenderOptions::default()
+        };
+        let html = render_document(&tree, &options);
+        assert!(html.contains("<meta name=\"trel-preview-token\" content=\"secret-token\">"));
+        assert!(html.contains("X-Trel-Preview-Token"));
+    }
+
+    #[test]
     fn escaping_handles_html_metacharacters() {
         assert_eq!(
             escape_html(r#"<script>alert("x" & 'y')</script>"#),
@@ -2532,7 +2571,10 @@ mod tests {
                     .child(node("screens.Demo/heading", Role::Heading, "Demo"))
                     .child(
                         node("screens.Demo/toolbar", Role::Toolbar, "Demo toolbar")
-                            .child(node("screens.Demo/toolbar/new", Role::Button, "Create item").action(Action::Click))
+                            .child(
+                                node("screens.Demo/toolbar/new", Role::Button, "Create item")
+                                    .action(Action::Click),
+                            )
                             .child(
                                 node("screens.Demo/toolbar/delete", Role::Button, "Delete items")
                                     .action(Action::Click)
@@ -2570,13 +2612,14 @@ mod tests {
             node("dialog.Form/primary", Role::Button, "Save").action(Action::Click),
             node("dialog.Form/cancel", Role::Button, "Cancel").action(Action::Click),
         ]);
-        let tree = SemanticTree::new(
-            node("app", Role::Window, "Demo").children(vec![
-                node("screens.Demo", Role::Screen, "Demo")
-                    .child(node("screens.Demo/heading", Role::Heading, "Demo")),
-                dialog,
-            ]),
-        );
+        let tree = SemanticTree::new(node("app", Role::Window, "Demo").children(vec![
+            node("screens.Demo", Role::Screen, "Demo").child(node(
+                "screens.Demo/heading",
+                Role::Heading,
+                "Demo",
+            )),
+            dialog,
+        ]));
         let html = render_document(&tree, &RenderOptions::default());
         assert!(html.contains("class=\"input is-invalid\""));
         assert!(html.contains("aria-invalid=\"true\""));
@@ -2623,17 +2666,17 @@ mod tests {
                 .value("0.25"),
             node("gallery/empty", Role::Empty, "No tasks yet")
                 .description("Create your first task.")
-                .child(node("gallery/empty/action", Role::Button, "Create task").action(Action::Click)),
+                .child(
+                    node("gallery/empty/action", Role::Button, "Create task").action(Action::Click),
+                ),
         ]);
 
-        let tree = SemanticTree::new(
-            node("app", Role::Window, "Trel").children(vec![
+        let tree = SemanticTree::new(node("app", Role::Window, "Trel").children(vec![
                 node("screens.Demo", Role::Screen, "Demo")
                     .child(node("screens.Demo/heading", Role::Heading, "Demo"))
                     .child(card),
                 drawer,
-            ]),
-        );
+            ]));
         let html = render_document(&tree, &RenderOptions::default());
 
         // IconButton: variants, tooltip anchoring, busy spinner, disabled state.
@@ -2677,11 +2720,32 @@ mod tests {
         let mut toast = node("screens.Demo/toast", Role::Toast, "Deleted 1 task");
         toast.role = Role::Toast;
         let row = node("screens.Demo/table/row/1", Role::Row, "First item")
-            .child(node("screens.Demo/table/row/1/title", Role::Cell, "Title").value("First").action(Action::SetText))
-            .child(node("screens.Demo/table/row/1/priority", Role::Combobox, "Priority").value("High").description("Options: Low, Normal, High"));
+            .child(
+                node("screens.Demo/table/row/1/title", Role::Cell, "Title")
+                    .value("First")
+                    .action(Action::SetText),
+            )
+            .child(
+                node(
+                    "screens.Demo/table/row/1/priority",
+                    Role::Combobox,
+                    "Priority",
+                )
+                .value("High")
+                .description("Options: Low, Normal, High"),
+            );
         let table = node("screens.Demo/table", Role::Table, "Demo").children(vec![
-            node("screens.Demo/table/header/title", Role::ColumnHeader, "Title").action(Action::Click),
-            node("screens.Demo/table/header/priority", Role::ColumnHeader, "Priority"),
+            node(
+                "screens.Demo/table/header/title",
+                Role::ColumnHeader,
+                "Title",
+            )
+            .action(Action::Click),
+            node(
+                "screens.Demo/table/header/priority",
+                Role::ColumnHeader,
+                "Priority",
+            ),
             row,
         ]);
         let tree = SemanticTree::new(
@@ -2689,8 +2753,10 @@ mod tests {
                 node("screens.Demo", Role::Screen, "Demo")
                     .child(node("screens.Demo/heading", Role::Heading, "Demo"))
                     .child(
-                        node("screens.Demo/toolbar", Role::Toolbar, "Demo toolbar")
-                            .child(node("screens.Demo/toolbar/new", Role::Button, "Create item").action(Action::Click)),
+                        node("screens.Demo/toolbar", Role::Toolbar, "Demo toolbar").child(
+                            node("screens.Demo/toolbar/new", Role::Button, "Create item")
+                                .action(Action::Click),
+                        ),
                     )
                     .child(table)
                     .child(toast),
@@ -2755,7 +2821,11 @@ mod tests {
         let tree = SemanticTree::new(
             node("app", Role::Window, "Trel").child(
                 node("screens.Components", Role::Screen, "Components")
-                    .child(node("screens.Components/heading", Role::Heading, "Components"))
+                    .child(node(
+                        "screens.Components/heading",
+                        Role::Heading,
+                        "Components",
+                    ))
                     .child(card),
             ),
         );
@@ -2790,9 +2860,15 @@ mod tests {
     #[test]
     fn renders_table_rows_badges_and_empty_state() {
         let header = |label: &str, sortable: bool| {
-            let mut h = node(&format!("screens.Demo/table/header/{}", label.to_lowercase()), Role::ColumnHeader, label);
+            let mut h = node(
+                &format!("screens.Demo/table/header/{}", label.to_lowercase()),
+                Role::ColumnHeader,
+                label,
+            );
             if sortable {
-                h = h.action(Action::Click).source("/patterns/Demo/table/columns/1");
+                h = h
+                    .action(Action::Click)
+                    .source("/patterns/Demo/table/columns/1");
             }
             h
         };
@@ -2804,10 +2880,29 @@ mod tests {
                 c.state.checked = Some(true);
                 c.action(Action::Click)
             })
-            .child(node("screens.Demo/table/row/1/title", Role::Cell, "Title").value("First <item>").action(Action::SetText))
-            .child(node("screens.Demo/table/row/1/priority", Role::Combobox, "Priority").value("High").action(Action::SetValue))
-            .child(node("screens.Demo/table/row/1/due", Role::Cell, "Due").value("2026-12-25").action(Action::SetText))
-            .child(node("screens.Demo/table/row/1/edit", Role::Button, "Edit item").action(Action::Click));
+            .child(
+                node("screens.Demo/table/row/1/title", Role::Cell, "Title")
+                    .value("First <item>")
+                    .action(Action::SetText),
+            )
+            .child(
+                node(
+                    "screens.Demo/table/row/1/priority",
+                    Role::Combobox,
+                    "Priority",
+                )
+                .value("High")
+                .action(Action::SetValue),
+            )
+            .child(
+                node("screens.Demo/table/row/1/due", Role::Cell, "Due")
+                    .value("2026-12-25")
+                    .action(Action::SetText),
+            )
+            .child(
+                node("screens.Demo/table/row/1/edit", Role::Button, "Edit item")
+                    .action(Action::Click),
+            );
         let table = node("screens.Demo/table", Role::Table, "Demo").children(vec![
             header("Done", false),
             {
@@ -2844,10 +2939,12 @@ mod tests {
             node("app", Role::Window, "Demo").child(
                 node("screens.Demo", Role::Screen, "Demo")
                     .child(node("screens.Demo/heading", Role::Heading, "Demo"))
-                    .child(node("screens.Demo/table", Role::Table, "Demo").children(vec![
-                        header("Title", false),
-                        node("screens.Demo/table/empty", Role::Status, "No items yet."),
-                    ])),
+                    .child(
+                        node("screens.Demo/table", Role::Table, "Demo").children(vec![
+                            header("Title", false),
+                            node("screens.Demo/table/empty", Role::Status, "No items yet."),
+                        ]),
+                    ),
             ),
         );
         let html = render_document(&empty, &RenderOptions::default());

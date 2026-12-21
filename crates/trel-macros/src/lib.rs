@@ -62,10 +62,7 @@ pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
         .to_compile_error()
         .into();
     };
-    let alias = Ident::new(
-        &format!("{screen}TestApp"),
-        proc_macro2::Span::call_site(),
-    );
+    let alias = Ident::new(&format!("{screen}TestApp"), proc_macro2::Span::call_site());
     let seed = args.seed;
     let attrs = &func.attrs;
     let vis = &func.vis;

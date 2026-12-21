@@ -3,6 +3,12 @@ name = "trel-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "CLI toolchain for Trel apps: scaffold, generate, check, test and interactive preview."
+keywords = ["ui", "cli", "codegen", "testing", "preview"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "trel"
@@ -16,3 +22,6 @@ trel-core.workspace = true
 trel-spec.workspace = true
 trel-codegen.workspace = true
 trel-render-html.workspace = true
+
+[lints]
+workspace = true

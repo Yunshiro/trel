@@ -31,7 +31,9 @@ impl TestApp {
     }
 
     pub fn try_invoke(&mut self, intent: &str, input: Value) -> Result<Value, UserError> {
-        self.session.invoke(intent, input).map(|report| report.result)
+        self.session
+            .invoke(intent, input)
+            .map(|report| report.result)
     }
 
     /// Invokes an intent and returns its result. Panics with a structured message on error.
@@ -62,7 +64,9 @@ impl TestApp {
     /// Performs a semantic action with a string argument (`set-text`, `set-value`). Panics on error.
     pub fn act_with(&mut self, node: &str, action: &str, arg: &str) -> &mut Self {
         self.try_act_with(node, action, arg)
-            .unwrap_or_else(|error| panic!("act `{action}` on `{node}` with `{arg}` failed: {error}"));
+            .unwrap_or_else(|error| {
+                panic!("act `{action}` on `{node}` with `{arg}` failed: {error}")
+            });
         self
     }
 
@@ -155,9 +159,9 @@ impl TestApp {
                 "semantic snapshot `{name}` is missing at {}; run `trel bless` to create it",
                 path.display()
             ),
-            Ok(existing) if existing == desired => self,
+            Ok(existing) if existing.replace("\r\n", "\n") == desired => self,
             Ok(existing) => {
-                let hint = first_difference(&existing, &desired);
+                let hint = first_difference(&existing.replace("\r\n", "\n"), &desired);
                 panic!(
                     "semantic snapshot `{name}` changed ({}). {hint}\nRun `trel bless` after reviewing the change.",
                     path.display()
@@ -172,7 +176,7 @@ fn truncate(text: &str, max: usize) -> String {
         text.to_string()
     } else {
         let mut out: String = text.chars().take(max).collect();
-        out.push_str("…");
+        out.push('…');
         out
     }
 }
@@ -182,8 +186,17 @@ fn first_difference(existing: &str, desired: &str) -> String {
     let new_lines: Vec<&str> = desired.lines().collect();
     for (i, (a, b)) in old_lines.iter().zip(new_lines.iter()).enumerate() {
         if a != b {
-            return format!("first difference at line {}:\n  - {}\n  + {}", i + 1, a.trim(), b.trim());
+            return format!(
+                "first difference at line {}:\n  - {}\n  + {}",
+                i + 1,
+                a.trim(),
+                b.trim()
+            );
         }
     }
-    format!("line count changed: {} -> {}", old_lines.len(), new_lines.len())
+    format!(
+        "line count changed: {} -> {}",
+        old_lines.len(),
+        new_lines.len()
+    )
 }

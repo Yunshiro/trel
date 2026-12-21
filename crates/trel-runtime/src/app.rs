@@ -1,8 +1,6 @@
 use crate::rng::Ctx;
 use serde_json::Value;
-use trel_core::{
-    Action, HostEvent, IntentSpec, SemanticTree, TransitionOutcome, UserError,
-};
+use trel_core::{Action, HostEvent, IntentSpec, SemanticTree, TransitionOutcome, UserError};
 
 /// The contract generated code fulfils for the runtime.
 ///

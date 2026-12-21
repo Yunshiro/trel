@@ -13,7 +13,13 @@ fn n(id: &str, role: Role, label: &str) -> Node {
     Node::new(id, role, label)
 }
 
-fn icon_button(id: &str, label: &str, icon: &str, description: &str, tooltip: Option<&str>) -> Node {
+fn icon_button(
+    id: &str,
+    label: &str,
+    icon: &str,
+    description: &str,
+    tooltip: Option<&str>,
+) -> Node {
     let mut node = n(id, Role::IconButton, label)
         .value(icon)
         .description(description);
@@ -29,7 +35,8 @@ fn gallery_tree() -> SemanticTree {
         .child(
             n("gallery/buttons/row", Role::Row, "Button variants").children(vec![
                 n("gallery/buttons/primary", Role::Button, "Create task").action(Action::Click),
-                n("gallery/buttons/secondary", Role::Button, "Complete tasks").action(Action::Click),
+                n("gallery/buttons/secondary", Role::Button, "Complete tasks")
+                    .action(Action::Click),
                 n("gallery/buttons/disabled", Role::Button, "Delete tasks")
                     .action(Action::Click)
                     .enabled(false),
@@ -74,9 +81,13 @@ fn gallery_tree() -> SemanticTree {
 
     let selection = n("gallery/selection", Role::Card, "Selection controls").children(vec![
         n("gallery/selection/stack", Role::List, "Selection").children(vec![
-            n("gallery/selection/notify", Role::Checkbox, "Email notifications")
-                .checked(true)
-                .description("Get a digest when tasks change."),
+            n(
+                "gallery/selection/notify",
+                Role::Checkbox,
+                "Email notifications",
+            )
+            .checked(true)
+            .description("Get a digest when tasks change."),
             n("gallery/selection/pinned", Role::Checkbox, "Pin to top").checked(false),
             n("gallery/selection/compact", Role::Switch, "Compact density")
                 .checked(true)
@@ -87,8 +98,17 @@ fn gallery_tree() -> SemanticTree {
                 .enabled(false),
         ]),
         n("gallery/selection/sep", Role::Separator, ""),
-        n("gallery/selection/radio-heading", Role::Heading, "Default priority"),
-        n("gallery/selection/radios", Role::List, "Default priority options").children(vec![
+        n(
+            "gallery/selection/radio-heading",
+            Role::Heading,
+            "Default priority",
+        ),
+        n(
+            "gallery/selection/radios",
+            Role::List,
+            "Default priority options",
+        )
+        .children(vec![
             n("gallery/selection/radio-low", Role::Radio, "Low").checked(false),
             n("gallery/selection/radio-normal", Role::Radio, "Normal")
                 .checked(true)
@@ -157,12 +177,20 @@ fn gallery_tree() -> SemanticTree {
     ]);
 
     let feedback = n("gallery/feedback", Role::Card, "Feedback").children(vec![
-        n("gallery/feedback/light", Role::Banner, "Semantic snapshot updated")
-            .value("3 nodes changed · run `trel trace --last 5` to inspect the event log."),
-        n("gallery/feedback/inverse", Role::Banner, "Syncing to workspace")
-            .description("inverse")
-            .busy(true)
-            .value("Timer effects run on the virtual clock — call `trel wait` to advance it."),
+        n(
+            "gallery/feedback/light",
+            Role::Banner,
+            "Semantic snapshot updated",
+        )
+        .value("3 nodes changed · run `trel trace --last 5` to inspect the event log."),
+        n(
+            "gallery/feedback/inverse",
+            Role::Banner,
+            "Syncing to workspace",
+        )
+        .description("inverse")
+        .busy(true)
+        .value("Timer effects run on the virtual clock — call `trel wait` to advance it."),
     ]);
 
     let icons = n("gallery/icons", Role::Card, "Icon buttons & tooltips").children(vec![
@@ -174,8 +202,20 @@ fn gallery_tree() -> SemanticTree {
                 "primary",
                 Some("Create task"),
             ),
-            icon_button("gallery/icons/search", "Search", "search", "", Some("Search · ⌘K")),
-            icon_button("gallery/icons/filter", "Filter", "filter", "", Some("Filter tasks")),
+            icon_button(
+                "gallery/icons/search",
+                "Search",
+                "search",
+                "",
+                Some("Search · ⌘K"),
+            ),
+            icon_button(
+                "gallery/icons/filter",
+                "Filter",
+                "filter",
+                "",
+                Some("Filter tasks"),
+            ),
             icon_button(
                 "gallery/icons/trash",
                 "Delete",
@@ -195,25 +235,52 @@ fn gallery_tree() -> SemanticTree {
         ]),
         n("gallery/icons/sep", Role::Separator, ""),
         n("gallery/icons/tooltips", Role::Row, "Tooltips").children(vec![
-            n("gallery/icons/tip-top", Role::Tooltip, "Runs on the virtual clock"),
-            n("gallery/icons/tip-bottom", Role::Tooltip, "Click to dismiss").description("bottom"),
-            n("gallery/icons/tip-right", Role::Tooltip, "Hover a button to preview")
-                .description("right"),
+            n(
+                "gallery/icons/tip-top",
+                Role::Tooltip,
+                "Runs on the virtual clock",
+            ),
+            n(
+                "gallery/icons/tip-bottom",
+                Role::Tooltip,
+                "Click to dismiss",
+            )
+            .description("bottom"),
+            n(
+                "gallery/icons/tip-right",
+                Role::Tooltip,
+                "Hover a button to preview",
+            )
+            .description("right"),
         ]),
     ]);
 
     let scroll_empty = n("gallery/scroll", Role::Card, "Scrollbars & empty state").children(vec![
         n("gallery/scroll/row", Role::Row, "Scrollbars").children(vec![
             n("gallery/scroll/v1", Role::Scrollbar, "Vertical scroll top").value("0.0"),
-            n("gallery/scroll/v2", Role::Scrollbar, "Vertical scroll middle").value("0.5"),
-            n("gallery/scroll/v3", Role::Scrollbar, "Vertical scroll bottom").value("1.0"),
+            n(
+                "gallery/scroll/v2",
+                Role::Scrollbar,
+                "Vertical scroll middle",
+            )
+            .value("0.5"),
+            n(
+                "gallery/scroll/v3",
+                Role::Scrollbar,
+                "Vertical scroll bottom",
+            )
+            .value("1.0"),
         ]),
         n("gallery/scroll/h", Role::Scrollbar, "Horizontal scroll")
             .description("horizontal")
             .value("0.35"),
         n("gallery/scroll/empty", Role::Empty, "No tasks yet")
-            .description("Create your first task and it will show up here with its priority and due date.")
-            .child(n("gallery/scroll/empty-action", Role::Button, "Create task").action(Action::Click)),
+            .description(
+                "Create your first task and it will show up here with its priority and due date.",
+            )
+            .child(
+                n("gallery/scroll/empty-action", Role::Button, "Create task").action(Action::Click),
+            ),
     ]);
 
     let mut children = vec![n("screens.Components/heading", Role::Heading, "Components")];
@@ -249,7 +316,11 @@ fn task_row(id: &str, title: &str, priority: &str, due: &str, done: bool) -> Nod
         .description("small");
     n(id, Role::Row, title)
         .child(checkbox)
-        .child(n(&format!("{id}/title"), Role::Cell, "Title").value(title).action(Action::SetText))
+        .child(
+            n(&format!("{id}/title"), Role::Cell, "Title")
+                .value(title)
+                .action(Action::SetText),
+        )
         .child(badge)
         .child(due_cell)
         .child(edit)
@@ -261,27 +332,52 @@ fn drawer_tree() -> SemanticTree {
         n("screens.Tasks/heading", Role::Heading, "Tasks"),
         n("screens.Tasks/toolbar", Role::Toolbar, "Tasks toolbar").children(vec![
             n("screens.Tasks/toolbar/new", Role::Button, "Create task").action(Action::Click),
-            n("screens.Tasks/toolbar/complete", Role::Button, "Complete tasks")
-                .action(Action::Click)
-                .enabled(false),
+            n(
+                "screens.Tasks/toolbar/complete",
+                Role::Button,
+                "Complete tasks",
+            )
+            .action(Action::Click)
+            .enabled(false),
             n("screens.Tasks/toolbar/delete", Role::Button, "Delete tasks")
                 .action(Action::Click)
                 .enabled(false),
-            n("screens.Tasks/toolbar/filter/done", Role::Combobox, "Filter: Done")
-                .value("All")
-                .description("Options: All, Open, Done")
-                .action(Action::SetValue),
-            n("screens.Tasks/toolbar/filter/priority", Role::Combobox, "Filter: Priority")
-                .value("All")
-                .description("Options: All, Low, Normal, High")
-                .action(Action::SetValue),
+            n(
+                "screens.Tasks/toolbar/filter/done",
+                Role::Combobox,
+                "Filter: Done",
+            )
+            .value("All")
+            .description("Options: All, Open, Done")
+            .action(Action::SetValue),
+            n(
+                "screens.Tasks/toolbar/filter/priority",
+                Role::Combobox,
+                "Filter: Priority",
+            )
+            .value("All")
+            .description("Options: All, Low, Normal, High")
+            .action(Action::SetValue),
         ]),
         n("screens.Tasks/table", Role::Table, "Tasks").children(vec![
-            n("screens.Tasks/table/header/done", Role::ColumnHeader, "Done"),
-            n("screens.Tasks/table/header/title", Role::ColumnHeader, "Title")
-                .action(Action::Click)
-                .value("asc"),
-            n("screens.Tasks/table/header/priority", Role::ColumnHeader, "Priority").action(Action::Click),
+            n(
+                "screens.Tasks/table/header/done",
+                Role::ColumnHeader,
+                "Done",
+            ),
+            n(
+                "screens.Tasks/table/header/title",
+                Role::ColumnHeader,
+                "Title",
+            )
+            .action(Action::Click)
+            .value("asc"),
+            n(
+                "screens.Tasks/table/header/priority",
+                Role::ColumnHeader,
+                "Priority",
+            )
+            .action(Action::Click),
             n("screens.Tasks/table/header/due", Role::ColumnHeader, "Due").action(Action::Click),
             task_row(
                 "screens.Tasks/table/row/00000000-0000-0000-0000-000000000001",
@@ -324,16 +420,19 @@ fn drawer_tree() -> SemanticTree {
         n("drawer.Filters/compact", Role::Switch, "Compact density")
             .checked(true)
             .description("32px control height on desktop."),
-        n("drawer.Filters/completed", Role::Checkbox, "Show completed tasks").checked(false),
+        n(
+            "drawer.Filters/completed",
+            Role::Checkbox,
+            "Show completed tasks",
+        )
+        .checked(false),
         n("drawer.Filters/actions", Role::Row, "Actions").children(vec![
             n("drawer.Filters/primary", Role::Button, "Apply filters").action(Action::Click),
             n("drawer.Filters/cancel", Role::Button, "Cancel").action(Action::Click),
         ]),
     ]);
 
-    SemanticTree::new(
-        n("app", Role::Window, "Trel").children(vec![screen, drawer]),
-    )
+    SemanticTree::new(n("app", Role::Window, "Trel").children(vec![screen, drawer]))
 }
 
 fn main() {
@@ -357,6 +456,7 @@ fn main() {
             footer_left: "Trel · drawer preview".into(),
             footer_right: "Geist Light · semantic tree → HTML".into(),
             interactive: false,
+            preview_token: None,
         };
         render_document(&drawer_tree(), &options)
     } else {
@@ -366,6 +466,7 @@ fn main() {
             footer_left: "Trel · component gallery".into(),
             footer_right: "Geist Light · semantic tree → HTML".into(),
             interactive: false,
+            preview_token: None,
         };
         render_document(&gallery_tree(), &options)
     };

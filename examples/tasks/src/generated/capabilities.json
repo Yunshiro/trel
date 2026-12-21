@@ -1,6 +1,7 @@
 {
   "app": "Tasks",
   "screen": "Tasks",
+  "route": "/tasks",
   "specHash": "f386d62485adff6d",
   "intents": [
     {

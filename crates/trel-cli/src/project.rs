@@ -1,11 +1,21 @@
 //! Project-level commands: gen, check, test, bless (drift detection lives here).
 
 use serde_json::json;
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use trel_codegen::Generated;
 use trel_spec::{Diagnostic, Spec};
+
+/// Compares text while ignoring CRLF/LF differences introduced by git checkouts on Windows.
+fn normalize_newlines(text: &str) -> Cow<'_, str> {
+    if text.contains("\r\n") {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
 
 pub fn normalize_project(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
@@ -47,10 +57,7 @@ pub fn load_generated(project: &Path) -> Result<(Spec, String, Generated), Vec<D
 
 pub fn report_diagnostics(diags: &[Diagnostic], json_mode: bool, pretty: bool) -> i32 {
     if json_mode {
-        emit(
-            &json!({ "ok": false, "diagnostics": diags }),
-            pretty,
-        );
+        emit(&json!({ "ok": false, "diagnostics": diags }), pretty);
     } else {
         for d in diags {
             eprintln!(
@@ -84,7 +91,7 @@ pub fn drift_check(project: &Path, generated: &Generated) -> Vec<Diagnostic> {
                 )
                 .with_expected("run `trel gen`"),
             ),
-            Ok(actual) if &actual == expected => {}
+            Ok(actual) if normalize_newlines(&actual).as_ref() == expected.as_str() => {}
             Ok(actual) => {
                 let same_hash = if rel.ends_with(".json") {
                     actual.contains(&format!("\"specHash\": \"{}\"", generated.spec_hash))
@@ -163,7 +170,11 @@ pub fn cmd_gen(project: &Path, json_mode: bool, pretty: bool) -> i32 {
     for (rel, content) in &generated.files {
         let path = project.join(rel);
         let existing = fs::read_to_string(&path).ok();
-        if existing.as_deref() != Some(content.as_str()) {
+        let up_to_date = existing
+            .as_deref()
+            .map(|text| normalize_newlines(text).as_ref() == content.as_str())
+            .unwrap_or(false);
+        if !up_to_date {
             if let Some(parent) = path.parent() {
                 if let Err(e) = fs::create_dir_all(parent) {
                     eprintln!("error: cannot create {}: {e}", parent.display());

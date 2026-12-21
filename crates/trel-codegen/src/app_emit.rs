@@ -76,7 +76,11 @@ pub struct @app@ {
     );
 
     // AppInit
-    let init_dialog = if g.has_dialog() { "\n            dialog: None," } else { "" };
+    let init_dialog = if g.has_dialog() {
+        "\n            dialog: None,"
+    } else {
+        ""
+    };
     let _ = writeln!(
         s,
         "{}",
@@ -163,7 +167,11 @@ impl App for @app@ {
                 ("app_name", &rs_str(&g.spec.app.name)),
                 (
                     "screen_enabled",
-                    if g.has_dialog() { "self.dialog.is_none()" } else { "true" }
+                    if g.has_dialog() {
+                        "self.dialog.is_none()"
+                    } else {
+                        "true"
+                    }
                 ),
                 (
                     "view_children",
@@ -181,7 +189,11 @@ impl App for @app@ {
                 ("intent", &intent),
                 (
                     "event_param",
-                    if g.delete.is_some() { "event" } else { "_event" }
+                    if g.delete.is_some() {
+                        "event"
+                    } else {
+                        "_event"
+                    }
                 ),
                 ("on_event", &on_event_body(g)),
                 ("static_arms", &static_arms(g)),
@@ -330,7 +342,10 @@ fn static_arms(g: &Gen) -> String {
                     &[
                         ("id", &id),
                         ("options", &options),
-                        ("expected", &rs_str(&format!("filter must be one of: {expected}"))),
+                        (
+                            "expected",
+                            &rs_str(&format!("filter must be one of: {expected}")),
+                        ),
                         ("field", &rs_str(&f.name)),
                         ("snake", snake),
                         ("intent", &intent),
@@ -502,7 +517,13 @@ fn dynamic_arms(g: &Gen) -> String {
         let arms = g
             .sort_cols
             .iter()
-            .map(|f| format!("            {:?} => SortColumn::{},", f.name, crate::to_camel(&f.name)))
+            .map(|f| {
+                format!(
+                    "            {:?} => SortColumn::{},",
+                    f.name,
+                    crate::to_camel(&f.name)
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let _ = writeln!(
@@ -598,7 +619,10 @@ fn dynamic_arms(g: &Gen) -> String {
                     &[
                         ("field", &f.name),
                         ("field_str", &rs_str(&f.name)),
-                        ("msg", &rs_str(&format!("{} must be a date in YYYY-MM-DD format", f.name))),
+                        (
+                            "msg",
+                            &rs_str(&format!("{} must be a date in YYYY-MM-DD format", f.name)),
+                        ),
                         ("snake", snake),
                         ("intent", &intent),
                         ("bindings", &bindings),
@@ -619,7 +643,10 @@ fn dynamic_arms(g: &Gen) -> String {
                     &[
                         ("field", &f.name),
                         ("field_str", &rs_str(&f.name)),
-                        ("msg", &rs_str(&format!("{} must be a date in YYYY-MM-DD format", f.name))),
+                        (
+                            "msg",
+                            &rs_str(&format!("{} must be a date in YYYY-MM-DD format", f.name)),
+                        ),
                         ("snake", snake),
                         ("intent", &intent),
                         ("bindings", &bindings),
@@ -659,7 +686,10 @@ fn dynamic_arms(g: &Gen) -> String {
             }
         }"#,
             &[
-                ("row_prefix", &rs_str(&format!("screens.{screen}/table/row/"))),
+                (
+                    "row_prefix",
+                    &rs_str(&format!("screens.{screen}/table/row/"))
+                ),
                 ("field_arms", &field_arms.join("\n")),
                 ("snake", snake),
                 ("noun", &g.noun()),
@@ -704,7 +734,10 @@ fn submit_fn(g: &Gen) -> String {
                     name = f.name,
                     key = rs_str(&f.name)
                 ));
-                assign_lines.push(format!("        form.draft.{name} = {name};", name = f.name));
+                assign_lines.push(format!(
+                    "        form.draft.{name} = {name};",
+                    name = f.name
+                ));
             }
             FieldType::Date => {
                 date_lines.push(format!(

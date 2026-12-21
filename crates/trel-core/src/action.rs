@@ -50,7 +50,10 @@ impl Action {
 
     /// Whether this action carries a string argument.
     pub fn needs_arg(self) -> bool {
-        matches!(self, Action::SetText | Action::SetValue | Action::Key | Action::Drag)
+        matches!(
+            self,
+            Action::SetText | Action::SetValue | Action::Key | Action::Drag
+        )
     }
 }
 

@@ -101,7 +101,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, UserError> {
                     other => return Err(syntax(format!("unknown operator `{other}`"))),
                 }
             }
-            _ if c.is_ascii_digit() || (c == '-' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()) => {
+            _ if c.is_ascii_digit()
+                || (c == '-' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()) =>
+            {
                 let start = i;
                 i += 1;
                 while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
@@ -166,7 +168,11 @@ enum Quant {
 #[derive(Clone, Debug)]
 enum Expr {
     Compare(Compare),
-    Quant { path: Vec<String>, quant: Quant, pred: Compare },
+    Quant {
+        path: Vec<String>,
+        quant: Quant,
+        pred: Compare,
+    },
 }
 
 struct Parser {
@@ -199,8 +205,12 @@ impl Parser {
         let mut parts = Vec::new();
         loop {
             match self.next() {
-                Some(Token::Ident(name)) if name != "true" && name != "false" && name != "null" => parts.push(name),
-                Some(other) => return Err(syntax(format!("expected a field name, found {other:?}"))),
+                Some(Token::Ident(name)) if name != "true" && name != "false" && name != "null" => {
+                    parts.push(name)
+                }
+                Some(other) => {
+                    return Err(syntax(format!("expected a field name, found {other:?}")))
+                }
                 None => return Err(syntax("expected a field path")),
             }
             if self.peek() == Some(&Token::Dot) {
@@ -224,7 +234,9 @@ impl Parser {
                 _ => unreachable!(),
             }),
             Some(Token::Ident(word)) if word == "contains" => Ok(Op::Contains),
-            Some(other) => Err(syntax(format!("expected a comparison operator, found {other:?}"))),
+            Some(other) => Err(syntax(format!(
+                "expected a comparison operator, found {other:?}"
+            ))),
             None => Err(syntax("expected a comparison operator")),
         }
     }
@@ -253,7 +265,9 @@ impl Parser {
             let quant = match self.next() {
                 Some(Token::Ident(w)) if w == "any" => Quant::Any,
                 Some(Token::Ident(w)) if w == "all" => Quant::All,
-                Some(other) => return Err(syntax(format!("expected `any` or `all`, found {other:?}"))),
+                Some(other) => {
+                    return Err(syntax(format!("expected `any` or `all`, found {other:?}")))
+                }
                 None => return Err(syntax("expected `any` or `all`")),
             };
             self.expect(Token::LParen, "`(`")?;
@@ -333,7 +347,9 @@ fn compare(value: &Value, op: Op, lit: &Lit) -> Result<bool, UserError> {
         Op::Contains => match (value, lit) {
             (Value::String(haystack), Lit::Str(needle)) => Ok(haystack.contains(needle)),
             (Value::Array(items), lit) => Ok(items.iter().any(|item| values_equal(item, lit))),
-            _ => Err(syntax("`contains` expects a string or array on the left and a literal on the right")),
+            _ => Err(syntax(
+                "`contains` expects a string or array on the left and a literal on the right",
+            )),
         },
     }
 }
@@ -350,10 +366,7 @@ pub fn evaluate(state: &Value, query: &str) -> Result<bool, UserError> {
     if tokens.is_empty() {
         return Err(syntax("empty query"));
     }
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-    };
+    let mut parser = Parser { tokens, pos: 0 };
     let expr = parser.parse_expr()?;
     if parser.peek().is_some() {
         return Err(syntax("unexpected trailing tokens in query"));

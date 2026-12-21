@@ -45,7 +45,13 @@ fn emit_sort(s: &mut String, g: &Gen) {
     let variants: Vec<(String, String, String)> = g
         .sort_cols
         .iter()
-        .map(|f| (to_camel(&f.name), f.name.clone(), format!("SortColumn::{}", to_camel(&f.name))))
+        .map(|f| {
+            (
+                to_camel(&f.name),
+                f.name.clone(),
+                format!("SortColumn::{}", to_camel(&f.name)),
+            )
+        })
         .collect();
     let decl = variants
         .iter()
@@ -298,7 +304,8 @@ fn emit_from_invoke(s: &mut String, g: &Gen) {
     }
 
     if g.edit.is_some() {
-        let mut parse = vec!["                let id = params::req_uuid(input, \"id\")?;".to_string()];
+        let mut parse =
+            vec!["                let id = params::req_uuid(input, \"id\")?;".to_string()];
         for f in &g.editable_fields {
             parse.push(parse_edit_field(f, g));
         }
@@ -408,7 +415,7 @@ fn parse_create_field(f: &FieldDef, _g: &Gen) -> String {
             _ => format!("                let {name} = None;"),
         },
         FieldType::Enum(en) => format!(
-            "                let {name} = match params::opt_enum(input, {key}, {en}::parse, {en}::allowed())? {{\n                    Some(value) => value,\n                    None => {en}::default(),\n                }};"
+            "                let {name} = params::opt_enum(input, {key}, {en}::parse, {en}::allowed())?.unwrap_or_default();"
         ),
         FieldType::Uuid => format!("                let {name} = params::req_uuid(input, {key})?;"),
     }
@@ -441,11 +448,11 @@ fn emit_clean_helpers(s: &mut String, g: &Gen) {
     let draft = format!("{record}Draft");
     let create_call = match g.create.and_then(|d| d.handler.as_ref()) {
         Some(path) => format!("{}(draft, cx)", Gen::hook_path(path)),
-        None => format!("super::types::default_clean_draft(draft, cx)"),
+        None => "super::types::default_clean_draft(draft, cx)".to_string(),
     };
     let edit_call = match g.edit.and_then(|d| d.handler.as_ref()) {
         Some(path) => format!("{}(draft, cx)", Gen::hook_path(path)),
-        None => format!("super::types::default_clean_draft(draft, cx)"),
+        None => "super::types::default_clean_draft(draft, cx)".to_string(),
     };
     let noun = g.noun();
     let _ = writeln!(
@@ -546,10 +553,7 @@ fn emit_impl(s: &mut String, g: &Gen) {
     let snake = &g.screen_snake;
     let noun = g.noun();
     let init_stmt = match &g.spec.app.init {
-        Some(path) => format!(
-            "let items: Vec<{record}> = {}(cx);",
-            Gen::hook_path(path)
-        ),
+        Some(path) => format!("let items: Vec<{record}> = {}(cx);", Gen::hook_path(path)),
         None => format!("let items: Vec<{record}> = Vec::new();"),
     };
     let toast_fields_init = if g.delete.is_some() {
@@ -791,7 +795,7 @@ fn emit_impl(s: &mut String, g: &Gen) {
                 self.next_toast_id += 1;
                 let toast_id = self.next_toast_id;
                 let message = if targets.len() == 1 {
-                    format!("Deleted 1 @noun@")
+                    "Deleted 1 @noun@".to_string()
                 } else {
                     format!("Deleted {} @plural@", targets.len())
                 };
@@ -833,11 +837,7 @@ fn emit_impl(s: &mut String, g: &Gen) {
                     .with_delta(json!({ "rows_updated": [id] }))
                     .undoable(true))
             }"#,
-            &[
-                ("intent", &intent),
-                ("noun", &noun),
-                ("field", fname),
-            ],
+            &[("intent", &intent), ("noun", &noun), ("field", fname)],
         ));
     }
     if !g.filter_cols.is_empty() {
@@ -1005,7 +1005,7 @@ fn filter_options_desc(f: &FieldDef) -> String {
                 "Options: All, No, Yes".into()
             }
         }
-        FieldType::Enum(_) => format!("Options: All, {{}}"),
+        FieldType::Enum(_) => "Options: All, {}".to_string(),
         _ => String::new(),
     }
 }
@@ -1020,7 +1020,10 @@ fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
         "\n    /// Builds the semantic tree of the {screen} screen. `enabled` is false while a modal dialog is open.",
         screen = screen
     );
-    let _ = writeln!(s, "    pub fn build_screen(&self, enabled: bool) -> Node {{");
+    let _ = writeln!(
+        s,
+        "    pub fn build_screen(&self, enabled: bool) -> Node {{"
+    );
     let _ = writeln!(
         s,
         "        let heading = Node::new({}, Role::Heading, {}).enabled(enabled);",
@@ -1038,7 +1041,11 @@ fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
         );
     }
     for bulk in ["complete", "delete"] {
-        let declared = if bulk == "complete" { g.complete } else { g.delete };
+        let declared = if bulk == "complete" {
+            g.complete
+        } else {
+            g.delete
+        };
         if let Some(decl) = declared {
             if g.screen.table.bulk.iter().any(|b| b == bulk) {
                 let _ = writeln!(
@@ -1052,9 +1059,7 @@ fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
     }
     for (i, f) in g.filter_cols.iter().enumerate() {
         let options = match &f.ty {
-            FieldType::Enum(en) => format!(
-                "format!(\"Options: All, {{}}\", {en}::allowed())"
-            ),
+            FieldType::Enum(en) => format!("format!(\"Options: All, {{}}\", {en}::allowed())"),
             _ => rs_str(&filter_options_desc(f)),
         };
         let label = format!("Filter: {}", to_title(&f.name));
@@ -1113,7 +1118,10 @@ fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
             continue;
         };
         let label = to_title(&f.name);
-        let cell_id = format!("format!({}, row.id)", rs_str(&format!("screens.{screen}/table/row/{{}}/{}", f.name)));
+        let cell_id = format!(
+            "format!({}, row.id)",
+            rs_str(&format!("screens.{screen}/table/row/{{}}/{}", f.name))
+        );
         let source = rs_str(&format!("/patterns/{screen}/table/columns/{i}"));
         let name = &f.name;
         match &f.ty {
@@ -1233,7 +1241,10 @@ fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
         rs_str(screen),
         rs_str(&format!("/patterns/{screen}/table")),
     );
-    let _ = writeln!(s, "        let mut children = vec![heading, toolbar, table];");
+    let _ = writeln!(
+        s,
+        "        let mut children = vec![heading, toolbar, table];"
+    );
     if g.delete.is_some() {
         let _ = writeln!(
             s,

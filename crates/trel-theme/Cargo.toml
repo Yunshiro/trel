@@ -3,3 +3,14 @@ name = "trel-theme"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Geist Light design tokens and CSS variables for Trel."
+keywords = ["ui", "theme", "design-tokens", "css"]
+categories = ["gui"]
+
+[dependencies]
+
+[lints]
+workspace = true
