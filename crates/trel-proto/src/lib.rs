@@ -393,7 +393,11 @@ fn dispatch<A: App>(
         "invoke" => {
             let intent = str_param(params, "intent")?;
             let input = params.get("input").cloned().unwrap_or_else(|| json!({}));
-            let report = session.invoke(intent, input)?;
+            let confirmed = params
+                .get("confirmed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let report = session.invoke_confirmed(intent, input, confirmed)?;
             Ok(DispatchOut::Reply(report.payload_json()))
         }
         "observe" => {

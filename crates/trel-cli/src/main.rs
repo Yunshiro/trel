@@ -1,3 +1,5 @@
+#![recursion_limit = "512"]
+
 mod client;
 mod docs;
 mod project;
@@ -109,6 +111,9 @@ enum Command {
         intent: String,
         /// JSON object, e.g. '{"title":"Buy milk"}'
         input: Option<String>,
+        /// Confirm intents whose manifest declares confirm = "always"
+        #[arg(long)]
+        confirm: bool,
     },
     /// Show what changed since a revision (or since the previous transition)
     Observe {
@@ -145,6 +150,15 @@ enum Command {
         /// Port for --serve
         #[arg(long, default_value_t = 4173)]
         port: u16,
+        /// Theme for the preview: light (default) | dark
+        #[arg(long)]
+        theme: Option<String>,
+        /// Render the preview right-to-left (dir="rtl")
+        #[arg(long)]
+        rtl: bool,
+        /// Document language for the preview (lang attribute, e.g. en | zh | ar)
+        #[arg(long)]
+        lang: Option<String>,
     },
     /// Explain a diagnostic or runtime error code
     Explain { code: String },
@@ -254,7 +268,10 @@ fn run(cli: Cli) -> i32 {
             open,
             serve,
             port,
-        } => cmd_preview(&project, out, open, serve, port, pretty),
+            theme,
+            rtl,
+            lang,
+        } => cmd_preview(&project, out, open, serve, port, pretty, theme, rtl, lang),
         Command::Describe { budget } => {
             let mut params = Map::new();
             if let Some(budget) = budget {
@@ -314,7 +331,11 @@ fn run(cli: Cli) -> i32 {
                 Err(code) => code,
             }
         }
-        Command::Invoke { intent, input } => {
+        Command::Invoke {
+            intent,
+            input,
+            confirm,
+        } => {
             let input: Value = match input {
                 None => json!({}),
                 Some(raw) => match serde_json::from_str(&raw) {
@@ -331,7 +352,7 @@ fn run(cli: Cli) -> i32 {
                     }
                 },
             };
-            let params = json!({ "intent": intent, "input": input });
+            let params = json!({ "intent": intent, "input": input, "confirmed": confirm });
             match session_call(&project, "invoke", params, pretty) {
                 Ok(payload) => {
                     client::emit(&merge_ok(payload), pretty);
@@ -488,6 +509,7 @@ fn run(cli: Cli) -> i32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_preview(
     project: &Path,
     out: Option<PathBuf>,
@@ -495,9 +517,13 @@ fn cmd_preview(
     serve: bool,
     port: u16,
     pretty: bool,
+    theme: Option<String>,
+    rtl: bool,
+    lang: Option<String>,
 ) -> i32 {
+    let direction = if rtl { Some("rtl".to_string()) } else { None };
     if serve {
-        return serve_preview(project, port, open, pretty);
+        return serve_preview(project, port, open, pretty, theme, direction, lang);
     }
     let snapshot = match session_call(project, "snapshot", json!({}), pretty) {
         Ok(value) => value,
@@ -516,8 +542,13 @@ fn cmd_preview(
             return 1;
         }
     };
-    let html =
-        trel_render_html::render_document(&tree, &trel_render_html::RenderOptions::default());
+    let options = trel_render_html::RenderOptions {
+        theme,
+        direction,
+        lang,
+        ..trel_render_html::RenderOptions::default()
+    };
+    let html = trel_render_html::render_document(&tree, &options);
     let out_path = out.unwrap_or_else(|| project.join(".trel").join("preview.html"));
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -629,7 +660,13 @@ fn origin_allowed(origin: &str, allowed: &[String]) -> bool {
 }
 
 #[cfg(unix)]
-fn render_live_html(project: &Path, token: &str) -> Result<String, String> {
+fn render_live_html(
+    project: &Path,
+    token: &str,
+    theme: &Option<String>,
+    direction: &Option<String>,
+    lang: &Option<String>,
+) -> Result<String, String> {
     let snapshot = match client::rpc(project, "snapshot", json!({})) {
         Ok(value) => value,
         Err(client::RpcError::Transport(message)) => return Err(message),
@@ -649,6 +686,9 @@ fn render_live_html(project: &Path, token: &str) -> Result<String, String> {
         footer_right: "Geist Light · click, type, sort — actions drive the live session".into(),
         interactive: true,
         preview_token: Some(token.to_string()),
+        theme: theme.clone(),
+        direction: direction.clone(),
+        lang: lang.clone(),
         ..trel_render_html::RenderOptions::default()
     };
     Ok(trel_render_html::render_document(&tree, &options))
@@ -688,13 +728,31 @@ fn preview_json_error(
 }
 
 #[cfg(not(unix))]
-fn serve_preview(_project: &Path, _port: u16, _open: bool, _pretty: bool) -> i32 {
+#[allow(clippy::too_many_arguments)]
+fn serve_preview(
+    _project: &Path,
+    _port: u16,
+    _open: bool,
+    _pretty: bool,
+    _theme: Option<String>,
+    _direction: Option<String>,
+    _lang: Option<String>,
+) -> i32 {
     eprintln!("error: `trel preview --serve` requires Unix domain sockets (macOS / Linux)");
     1
 }
 
 #[cfg(unix)]
-fn serve_preview(project: &Path, port: u16, open: bool, pretty: bool) -> i32 {
+#[allow(clippy::too_many_arguments)]
+fn serve_preview(
+    project: &Path,
+    port: u16,
+    open: bool,
+    pretty: bool,
+    theme: Option<String>,
+    direction: Option<String>,
+    lang: Option<String>,
+) -> i32 {
     let addr = format!("127.0.0.1:{port}");
     let listener = match std::net::TcpListener::bind(&addr) {
         Ok(listener) => listener,
@@ -729,19 +787,34 @@ fn serve_preview(project: &Path, port: u16, open: bool, pretty: bool) -> i32 {
         let project = project.to_path_buf();
         let token = token.clone();
         let allowed_hosts = allowed_hosts.clone();
+        let theme = theme.clone();
+        let direction = direction.clone();
+        let lang = lang.clone();
         std::thread::spawn(move || {
-            let _ = handle_preview_connection(stream, &project, &token, &allowed_hosts);
+            let _ = handle_preview_connection(
+                stream,
+                &project,
+                &token,
+                &allowed_hosts,
+                &theme,
+                &direction,
+                &lang,
+            );
         });
     }
     0
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn handle_preview_connection(
     mut stream: std::net::TcpStream,
     project: &Path,
     token: &str,
     allowed_hosts: &[String],
+    theme: &Option<String>,
+    direction: &Option<String>,
+    lang: &Option<String>,
 ) -> std::io::Result<()> {
     use std::collections::HashMap;
     use std::io::Read;
@@ -816,7 +889,7 @@ fn handle_preview_connection(
 
     let path_only = path.split('?').next().unwrap_or("/");
     match (method.as_str(), path_only) {
-        ("GET", "/") => match render_live_html(project, token) {
+        ("GET", "/") => match render_live_html(project, token, theme, direction, lang) {
             Ok(html) => http_respond(
                 &mut stream,
                 "200 OK",
@@ -903,7 +976,7 @@ fn handle_preview_connection(
                     json!({ "code": "preview/session", "message": message }),
                 ),
             };
-            let html = render_live_html(project, token).ok();
+            let html = render_live_html(project, token, theme, direction, lang).ok();
             let response = if ok {
                 json!({
                     "ok": true,

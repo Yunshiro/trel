@@ -19,6 +19,37 @@ All notable changes to this project are documented in this file.
   and `TREL-SPEC-0014` (non-`memory` `app.store`).
 - `route` is now exported in the generated `capabilities.json` manifest.
 - `CHANGELOG.md`.
+- Batch 1 components (10 roles): `stack`, `positioned`, `grid`, `wrap`, `padding`,
+  `spacer`, `scroll`, `icon`, `image` (safe protocol allowlist), `badge`, plus
+  vertical `separator` and an expanded built-in icon set.
+- Batch 2a components (10 roles): `slider`, `number_input`, `search`,
+  `multi_select`, `segmented_button`, `date_picker`, `time_picker`,
+  `popup_menu`, `bottom_sheet`, `loading_overlay`; interactive preview now
+  handles `data-trel-action` attributes and range/number/time `set-value`
+  changes.
+- New preview: `examples/tasks/previews/tasks-sheet.html` (bottom sheet).
+- Batch 2b: `confirm_dialog` overlay role; `confirm = "always"` runtime
+  enforcement on `invoke` (`confirm/required`, opt in with `trel invoke --confirm`,
+  RPC `confirmed: true`, `TestApp::invoke_confirmed`); stacked toasts with action
+  children; TextInput option tokens (`password`, `clear`, `mono`, `counter`,
+  `maxlength`, `prefix`, `suffix`); Arrow/Home/End keyboard focus movement for
+  PopupMenu, SegmentedButton and Tabs in the interactive preview.
+- New preview: `examples/tasks/previews/tasks-confirm.html` (confirm dialog).
+- Batch 3 (37 new roles, 94 total): `form`, `form_field`, `pagination`,
+  `expansion_tile`, `breadcrumb`, `tree_view`, `stepper`, `chip`, `upload`,
+  `color_picker`, `rating`, `tag_input`, `masked_input`, `otp_input`, `timeline`,
+  `carousel`, `calendar`, `statistic`, `chart`, `heatmap`, `code_viewer`,
+  `rich_text`, `tab_panel`, `popover`, `hover_card`, `command_palette`,
+  `context_menu`, `refresh_indicator`, `app_bar`, `navigation_bar`,
+  `navigation_rail`, `navigation_drawer`, `scaffold`, `map`, `web_view`, `video`,
+  `canvas`.
+- Table enhancements: `sticky`/`virtual`/`dense`/`striped`, pagination slicing
+  (`page`/`page-size`), column width/pin/hidden tokens, tree rows (`depth`),
+  expanded row details.
+- Interactive enhancements: modal focus trap/Esc close, Command palette
+  `Ctrl/Cmd+K`, save `Ctrl/Cmd+S`, search result keyboard navigation.
+- Preview options: `--theme dark` (dark token set), `--rtl`, `--lang`.
+- `Node::expanded(bool)` builder; dark theme tokens in `trel-theme`.
 
 ### Robustness (security & lifecycle)
 - Session server handles each client connection on its own worker thread and

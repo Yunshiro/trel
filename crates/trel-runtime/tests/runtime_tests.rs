@@ -103,6 +103,11 @@ impl App for CounterApp {
             IntentSpec::new("fail", "Fail", "Always fails after mutating.")
                 .schema(json!({ "type": "object" }))
                 .undoable(true),
+            IntentSpec::new("danger", "Danger", "Requires explicit confirmation.")
+                .schema(json!({ "type": "object" }))
+                .risk(Risk::Destructive)
+                .confirm(Confirm::Always)
+                .undoable(true),
         ]
     }
 
@@ -138,6 +143,10 @@ impl App for CounterApp {
             "fail" => {
                 self.count += 100; // must be rolled back by the runtime
                 Err(UserError::new("validation/invalid", "intentional failure"))
+            }
+            "danger" => {
+                self.count = 0;
+                Ok(TransitionOutcome::ok(json!({ "count": 0 })).undoable(true))
             }
             other => Err(UserError::unknown_intent(other)),
         }
@@ -294,6 +303,20 @@ fn observe_reports_tree_changes_since_a_revision() {
 }
 
 #[test]
+fn confirm_always_requires_explicit_confirmation() {
+    let mut s = session(7);
+    s.invoke("inc", json!({ "by": 5 })).unwrap();
+    let error = s.invoke("danger", json!({})).unwrap_err();
+    assert_eq!(error.code, "confirm/required");
+    assert_eq!(error.details.as_ref().unwrap()["confirm"], "always");
+    assert_eq!(s.rev(), 1);
+    assert_eq!(s.state()["counter"]["count"], 5);
+    s.invoke_confirmed("danger", json!({}), true).unwrap();
+    assert_eq!(s.rev(), 2);
+    assert_eq!(s.state()["counter"]["count"], 0);
+}
+
+#[test]
 fn observation_history_is_bounded() {
     let mut s = session(7);
     let total = MAX_SNAPSHOT_HISTORY + 10;
@@ -395,7 +418,10 @@ fn describe_and_tree_respect_budgets() {
     let full = s.describe(None);
     assert_eq!(full["app"], "Counter");
     assert_eq!(full["state"]["count"], 1);
-    assert_eq!(full["intents"], json!(["inc", "reset", "notify", "fail"]));
+    assert_eq!(
+        full["intents"],
+        json!(["inc", "reset", "notify", "fail", "danger"])
+    );
 
     let trimmed = s.describe(Some(8));
     assert_eq!(trimmed["truncated"], true);

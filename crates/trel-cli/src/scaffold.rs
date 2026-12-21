@@ -346,7 +346,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel run --headless --detach --seed 7` — start a deterministic session
 - `trel describe` — compact state + available intents + rev
 - `trel tree [--role R] [--label L] [--depth D] [--budget N]` — semantic nodes (flat, with depth)
-- `trel invoke <intent> '<json>'` — call an intent (schema validated)
+- `trel invoke <intent> '<json>' [--confirm]` — call an intent (schema validated; `confirm = "always"` requires `--confirm`)
 - `trel act <node> <action> [arg]` — semantic action on a node (`click`, `set-text`, `set-value`, `select`)
 - `trel observe --since <rev>` — what changed since a revision
 - `trel expect state '<query>'` / `trel expect node <id> --value V` — assertions

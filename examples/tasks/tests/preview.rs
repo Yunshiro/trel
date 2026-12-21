@@ -68,7 +68,7 @@ fn html_preview_renders_dialog_with_validation_error(app: &mut TestApp) {
 #[trel::test(screen = "Tasks", seed = 7)]
 fn html_preview_renders_selected_row_and_toast(app: &mut TestApp) {
     app.invoke("tasks_select", json!({ "ids": [TASK_1, TASK_2] }));
-    app.invoke("tasks_delete", json!({ "ids": [TASK_2] }));
+    app.invoke_confirmed("tasks_delete", json!({ "ids": [TASK_2] }));
     let html = render(app);
     assert!(html.contains("class=\"row is-selected\""));
     assert!(html.contains("2 rows · 1 selected"));

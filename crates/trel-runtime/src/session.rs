@@ -409,8 +409,20 @@ impl<A: App> Session<A> {
     }
 
     /// Invoke a capability by name. Input is validated (and defaulted) against the intent's
-    /// JSON schema before the transition runs.
+    /// JSON schema before the transition runs. Intents whose manifest declares
+    /// `confirm = "always"` (or `when_tainted`) are rejected with `confirm/required` until the
+    /// caller passes `confirmed = true` via [`Session::invoke_confirmed`].
     pub fn invoke(&mut self, intent: &str, input: Value) -> Result<OpReport, UserError> {
+        self.invoke_confirmed(intent, input, false)
+    }
+
+    /// Like [`Session::invoke`], but marks the call as explicitly confirmed by the caller.
+    pub fn invoke_confirmed(
+        &mut self,
+        intent: &str,
+        input: Value,
+        confirmed: bool,
+    ) -> Result<OpReport, UserError> {
         let spec = self
             .capabilities
             .iter()
@@ -421,6 +433,19 @@ impl<A: App> Session<A> {
                     self.capabilities.iter().map(|c| c.name.clone()).collect();
                 UserError::unknown_intent(intent).with_details(json!({ "available": available }))
             })?;
+        if spec.confirm != trel_core::Confirm::Never && !confirmed {
+            return Err(UserError::new(
+                "confirm/required",
+                format!(
+                    "intent `{intent}` requires explicit confirmation (confirm = \"{}\")",
+                    spec.confirm.as_str()
+                ),
+            )
+            .with_details(json!({
+                "intent": intent,
+                "confirm": spec.confirm.as_str(),
+            })));
+        }
         let mut input = if input.is_null() { json!({}) } else { input };
         validate_with_defaults(&spec.input_schema, &mut input)?;
 

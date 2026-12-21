@@ -42,6 +42,23 @@ impl TestApp {
             .unwrap_or_else(|error| panic!("invoke `{intent}` failed: {error}"))
     }
 
+    pub fn try_invoke_confirmed(
+        &mut self,
+        intent: &str,
+        input: Value,
+        confirmed: bool,
+    ) -> Result<Value, UserError> {
+        self.session
+            .invoke_confirmed(intent, input, confirmed)
+            .map(|report| report.result)
+    }
+
+    /// Invokes an intent that requires confirmation (`confirm = "always"`).
+    pub fn invoke_confirmed(&mut self, intent: &str, input: Value) -> Value {
+        self.try_invoke_confirmed(intent, input, true)
+            .unwrap_or_else(|error| panic!("confirmed invoke `{intent}` failed: {error}"))
+    }
+
     pub fn try_act(&mut self, node: &str, action: &str) -> Result<(), UserError> {
         let parsed = Action::parse(action)
             .ok_or_else(|| UserError::invalid_input(format!("unknown action `{action}`")))?;

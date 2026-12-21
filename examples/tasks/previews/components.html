@@ -33,6 +33,31 @@
   --focus-halo: 0 0 0 3px rgba(23, 23, 23, 0.08);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
+body.trel--dark {
+  color-scheme: dark;
+  --bg-canvas: #0A0A0A;
+  --bg-subtle: #111111;
+  --bg-hover: #1C1C1C;
+  --ink-primary: #EDEDED;
+  --ink-secondary: #A1A1A1;
+  --ink-muted: #737373;
+  --border-hairline: #262626;
+  --border-strong: #3F3F3F;
+  --btn-bg: #EDEDED;
+  --btn-ink: #0A0A0A;
+  --btn-hover: #D4D4D4;
+  --accent-dot: #3B9EFF;
+  --font-display: 'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif;
+  --font-body: 'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --shadow-whisper: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-dialog: 0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 40px rgba(0, 0, 0, 0.45);
+  --focus-halo: 0 0 0 3px rgba(237, 237, 237, 0.14);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
 
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -433,12 +458,19 @@ td.col-action, th.col-action { width: 1%; text-align: right; white-space: nowrap
 }
 
 /* ---- Toast -------------------------------------------------------------------------- */
-.toast {
+.toast-stack {
   position: fixed;
   left: 50%;
   bottom: 28px;
   transform: translateX(-50%);
   z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+}
+.toast {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -451,6 +483,12 @@ td.col-action, th.col-action { width: 1%; text-align: right; white-space: nowrap
   font-size: 12px;
   color: var(--ink-primary);
   white-space: nowrap;
+}
+.toast .btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  box-shadow: none;
 }
 .toast-hint {
   margin-left: 4px;
@@ -1028,6 +1066,840 @@ td.col-action, th.col-action { width: 1%; text-align: right; white-space: nowrap
 }
 .body-text { margin: 0; font-size: 13.5px; line-height: 1.65; color: var(--ink-secondary); }
 .separator { border: 0; border-top: 1px solid var(--border-hairline); margin: 2px 0; }
+.separator--v {
+  display: inline-block;
+  width: 1px;
+  height: 1.1em;
+  border: 0;
+  border-left: 1px solid var(--border-hairline);
+  margin: 0 2px;
+  vertical-align: middle;
+}
+
+/* ---- Layout primitives -------------------------------------------------------------- */
+.trel-stack { position: relative; display: grid; min-width: 0; }
+.trel-stack > * { grid-area: 1 / 1; }
+.trel-positioned { min-width: 0; max-width: 100%; }
+.trel-grid { display: grid; min-width: 0; }
+.trel-grid > * { min-width: 0; }
+.trel-wrap { display: flex; flex-wrap: wrap; min-width: 0; }
+.trel-padding { min-width: 0; }
+.trel-spacer { flex: 1 1 auto; min-width: 0; min-height: 0; }
+.trel-scroll {
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  padding-right: 4px;
+}
+.trel-scroll--v { display: flex; flex-direction: column; gap: 12px; }
+.trel-scroll--h {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 4px;
+}
+.trel-scroll:focus-visible {
+  outline: none;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--focus-halo);
+}
+
+/* ---- Standalone icon / image / badge ------------------------------------------------ */
+.trel-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  vertical-align: middle;
+  color: var(--ink-primary);
+}
+.trel-icon--muted { color: var(--ink-secondary); }
+.trel-icon--accent { color: var(--accent-dot); }
+.trel-image { margin: 0; display: inline-block; min-width: 0; line-height: 0; }
+.trel-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.trel-image--rounded img,
+.trel-image--rounded .trel-image-fallback { border-radius: var(--radius-md); }
+.trel-image--circle img,
+.trel-image--circle .trel-image-fallback { border-radius: 50%; }
+.trel-image--contain img { object-fit: contain; }
+.trel-image--fallback .trel-image-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 6px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border-strong);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: center;
+}
+.trel-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--ink-primary);
+  color: var(--btn-ink);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.trel-badge--accent { background: var(--accent-dot); color: #FFFFFF; }
+.trel-badge--muted {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-hairline);
+}
+.trel-badge--dot { width: 8px; height: 8px; min-width: 0; padding: 0; }
+.trel-badge-standalone { display: inline-flex; align-items: center; }
+.trel-badge-wrap { position: relative; display: inline-flex; align-items: center; min-width: 0; }
+.trel-badge-wrap > .trel-badge {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  box-shadow: 0 0 0 2px var(--bg-canvas);
+  pointer-events: none;
+}
+.trel-badge-wrap--dot > .trel-badge { top: -2px; right: -2px; }
+
+/* ---- Batch 2 inputs & overlays ------------------------------------------------------ */
+.trel-slider-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.trel-slider-out {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+.trel-slider-input { width: 100%; height: 20px; margin: 0; accent-color: var(--ink-primary); cursor: pointer; }
+.trel-slider-input:disabled { cursor: not-allowed; opacity: 0.5; }
+.trel-slider-input:focus-visible { outline: none; box-shadow: var(--focus-halo); border-radius: 4px; }
+.trel-number-row { display: flex; align-items: center; gap: 8px; }
+.trel-number-row .input { flex: 1 1 auto; min-width: 0; }
+.trel-input-wrap { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.trel-input-wrap .input { flex: 1 1 auto; min-width: 0; }
+.trel-input-wrap--clear .input { padding-right: 36px; }
+.trel-input-wrap--mono .input { font-family: var(--font-mono); font-size: 13px; }
+.trel-input-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+.trel-input-clear:hover { background: var(--bg-hover); color: var(--ink-primary); }
+.trel-input-clear:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-input-count {
+  margin-left: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+.trel-affix {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.trel-search-wrap { position: relative; display: flex; align-items: center; }
+.trel-search-icon {
+  position: absolute;
+  left: 12px;
+  display: inline-flex;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+.trel-search { padding-left: 36px; }
+.trel-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dialog);
+}
+.trel-search-results .btn { justify-content: flex-start; width: 100%; }
+.trel-multiselect-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+}
+.trel-multiselect-empty { font-size: 12.5px; color: var(--ink-muted); }
+.trel-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+}
+.trel-segment {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: background-color 150ms var(--ease), color 150ms var(--ease);
+}
+.trel-segment:hover { background: var(--bg-hover); color: var(--ink-primary); }
+.trel-segment.is-selected { background: var(--btn-bg); color: var(--btn-ink); }
+.trel-segment:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-segment:disabled { opacity: 0.45; cursor: not-allowed; }
+.trel-datepicker {
+  width: 280px;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-whisper);
+}
+.trel-cal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.trel-cal-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-primary);
+}
+.trel-cal-nav {
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+.trel-cal-nav:hover { background: var(--bg-hover); color: var(--ink-primary); }
+.trel-cal-nav:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+.trel-cal-week {
+  padding: 2px 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+.trel-cal-blank { height: 30px; }
+.trel-cal-day {
+  height: 30px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+.trel-cal-day:hover { background: var(--bg-hover); }
+.trel-cal-day:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-cal-day.is-selected { background: var(--btn-bg); color: var(--btn-ink); font-weight: 600; }
+.trel-cal-nav:disabled,
+.trel-cal-day:disabled { opacity: 0.45; cursor: not-allowed; }
+.trel-cal-foot {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.trel-time-wrap { display: flex; align-items: center; gap: 8px; }
+.trel-time-wrap .trel-icon { color: var(--ink-muted); }
+.trel-time-wrap .input.trel-time { max-width: 160px; }
+.trel-menu {
+  min-width: 200px;
+  max-width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dialog);
+}
+.trel-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 13px;
+  text-align: left;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+.trel-menu-item:hover { background: var(--bg-hover); }
+.trel-menu-item:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.trel-menu-item--static { cursor: default; }
+.trel-menu-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+.sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 46;
+  background: rgba(23, 23, 23, 0.32);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+.sheet-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+.sheet {
+  width: min(680px, 100vw);
+  max-height: 75vh;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  box-shadow: 0 -16px 40px rgba(23, 23, 23, 0.1);
+}
+.sheet-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 20px 24px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.sheet-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+.sheet-subtitle { margin: 0; font-size: 13px; color: var(--ink-secondary); }
+.sheet-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 24px 24px;
+}
+.confirm-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(23, 23, 23, 0.32);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+.confirm-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 52;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.confirm-dialog {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px 24px 20px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-dialog);
+}
+.confirm-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+.confirm-message { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--ink-secondary); }
+.confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* ---- P0/P1/P2 component batch ------------------------------------------------------- */
+.trel-form { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.trel-form-field { min-width: 0; }
+.trel-pagination { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.trel-page-btn {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+.trel-page-btn:hover { background: var(--bg-hover); color: var(--ink-primary); }
+.trel-page-btn.is-current { background: var(--btn-bg); border-color: var(--btn-bg); color: var(--btn-ink); }
+.trel-page-btn:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-page-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.trel-expansion { border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-canvas); overflow: hidden; }
+.trel-expansion-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+.trel-expansion-head:hover { background: var(--bg-hover); }
+.trel-expansion-head:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-expansion-title { flex: 1 1 auto; }
+.trel-expansion-sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-muted); }
+.trel-expansion-chevron { display: inline-flex; transition: transform 150ms var(--ease); }
+.trel-expansion.is-open .trel-expansion-chevron { transform: rotate(180deg); }
+.trel-expansion-body { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px 14px; border-top: 1px solid var(--border-hairline); }
+
+.trel-breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-secondary); }
+.trel-crumb { border: 0; background: transparent; padding: 0; font-family: var(--font-body); font-size: 12.5px; color: var(--ink-secondary); cursor: pointer; }
+.trel-crumb:hover { color: var(--ink-primary); text-decoration: underline; }
+.trel-crumb.is-current { color: var(--ink-primary); font-weight: 500; }
+.trel-crumb-sep { color: var(--ink-muted); }
+
+.trel-tree, .trel-tree-group { list-style: none; margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.trel-tree { padding-left: 0; font-size: 13px; }
+.trel-tree-item { padding: 3px 0; }
+.trel-tree-label { color: var(--ink-primary); }
+.trel-tree-desc { margin-left: 8px; font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-muted); }
+
+.trel-stepper { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.trel-step { display: flex; align-items: flex-start; gap: 10px; }
+.trel-step-marker {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+  background: var(--bg-canvas);
+}
+.trel-step.is-done .trel-step-marker { background: var(--btn-bg); border-color: var(--btn-bg); color: var(--btn-ink); }
+.trel-step.is-current .trel-step-marker { border-color: var(--ink-primary); color: var(--ink-primary); font-weight: 600; }
+.trel-step-text { display: flex; flex-direction: column; gap: 2px; padding-top: 3px; }
+.trel-step-title { font-size: 13px; font-weight: 500; color: var(--ink-primary); }
+.trel-step-desc { font-size: 12px; color: var(--ink-secondary); }
+
+.trel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  font-family: var(--font-body);
+  font-size: 12px;
+  color: var(--ink-secondary);
+  cursor: default;
+}
+button.trel-chip { cursor: pointer; }
+.trel-chip:hover { border-color: var(--border-strong); color: var(--ink-primary); }
+.trel-chip:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-chip.is-selected { background: var(--btn-bg); border-color: var(--btn-bg); color: var(--btn-ink); }
+.trel-chip--filter, .trel-chip--choice { cursor: pointer; }
+.trel-chip-check { display: inline-flex; }
+.trel-chip-x { display: inline-flex; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
+
+.trel-upload {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 24px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  text-align: center;
+}
+.trel-upload-icon { display: inline-flex; color: var(--ink-secondary); }
+.trel-upload-title { font-size: 13.5px; font-weight: 500; color: var(--ink-primary); }
+.trel-upload-desc { font-size: 12px; color: var(--ink-secondary); }
+.trel-upload-actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+
+.trel-color-wrap { display: flex; align-items: center; gap: 10px; }
+.trel-color { width: 44px; height: 36px; padding: 2px; border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); background: var(--bg-canvas); cursor: pointer; }
+.trel-color-hex { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-secondary); }
+
+.trel-rating { display: inline-flex; align-items: center; gap: 2px; }
+.trel-star { display: inline-grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--border-strong); cursor: pointer; }
+.trel-star:hover { color: var(--ink-secondary); }
+.trel-star:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-star.is-active { color: var(--ink-primary); }
+.trel-star.is-active svg { fill: currentColor; }
+
+.trel-tag-input { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.trel-tag-item { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 999px; background: var(--bg-subtle); border: 1px solid var(--border-hairline); font-size: 11.5px; color: var(--ink-secondary); }
+.trel-tag-field { flex: 1 1 140px; min-width: 120px; width: auto; }
+.trel-masked, .trel-otp { font-family: var(--font-mono); font-size: 13px; }
+.trel-otp { letter-spacing: 0.35em; max-width: 200px; }
+
+.trel-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0; }
+.trel-timeline-item { position: relative; display: flex; gap: 12px; padding: 0 0 18px 0; }
+.trel-timeline-item::before { content: ""; position: absolute; left: 4px; top: 12px; bottom: 0; width: 1px; background: var(--border-hairline); }
+.trel-timeline-item:last-child::before { display: none; }
+.trel-timeline-dot { width: 9px; height: 9px; margin-top: 5px; flex: none; border-radius: 50%; background: var(--ink-primary); }
+.trel-timeline-content { min-width: 0; flex: 1 1 auto; }
+
+.trel-carousel { display: flex; flex-direction: column; gap: 10px; }
+.trel-carousel-viewport { padding: 4px; }
+.trel-carousel-controls { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.trel-carousel-nav { width: 28px; height: 28px; display: inline-grid; place-items: center; border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); background: var(--bg-canvas); color: var(--ink-secondary); cursor: pointer; }
+.trel-carousel-nav:hover { background: var(--bg-hover); color: var(--ink-primary); }
+.trel-carousel-nav:disabled { opacity: 0.45; cursor: not-allowed; }
+.trel-carousel-dots { display: inline-flex; gap: 5px; }
+.trel-carousel-dot { width: 7px; height: 7px; padding: 0; border: 0; border-radius: 50%; background: var(--border-strong); cursor: pointer; }
+.trel-carousel-dot.is-active { background: var(--ink-primary); }
+
+.trel-stat { display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; border: 1px solid var(--border-hairline); border-radius: var(--radius-lg); background: var(--bg-canvas); box-shadow: var(--shadow-whisper); }
+.trel-stat-label { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-muted); }
+.trel-stat-value { font-family: var(--font-display); font-size: 26px; font-weight: 600; letter-spacing: -0.04em; color: var(--ink-primary); }
+.trel-stat-delta { font-family: var(--font-mono); font-size: 11px; color: var(--ink-secondary); }
+
+.trel-chart { height: 120px; display: flex; align-items: stretch; padding: 8px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-subtle); }
+.trel-chart-bars { display: flex; align-items: flex-end; gap: 6px; width: 100%; height: 100%; }
+.trel-chart-bar { flex: 1 1 0; min-width: 6px; border-radius: 3px 3px 0 0; background: var(--ink-primary); opacity: 0.82; }
+.trel-chart-bar:hover { opacity: 1; }
+
+.trel-heatmap { display: grid; gap: 4px; }
+.trel-heat-cell { aspect-ratio: 1 / 1; min-width: 12px; border-radius: 3px; border: 1px solid var(--border-hairline); }
+.trel-heat--0 { background: var(--bg-subtle); }
+.trel-heat--1 { background: var(--bg-hover); }
+.trel-heat--2 { background: var(--border-strong); }
+.trel-heat--3 { background: var(--ink-secondary); }
+.trel-heat--4 { background: var(--ink-primary); }
+
+.trel-code {
+  margin: 0;
+  padding: 14px 16px;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ink-primary);
+  white-space: pre;
+}
+.trel-code:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-code-line { display: block; }
+.trel-code-line.is-add { background: rgba(0, 112, 243, 0.08); }
+.trel-code-line.is-del { background: rgba(23, 23, 23, 0.06); text-decoration: line-through; opacity: 0.75; }
+
+.trel-richtext { font-size: 13.5px; line-height: 1.65; color: var(--ink-secondary); }
+.trel-richtext h2, .trel-richtext h3, .trel-richtext h4 { margin: 0 0 6px; color: var(--ink-primary); letter-spacing: -0.02em; }
+.trel-richtext h2 { font-size: 17px; }
+.trel-richtext h3 { font-size: 15px; }
+.trel-richtext h4 { font-size: 13.5px; }
+.trel-richtext p { margin: 0 0 8px; }
+.trel-richtext ul { margin: 0 0 8px; padding-left: 20px; }
+.trel-richtext code { padding: 1px 4px; border-radius: 4px; background: var(--bg-hover); font-family: var(--font-mono); font-size: 12px; color: var(--ink-primary); }
+.trel-richtext a { color: var(--ink-primary); text-underline-offset: 2px; }
+.trel-richtext blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 2px solid var(--border-strong); }
+
+.trel-tabpanel { padding-top: 12px; }
+.trel-tabpanel[hidden] { display: none; }
+
+.trel-popover {
+  position: relative;
+  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dialog);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+.trel-popover-title { font-size: 13px; font-weight: 600; color: var(--ink-primary); }
+.trel-popover-text { margin: 0; line-height: 1.55; }
+.trel-hovercard { border-color: var(--border-strong); }
+.tip-bubble--rich { display: inline-flex; flex-direction: column; gap: 3px; }
+.tip-bubble-body { font-weight: 400; opacity: 0.78; white-space: normal; }
+
+.trel-command {
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-dialog);
+}
+.trel-command-input-wrap { position: relative; display: flex; align-items: center; }
+.trel-command-input { padding-left: 36px; }
+.trel-command-list { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; }
+.trel-menu--context { border-radius: var(--radius-md); box-shadow: var(--shadow-dialog); }
+
+.trel-refresh { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.04em; color: var(--ink-secondary); }
+
+.trel-appbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  padding: 0 16px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-hairline);
+}
+.trel-appbar-title { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink-primary); }
+.trel-appbar-actions { display: flex; align-items: center; gap: 8px; }
+.trel-navbar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-around;
+  gap: 4px;
+  padding: 4px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+}
+.trel-navrail {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 76px;
+  padding: 6px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+}
+.trel-nav-item {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+.trel-nav-item:hover { background: var(--bg-hover); color: var(--ink-primary); }
+.trel-nav-item:focus-visible { outline: none; box-shadow: var(--focus-halo); }
+.trel-nav-item.is-selected { background: var(--bg-subtle); color: var(--ink-primary); font-weight: 500; }
+.trel-nav-icon { display: inline-flex; }
+.trel-navdrawer {
+  width: 240px;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+}
+.trel-navdrawer-title { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-muted); padding: 4px 8px; }
+.trel-scaffold { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+.trel-map {
+  position: relative;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  background:
+    linear-gradient(90deg, var(--border-hairline) 1px, transparent 1px) 0 0 / 28px 28px,
+    linear-gradient(0deg, var(--border-hairline) 1px, transparent 1px) 0 0 / 28px 28px,
+    var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+.trel-map-pin { display: inline-flex; color: var(--ink-primary); }
+.trel-map-label { font-size: 12.5px; font-weight: 500; color: var(--ink-primary); }
+.trel-map-coords { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-muted); }
+.trel-webview { width: 100%; height: 200px; overflow: hidden; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-subtle); }
+.trel-webview iframe { display: block; width: 100%; height: 100%; border: 0; }
+.trel-webview--fallback, .trel-video--fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  min-height: 140px;
+}
+.trel-media-note { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-muted); }
+.trel-video { width: 100%; max-height: 320px; border-radius: var(--radius-md); background: #000; }
+.trel-canvas { max-width: 100%; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-subtle); }
+
+/* ---- Table enhancements ------------------------------------------------------------- */
+.table--sticky thead th { position: sticky; top: 0; z-index: 2; background: var(--bg-subtle); }
+.table--virtual tbody tr { content-visibility: auto; contain-intrinsic-size: auto 48px; }
+.table--dense th { padding: 8px 10px; }
+.table--dense td { padding: 8px 10px; }
+.table--striped tbody tr:nth-child(even) td { background: var(--bg-subtle); }
+.table th.pin-left, .table td.pin-left { position: sticky; left: 0; z-index: 1; background: var(--bg-canvas); }
+.table th.pin-right, .table td.pin-right { position: sticky; right: 0; z-index: 1; background: var(--bg-canvas); }
+.row--tree td:first-child { padding-left: calc(14px + var(--depth, 0) * 16px); }
+.row-expand td { padding: 0 0 10px; background: var(--bg-subtle); }
+.row-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; padding: 10px 14px; border-radius: var(--radius-sm); background: var(--bg-subtle); }
+.row-detail-cell { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--ink-primary); }
+.row-detail-label { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-muted); }
+
+/* ---- Avatar / progress / scrollbar / list enhancements ------------------------------- */
+.avatar { position: relative; overflow: visible; }
+.avatar-img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+.avatar-status {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-canvas);
+  background: var(--ink-muted);
+}
+.avatar-status--online { background: var(--accent-dot); }
+.avatar-status--away { background: var(--border-strong); }
+.avatar-status--offline { background: var(--ink-muted); }
+.progress-field--circular { align-items: center; gap: 8px; }
+.trel-ring { position: relative; display: inline-grid; place-items: center; width: 48px; height: 48px; }
+.trel-ring svg { position: absolute; inset: 0; }
+.trel-ring-track { fill: none; stroke: var(--border-hairline); stroke-width: 4; }
+.trel-ring-bar { fill: none; stroke: var(--ink-primary); stroke-width: 4; stroke-linecap: round; transition: stroke-dashoffset 220ms var(--ease); }
+.trel-ring-text { font-family: var(--font-mono); font-size: 10px; color: var(--ink-secondary); }
+.trel-scrollbar-real { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
+.trel-scrollbar-view { flex: 1 1 auto; min-width: 0; max-height: 200px; overflow: auto; scrollbar-width: none; }
+.trel-scrollbar-view::-webkit-scrollbar { display: none; }
+.stack--virtual { overflow-y: auto; padding-right: 4px; }
+.stack--virtual > * { content-visibility: auto; contain-intrinsic-size: auto 42px; }
+.stack-item--swipe { border-left: 2px solid var(--ink-primary); padding-left: 10px; }
+.stack > .group-title { font-size: 12px; font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-muted); }
+.stack-item-desc { margin: 2px 0 0; font-size: 12.5px; color: var(--ink-secondary); }
+
+@keyframes trel-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes trel-slide-up {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.dialog, .confirm-dialog, .trel-popover, .trel-command { animation: trel-fade-in 160ms var(--ease); }
+.sheet { animation: trel-slide-up 200ms var(--ease); }
+.toast { animation: trel-slide-up 180ms var(--ease); }
+
+.trel-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 120px;
+  padding: 24px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  color: var(--ink-secondary);
+}
+.trel-loading-text { display: flex; flex-direction: column; gap: 2px; }
+.trel-loading-title { font-size: 13.5px; font-weight: 500; color: var(--ink-primary); }
+.trel-loading-desc { font-size: 12.5px; color: var(--ink-secondary); }
 .inline-status {
   display: inline-flex;
   align-items: center;
@@ -1088,7 +1960,8 @@ td.col-action, th.col-action { width: 1%; text-align: right; white-space: nowrap
 </section>
 <section class="stage zone">
 <span class="crosshair crosshair--l" aria-hidden="true">+</span><span class="crosshair crosshair--r" aria-hidden="true">+</span>
-<div class="fallback"><section class="card card--wide" data-node="gallery/buttons"><h3 class="card-title">Buttons</h3><div class="card-body"><div class="g-row"><button class="btn btn--primary" type="button" data-node="gallery/buttons/primary">Create task</button><button class="btn btn--secondary" type="button" data-node="gallery/buttons/secondary">Complete tasks</button><button class="btn btn--secondary" type="button" data-node="gallery/buttons/disabled" disabled>Delete tasks</button><button class="btn btn--secondary is-loading" type="button" data-node="gallery/buttons/loading" aria-busy="true"><span class="btn-spinner" aria-hidden="true"></span>Saving changes</button><button class="btn btn--secondary btn--sm" type="button" data-node="gallery/buttons/small">Edit task</button></div></div></section><section class="card card--wide" data-node="gallery/inputs"><h3 class="card-title">Inputs &amp; selects</h3><div class="card-body"><div class="g-row"><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-title">Title<span class="req" aria-hidden="true">*</span></label><span class="field-hint">Up to 80 characters</span></div><input class="input" id="n-gallery-inputs-title" type="text" value="Ship the component set" placeholder="Up to 80 characters" required autocomplete="off" spellcheck="false" data-node="gallery/inputs/title"></div><div class="field"><div class="field-row"><span class="field-label" id="n-gallery-inputs-priority-label">Priority</span><span class="field-hint">Options: Low, Normal, High</span></div><button class="select" type="button" aria-labelledby="n-gallery-inputs-priority-label" data-node="gallery/inputs/priority" title="Options: Low, Normal, High" data-options="Options: Low, Normal, High"><span class="select-value">High</span><svg width="10" height="6" viewBox="0 0 10 6" fill="none" aria-hidden="true"><path d="M1 1l4 4 4-4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-description">Description</label><span class="field-hint">Markdown supported</span></div><textarea class="textarea" id="n-gallery-inputs-description" rows="4" placeholder="Markdown supported" spellcheck="false" data-node="gallery/inputs/description">Hover, focus and disabled states come straight from the semantic node state, then get painted with the Geist Light tokens.</textarea></div><div class="g-row"><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-email">Work email<span class="req" aria-hidden="true">*</span></label><span class="field-hint">name@company.com</span></div><input class="input is-invalid" id="n-gallery-inputs-email" type="text" value="ada@" placeholder="name@company.com" required aria-invalid="true" autocomplete="off" spellcheck="false" data-node="gallery/inputs/email"><div class="field-error" role="alert"><span class="err-mark" aria-hidden="true"></span><span>Enter a valid email address</span></div></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-due">Due date</label><span class="field-hint">YYYY-MM-DD</span></div><input class="input" id="n-gallery-inputs-due" type="text" value="2026-12-25" placeholder="YYYY-MM-DD" autocomplete="off" spellcheck="false" data-node="gallery/inputs/due"></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-locked">Workspace id</label></div><input class="input" id="n-gallery-inputs-locked" type="text" value="ws_8f3a21" autocomplete="off" spellcheck="false" data-node="gallery/inputs/locked"></div></div></div></section><section class="card" data-node="gallery/selection"><h3 class="card-title">Selection controls</h3><div class="card-body"><div class="stack" role="list"><div class="choice"><button class="checkbox is-checked" type="button" role="checkbox" aria-checked="true" aria-label="Email notifications" data-node="gallery/selection/notify"><svg width="11" height="9" viewBox="0 0 11 9" fill="none" aria-hidden="true"><path d="M1.5 4.5 4.2 7.2 9.5 1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="choice-main"><span class="choice-label">Email notifications</span><span class="choice-desc">Get a digest when tasks change.</span></div></div><div class="choice"><button class="checkbox" type="button" role="checkbox" aria-checked="false" aria-label="Pin to top" data-node="gallery/selection/pinned"></button><div class="choice-main"><span class="choice-label">Pin to top</span></div></div><div class="choice choice--switch"><div class="choice-main"><span class="choice-label">Compact density</span><span class="choice-desc">32px control height on desktop.</span></div><button class="switch is-on" type="button" role="switch" aria-checked="true" aria-label="Compact density" data-node="gallery/selection/compact"><span class="switch-knob" aria-hidden="true"></span></button></div><div class="choice choice--switch"><div class="choice-main"><span class="choice-label">Reduce motion</span></div><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Reduce motion" data-node="gallery/selection/motion"><span class="switch-knob" aria-hidden="true"></span></button></div><div class="choice choice--switch"><div class="choice-main"><span class="choice-label">Locked workspace</span></div><button class="switch is-on" type="button" role="switch" aria-checked="true" aria-label="Locked workspace" data-node="gallery/selection/locked" disabled><span class="switch-knob" aria-hidden="true"></span></button></div></div><hr class="separator"><h3 class="group-title">Default priority</h3><div class="stack" role="list"><div class="choice"><button class="radio" type="button" role="radio" aria-checked="false" aria-label="Low" data-node="gallery/selection/radio-low"><span class="radio-dot" aria-hidden="true"></span></button><div class="choice-main"><span class="choice-label">Low</span></div></div><div class="choice"><button class="radio is-checked" type="button" role="radio" aria-checked="true" aria-label="Normal" data-node="gallery/selection/radio-normal"><span class="radio-dot" aria-hidden="true"></span></button><div class="choice-main"><span class="choice-label">Normal</span><span class="choice-desc">Default for new tasks</span></div></div><div class="choice"><button class="radio" type="button" role="radio" aria-checked="false" aria-label="High" data-node="gallery/selection/radio-high"><span class="radio-dot" aria-hidden="true"></span></button><div class="choice-main"><span class="choice-label">High</span></div></div></div></div></section><section class="card" data-node="gallery/tags"><h3 class="card-title">Tags &amp; avatars</h3><div class="card-body"><div class="g-row"><span class="tag is-selected" data-node="gallery/tags/all" aria-pressed="true">All</span><span class="tag" data-node="gallery/tags/open">Open</span><span class="tag" data-node="gallery/tags/high"><span class="dot dot--ink" aria-hidden="true"></span>High</span><span class="tag" data-node="gallery/tags/normal"><span class="dot dot--slate" aria-hidden="true"></span>Normal</span><span class="tag" data-node="gallery/tags/low"><span class="dot dot--low" aria-hidden="true"></span>Low</span><span class="tag" data-node="gallery/tags/live"><span class="dot dot--live" aria-hidden="true"></span>Live</span></div><hr class="separator"><div class="g-row"><span class="avatar avatar--sm" role="img" aria-label="Ada Lovelace" title="Ada Lovelace" data-node="gallery/tags/a1">AL</span><span class="avatar" role="img" aria-label="Grace Hopper" title="Grace Hopper" data-node="gallery/tags/a2">GH</span><span class="avatar avatar--lg" role="img" aria-label="Alan Turing" title="Alan Turing" data-node="gallery/tags/a3">AT</span><span class="avatar avatar--sm" role="img" aria-label="Katherine Johnson" title="Katherine Johnson" data-node="gallery/tags/a4">KJ</span></div></div></section><section class="card" data-node="gallery/progress"><h3 class="card-title">Progress</h3><div class="card-body"><div class="progress-field" data-node="gallery/progress/build"><div class="field-row"><span class="field-label">Build pipeline</span><span class="progress-value">42%</span></div><div class="progress" role="progressbar" aria-label="Build pipeline" aria-valuenow="42" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" style="width:42%"></div></div></div><div class="progress-field" data-node="gallery/progress/design"><div class="field-row"><span class="field-label">Design tokens</span><span class="progress-value">76%</span></div><div class="progress" role="progressbar" aria-label="Design tokens" aria-valuenow="76" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" style="width:76%"></div></div></div><div class="progress-field" data-node="gallery/progress/done"><div class="field-row"><span class="field-label">Migration</span><span class="progress-value">100%</span></div><div class="progress" role="progressbar" aria-label="Migration" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" style="width:100%"></div></div></div><div class="progress-field" data-node="gallery/progress/sync"><div class="field-row"><span class="field-label">Syncing workspace</span><span class="progress-value">working</span></div><div class="progress is-indeterminate" role="progressbar" aria-label="Syncing workspace" aria-valuetext="loading"><div class="progress-bar"></div></div></div></div></section><section class="card" data-node="gallery/loading"><h3 class="card-title">Loading</h3><div class="card-body"><div class="g-row"><span class="spinner spinner--sm" role="progressbar" aria-label="Loading" data-node="gallery/loading/sp-sm"></span><span class="spinner" role="progressbar" aria-label="Loading" data-node="gallery/loading/sp-md"></span><span class="spinner spinner--lg" role="progressbar" aria-label="Loading" data-node="gallery/loading/sp-lg"></span><p class="body-text">Loading activity…</p></div><div class="stack" role="list"><span class="skeleton skeleton--circle" aria-hidden="true" data-node="gallery/loading/sk-circle"></span><span class="skeleton skeleton--title" aria-hidden="true" data-node="gallery/loading/sk-title" style="width:46%"></span><span class="skeleton skeleton--line" aria-hidden="true" data-node="gallery/loading/sk-line1" style="width:86%"></span><span class="skeleton skeleton--line" aria-hidden="true" data-node="gallery/loading/sk-line2" style="width:64%"></span><span class="skeleton skeleton--pill" aria-hidden="true" data-node="gallery/loading/sk-pill" style="width:96px"></span></div></div></section><section class="card" data-node="gallery/tabs"><h3 class="card-title">Tabs</h3><div class="card-body"><div class="tabs" role="tablist" aria-label="Workspace sections" data-node="gallery/tabs/list"><button class="tab is-selected" type="button" role="tab" aria-selected="true" data-node="gallery/tabs/overview">Overview</button><button class="tab" type="button" role="tab" aria-selected="false" data-node="gallery/tabs/activity">Activity</button><button class="tab" type="button" role="tab" aria-selected="false" data-node="gallery/tabs/settings">Settings</button><button class="tab" type="button" role="tab" aria-selected="false" data-node="gallery/tabs/billing" disabled>Billing</button></div><p class="body-text">Overview — one semantic tree drives the layout, the accessibility nodes and every HTML preview.</p></div></section><section class="card" data-node="gallery/feedback"><h3 class="card-title">Feedback</h3><div class="card-body"><div class="banner" role="status" data-node="gallery/feedback/light"><span class="banner-mark" aria-hidden="true"></span><div class="banner-body"><div class="banner-title">Semantic snapshot updated</div><p class="banner-text">3 nodes changed · run `trel trace --last 5` to inspect the event log.</p></div></div><div class="banner banner--inverse is-busy" role="status" data-node="gallery/feedback/inverse"><span class="spinner banner-spinner" aria-hidden="true"></span><div class="banner-body"><div class="banner-title">Syncing to workspace</div><p class="banner-text">Timer effects run on the virtual clock — call `trel wait` to advance it.</p></div></div></div></section><section class="card" data-node="gallery/icons"><h3 class="card-title">Icon buttons &amp; tooltips</h3><div class="card-body"><div class="g-row"><span class="tip-anchor"><button class="icon-btn icon-btn--primary" type="button" aria-label="Create task" data-node="gallery/icons/add" aria-describedby="n-gallery-icons-add-tooltip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><span class="tip-bubble tip-bubble--top" role="tooltip" id="n-gallery-icons-add-tooltip" data-node="gallery/icons/add/tooltip">Create task</span></span><span class="tip-anchor"><button class="icon-btn" type="button" aria-label="Search" data-node="gallery/icons/search" aria-describedby="n-gallery-icons-search-tooltip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg></button><span class="tip-bubble tip-bubble--top" role="tooltip" id="n-gallery-icons-search-tooltip" data-node="gallery/icons/search/tooltip">Search · ⌘K</span></span><span class="tip-anchor"><button class="icon-btn" type="button" aria-label="Filter" data-node="gallery/icons/filter" aria-describedby="n-gallery-icons-filter-tooltip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16l-6 7v6l-4 2v-8L4 5z"/></svg></button><span class="tip-bubble tip-bubble--top" role="tooltip" id="n-gallery-icons-filter-tooltip" data-node="gallery/icons/filter/tooltip">Filter tasks</span></span><span class="tip-anchor"><button class="icon-btn icon-btn--ghost" type="button" aria-label="Delete" data-node="gallery/icons/trash" aria-describedby="n-gallery-icons-trash-tooltip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button><span class="tip-bubble tip-bubble--top" role="tooltip" id="n-gallery-icons-trash-tooltip" data-node="gallery/icons/trash/tooltip">Delete selected</span></span><button class="icon-btn icon-btn--ghost" type="button" aria-label="More actions" data-node="gallery/icons/more" title="More actions"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg></button><button class="icon-btn is-loading" type="button" aria-label="Refresh" data-node="gallery/icons/refresh" title="Refresh" aria-busy="true"><span class="btn-spinner icon-btn-spinner" aria-hidden="true"></span></button><button class="icon-btn" type="button" aria-label="Locked action" data-node="gallery/icons/locked" title="Locked action" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button></div><hr class="separator"><div class="g-row"><div class="tip-specimen"><span class="tip-bubble tip-bubble--top tip-bubble--static" role="tooltip" id="n-gallery-icons-tip-top" data-node="gallery/icons/tip-top">Runs on the virtual clock</span></div><div class="tip-specimen"><span class="tip-bubble tip-bubble--bottom tip-bubble--static" role="tooltip" id="n-gallery-icons-tip-bottom" data-node="gallery/icons/tip-bottom">Click to dismiss</span></div><div class="tip-specimen"><span class="tip-bubble tip-bubble--right tip-bubble--static" role="tooltip" id="n-gallery-icons-tip-right" data-node="gallery/icons/tip-right">Hover a button to preview</span></div></div></div></section><section class="card" data-node="gallery/scroll"><h3 class="card-title">Scrollbars &amp; empty state</h3><div class="card-body"><div class="g-row"><div class="scrollbar scrollbar--v" role="scrollbar" aria-label="Vertical scroll top" aria-orientation="vertical" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" data-node="gallery/scroll/v1"><div class="scrollbar-thumb scrollbar-thumb--v" style="top:0%;"></div></div><div class="scrollbar scrollbar--v" role="scrollbar" aria-label="Vertical scroll middle" aria-orientation="vertical" aria-valuenow="50" aria-valuemin="0" aria-valuemax="100" data-node="gallery/scroll/v2"><div class="scrollbar-thumb scrollbar-thumb--v" style="top:32%;"></div></div><div class="scrollbar scrollbar--v" role="scrollbar" aria-label="Vertical scroll bottom" aria-orientation="vertical" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100" data-node="gallery/scroll/v3"><div class="scrollbar-thumb scrollbar-thumb--v" style="top:64%;"></div></div></div><div class="scrollbar scrollbar--h" role="scrollbar" aria-label="Horizontal scroll" aria-orientation="horizontal" aria-valuenow="35" aria-valuemin="0" aria-valuemax="100" data-node="gallery/scroll/h"><div class="scrollbar-thumb scrollbar-thumb--h" style="left:22%;"></div></div><div class="empty-state" role="status" data-node="gallery/scroll/empty"><span class="empty-art" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13l2.2-7h11.6L20 13v6H4v-6z"/><path d="M4 13h4.6l1.2 2.2h4.4L15.4 13H20"/></svg></span><div class="empty-title">No tasks yet</div><p class="empty-desc">Create your first task and it will show up here with its priority and due date.</p><div class="empty-actions"><button class="btn btn--primary" type="button" data-node="gallery/scroll/empty-action">Create task</button></div></div></div></section></div>
+<div class="fallback"><section class="card card--wide" data-node="gallery/buttons"><h3 class="card-title">Buttons</h3><div class="card-body"><div class="g-row"><button class="btn btn--primary" type="button" data-node="gallery/buttons/primary">Create task</button><button class="btn btn--secondary" type="button" data-node="gallery/buttons/secondary">Complete tasks</button><button class="btn btn--secondary" type="button" data-node="gallery/buttons/disabled" disabled>Delete tasks</button><button class="btn btn--secondary is-loading" type="button" data-node="gallery/buttons/loading" aria-busy="true"><span class="btn-spinner" aria-hidden="true"></span>Saving changes</button><button class="btn btn--secondary btn--sm" type="button" data-node="gallery/buttons/small">Edit task</button></div></div></section><section class="card card--wide" data-node="gallery/inputs"><h3 class="card-title">Inputs &amp; selects</h3><div class="card-body"><div class="g-row"><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-title">Title<span class="req" aria-hidden="true">*</span></label><span class="field-hint">Up to 80 characters</span></div><div class="trel-input-wrap"><input class="input" id="n-gallery-inputs-title" type="text" value="Ship the component set" placeholder="Up to 80 characters" required autocomplete="off" spellcheck="false" data-node="gallery/inputs/title"></div></div><div class="field"><div class="field-row"><span class="field-label" id="n-gallery-inputs-priority-label">Priority</span><span class="field-hint">Options: Low, Normal, High</span></div><button class="select" type="button" aria-labelledby="n-gallery-inputs-priority-label" data-node="gallery/inputs/priority" title="Options: Low, Normal, High" data-options="Options: Low, Normal, High"><span class="select-value">High</span><svg width="10" height="6" viewBox="0 0 10 6" fill="none" aria-hidden="true"><path d="M1 1l4 4 4-4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-description">Description</label><span class="field-hint">Markdown supported</span></div><textarea class="textarea" id="n-gallery-inputs-description" rows="4" placeholder="Markdown supported" spellcheck="false" data-node="gallery/inputs/description">Hover, focus and disabled states come straight from the semantic node state, then get painted with the Geist Light tokens.</textarea></div><div class="g-row"><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-email">Work email<span class="req" aria-hidden="true">*</span></label><span class="field-hint">name@company.com</span></div><div class="trel-input-wrap"><input class="input is-invalid" id="n-gallery-inputs-email" type="text" value="ada@" placeholder="name@company.com" required aria-invalid="true" autocomplete="off" spellcheck="false" data-node="gallery/inputs/email"></div><div class="field-error" role="alert"><span class="err-mark" aria-hidden="true"></span><span>Enter a valid email address</span></div></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-due">Due date</label><span class="field-hint">YYYY-MM-DD</span></div><div class="trel-input-wrap"><input class="input" id="n-gallery-inputs-due" type="text" value="2026-12-25" placeholder="YYYY-MM-DD" autocomplete="off" spellcheck="false" data-node="gallery/inputs/due"></div></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-locked">Workspace id</label></div><div class="trel-input-wrap"><input class="input" id="n-gallery-inputs-locked" type="text" value="ws_8f3a21" autocomplete="off" spellcheck="false" data-node="gallery/inputs/locked"></div></div></div><div class="g-row"><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-token">API token</label></div><div class="trel-input-wrap trel-input-wrap--mono trel-input-wrap--clear"><input class="input" id="n-gallery-inputs-token" type="password" value="trel_live_8f3a21" autocomplete="off" spellcheck="false" data-node="gallery/inputs/token"><button class="trel-input-clear" type="button" data-node="gallery/inputs/token" data-trel-action="set-text" data-trel-arg="" aria-label="Clear API token"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-inputs-limit">Limit</label><span class="trel-input-count" data-counter-for="n-gallery-inputs-limit" data-max="20">2/20</span></div><div class="trel-input-wrap"><span class="trel-affix">#</span><input class="input" id="n-gallery-inputs-limit" type="text" value="12" maxlength="20" autocomplete="off" spellcheck="false" data-node="gallery/inputs/limit"><span class="trel-affix">tasks</span></div></div></div></div></section><section class="card" data-node="gallery/selection"><h3 class="card-title">Selection controls</h3><div class="card-body"><div class="stack" role="list" aria-label="Selection" data-node="gallery/selection/stack"><div class="choice"><button class="checkbox is-checked" type="button" role="checkbox" aria-checked="true" aria-label="Email notifications" data-node="gallery/selection/notify"><svg width="11" height="9" viewBox="0 0 11 9" fill="none" aria-hidden="true"><path d="M1.5 4.5 4.2 7.2 9.5 1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="choice-main"><span class="choice-label">Email notifications</span><span class="choice-desc">Get a digest when tasks change.</span></div></div><div class="choice"><button class="checkbox" type="button" role="checkbox" aria-checked="false" aria-label="Pin to top" data-node="gallery/selection/pinned"></button><div class="choice-main"><span class="choice-label">Pin to top</span></div></div><div class="choice choice--switch"><div class="choice-main"><span class="choice-label">Compact density</span><span class="choice-desc">32px control height on desktop.</span></div><button class="switch is-on" type="button" role="switch" aria-checked="true" aria-label="Compact density" data-node="gallery/selection/compact"><span class="switch-knob" aria-hidden="true"></span></button></div><div class="choice choice--switch"><div class="choice-main"><span class="choice-label">Reduce motion</span></div><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Reduce motion" data-node="gallery/selection/motion"><span class="switch-knob" aria-hidden="true"></span></button></div><div class="choice choice--switch"><div class="choice-main"><span class="choice-label">Locked workspace</span></div><button class="switch is-on" type="button" role="switch" aria-checked="true" aria-label="Locked workspace" data-node="gallery/selection/locked" disabled><span class="switch-knob" aria-hidden="true"></span></button></div></div><hr class="separator" role="separator"><h3 class="group-title">Default priority</h3><div class="stack" role="list" aria-label="Default priority options" data-node="gallery/selection/radios"><div class="choice"><button class="radio" type="button" role="radio" aria-checked="false" aria-label="Low" data-node="gallery/selection/radio-low"><span class="radio-dot" aria-hidden="true"></span></button><div class="choice-main"><span class="choice-label">Low</span></div></div><div class="choice"><button class="radio is-checked" type="button" role="radio" aria-checked="true" aria-label="Normal" data-node="gallery/selection/radio-normal"><span class="radio-dot" aria-hidden="true"></span></button><div class="choice-main"><span class="choice-label">Normal</span><span class="choice-desc">Default for new tasks</span></div></div><div class="choice"><button class="radio" type="button" role="radio" aria-checked="false" aria-label="High" data-node="gallery/selection/radio-high"><span class="radio-dot" aria-hidden="true"></span></button><div class="choice-main"><span class="choice-label">High</span></div></div></div></div></section><section class="card" data-node="gallery/tags"><h3 class="card-title">Tags &amp; avatars</h3><div class="card-body"><div class="g-row"><span class="tag is-selected" data-node="gallery/tags/all" aria-pressed="true">All</span><span class="tag" data-node="gallery/tags/open">Open</span><span class="tag" data-node="gallery/tags/high"><span class="dot dot--ink" aria-hidden="true"></span>High</span><span class="tag" data-node="gallery/tags/normal"><span class="dot dot--slate" aria-hidden="true"></span>Normal</span><span class="tag" data-node="gallery/tags/low"><span class="dot dot--low" aria-hidden="true"></span>Low</span><span class="tag" data-node="gallery/tags/live"><span class="dot dot--live" aria-hidden="true"></span>Live</span></div><hr class="separator" role="separator"><div class="g-row"><span class="avatar avatar--sm" role="img" aria-label="Ada Lovelace" title="Ada Lovelace" data-node="gallery/tags/a1">AL</span><span class="avatar" role="img" aria-label="Grace Hopper" title="Grace Hopper" data-node="gallery/tags/a2">GH</span><span class="avatar avatar--lg" role="img" aria-label="Alan Turing" title="Alan Turing" data-node="gallery/tags/a3">AT</span><span class="avatar avatar--sm" role="img" aria-label="Katherine Johnson" title="Katherine Johnson" data-node="gallery/tags/a4">KJ</span></div></div></section><section class="card" data-node="gallery/progress"><h3 class="card-title">Progress</h3><div class="card-body"><div class="progress-field" data-node="gallery/progress/build"><div class="field-row"><span class="field-label">Build pipeline</span><span class="progress-value">42%</span></div><div class="progress" role="progressbar" aria-label="Build pipeline" aria-valuenow="42" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" style="width:42%"></div></div></div><div class="progress-field" data-node="gallery/progress/design"><div class="field-row"><span class="field-label">Design tokens</span><span class="progress-value">76%</span></div><div class="progress" role="progressbar" aria-label="Design tokens" aria-valuenow="76" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" style="width:76%"></div></div></div><div class="progress-field" data-node="gallery/progress/done"><div class="field-row"><span class="field-label">Migration</span><span class="progress-value">100%</span></div><div class="progress" role="progressbar" aria-label="Migration" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" style="width:100%"></div></div></div><div class="progress-field" data-node="gallery/progress/sync"><div class="field-row"><span class="field-label">Syncing workspace</span><span class="progress-value">working</span></div><div class="progress is-indeterminate" role="progressbar" aria-label="Syncing workspace" aria-valuetext="loading"><div class="progress-bar"></div></div></div></div></section><section class="card" data-node="gallery/loading"><h3 class="card-title">Loading</h3><div class="card-body"><div class="g-row"><span class="spinner spinner--sm" role="progressbar" aria-label="Loading" data-node="gallery/loading/sp-sm"></span><span class="spinner" role="progressbar" aria-label="Loading" data-node="gallery/loading/sp-md"></span><span class="spinner spinner--lg" role="progressbar" aria-label="Loading" data-node="gallery/loading/sp-lg"></span><p class="body-text">Loading activity…</p></div><div class="stack" role="list" aria-label="Skeleton" data-node="gallery/loading/skeleton"><span class="skeleton skeleton--circle" aria-hidden="true" data-node="gallery/loading/sk-circle"></span><span class="skeleton skeleton--title" aria-hidden="true" data-node="gallery/loading/sk-title" style="width:46%"></span><span class="skeleton skeleton--line" aria-hidden="true" data-node="gallery/loading/sk-line1" style="width:86%"></span><span class="skeleton skeleton--line" aria-hidden="true" data-node="gallery/loading/sk-line2" style="width:64%"></span><span class="skeleton skeleton--pill" aria-hidden="true" data-node="gallery/loading/sk-pill" style="width:96px"></span></div></div></section><section class="card" data-node="gallery/tabs"><h3 class="card-title">Tabs</h3><div class="card-body"><div class="tabs" role="tablist" aria-label="Workspace sections" data-node="gallery/tabs/list"><button class="tab is-selected" type="button" role="tab" aria-selected="true" data-node="gallery/tabs/overview">Overview</button><button class="tab" type="button" role="tab" aria-selected="false" data-node="gallery/tabs/activity">Activity</button><button class="tab" type="button" role="tab" aria-selected="false" data-node="gallery/tabs/settings">Settings</button><button class="tab" type="button" role="tab" aria-selected="false" data-node="gallery/tabs/billing" disabled>Billing</button></div><p class="body-text">Overview — one semantic tree drives the layout, the accessibility nodes and every HTML preview.</p></div></section><section class="card" data-node="gallery/feedback"><h3 class="card-title">Feedback</h3><div class="card-body"><div class="banner" role="status" data-node="gallery/feedback/light"><span class="banner-mark" aria-hidden="true"></span><div class="banner-body"><div class="banner-title">Semantic snapshot updated</div><p class="banner-text">3 nodes changed · run `trel trace --last 5` to inspect the event log.</p></div></div><div class="banner banner--inverse is-busy" role="status" data-node="gallery/feedback/inverse"><span class="spinner banner-spinner" aria-hidden="true"></span><div class="banner-body"><div class="banner-title">Syncing to workspace</div><p class="banner-text">Timer effects run on the virtual clock — call `trel wait` to advance it.</p></div></div></div></section><section class="card" data-node="gallery/icons"><h3 class="card-title">Icon buttons &amp; tooltips</h3><div class="card-body"><div class="g-row"><span class="tip-anchor"><button class="icon-btn icon-btn--primary" type="button" aria-label="Create task" data-node="gallery/icons/add" aria-describedby="n-gallery-icons-add-tooltip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><span class="tip-bubble tip-bubble--top" role="tooltip" id="n-gallery-icons-add-tooltip" data-node="gallery/icons/add/tooltip"><span class="tip-bubble-title">Create task</span></span></span><span class="tip-anchor"><button class="icon-btn" type="button" aria-label="Search" data-node="gallery/icons/search" aria-describedby="n-gallery-icons-search-tooltip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg></button><span class="tip-bubble tip-bubble--top" role="tooltip" id="n-gallery-icons-search-tooltip" data-node="gallery/icons/search/tooltip"><span class="tip-bubble-title">Search · ⌘K</span></span></span><span class="tip-anchor"><button class="icon-btn" type="button" aria-label="Filter" data-node="gallery/icons/filter" aria-describedby="n-gallery-icons-filter-tooltip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16l-6 7v6l-4 2v-8L4 5z"/></svg></button><span class="tip-bubble tip-bubble--top" role="tooltip" id="n-gallery-icons-filter-tooltip" data-node="gallery/icons/filter/tooltip"><span class="tip-bubble-title">Filter tasks</span></span></span><span class="tip-anchor"><button class="icon-btn icon-btn--ghost" type="button" aria-label="Delete" data-node="gallery/icons/trash" aria-describedby="n-gallery-icons-trash-tooltip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button><span class="tip-bubble tip-bubble--top" role="tooltip" id="n-gallery-icons-trash-tooltip" data-node="gallery/icons/trash/tooltip"><span class="tip-bubble-title">Delete selected</span></span></span><button class="icon-btn icon-btn--ghost" type="button" aria-label="More actions" data-node="gallery/icons/more" title="More actions"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg></button><button class="icon-btn is-loading" type="button" aria-label="Refresh" data-node="gallery/icons/refresh" title="Refresh" aria-busy="true"><span class="btn-spinner icon-btn-spinner" aria-hidden="true"></span></button><button class="icon-btn" type="button" aria-label="Locked action" data-node="gallery/icons/locked" title="Locked action" disabled><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button></div><hr class="separator" role="separator"><div class="g-row"><div class="tip-specimen"><span class="tip-bubble tip-bubble--top tip-bubble--static" role="tooltip" id="n-gallery-icons-tip-top" data-node="gallery/icons/tip-top"><span class="tip-bubble-title">Runs on the virtual clock</span></span></div><div class="tip-specimen"><span class="tip-bubble tip-bubble--bottom tip-bubble--static" role="tooltip" id="n-gallery-icons-tip-bottom" data-node="gallery/icons/tip-bottom"><span class="tip-bubble-title">Click to dismiss</span></span></div><div class="tip-specimen"><span class="tip-bubble tip-bubble--right tip-bubble--static" role="tooltip" id="n-gallery-icons-tip-right" data-node="gallery/icons/tip-right"><span class="tip-bubble-title">Hover a button to preview</span></span></div></div></div></section><section class="card" data-node="gallery/scroll"><h3 class="card-title">Scrollbars &amp; empty state</h3><div class="card-body"><div class="g-row"><div class="scrollbar scrollbar--v" role="scrollbar" aria-label="Vertical scroll top" aria-orientation="vertical" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" data-node="gallery/scroll/v1"><div class="scrollbar-thumb scrollbar-thumb--v" style="top:0%;"></div></div><div class="scrollbar scrollbar--v" role="scrollbar" aria-label="Vertical scroll middle" aria-orientation="vertical" aria-valuenow="50" aria-valuemin="0" aria-valuemax="100" data-node="gallery/scroll/v2"><div class="scrollbar-thumb scrollbar-thumb--v" style="top:32%;"></div></div><div class="scrollbar scrollbar--v" role="scrollbar" aria-label="Vertical scroll bottom" aria-orientation="vertical" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100" data-node="gallery/scroll/v3"><div class="scrollbar-thumb scrollbar-thumb--v" style="top:64%;"></div></div></div><div class="scrollbar scrollbar--h" role="scrollbar" aria-label="Horizontal scroll" aria-orientation="horizontal" aria-valuenow="35" aria-valuemin="0" aria-valuemax="100" data-node="gallery/scroll/h"><div class="scrollbar-thumb scrollbar-thumb--h" style="left:22%;"></div></div><div class="empty-state" role="status" data-node="gallery/scroll/empty"><span class="empty-art" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13l2.2-7h11.6L20 13v6H4v-6z"/><path d="M4 13h4.6l1.2 2.2h4.4L15.4 13H20"/></svg></span><div class="empty-title">No tasks yet</div><p class="empty-desc">Create your first task and it will show up here with its priority and due date.</p><div class="empty-actions"><button class="btn btn--primary" type="button" data-node="gallery/scroll/empty-action">Create task</button></div></div></div></section><section class="card card--wide" data-node="gallery/layout"><h3 class="card-title">Layout primitives</h3><div class="card-body"><div class="trel-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;" role="group" aria-label="Layout grid" data-node="gallery/layout/grid"><div class="trel-stack" style="align-items:center;justify-items:center;" role="group" aria-label="Avatar with status" data-node="gallery/layout/stack"><span class="avatar avatar--lg" role="img" aria-label="Ada Lovelace" title="Ada Lovelace" data-node="gallery/layout/stack-avatar">AL</span><div class="trel-positioned" style="align-self:end;justify-self:end;" data-node="gallery/layout/stack-pos"><span class="trel-badge-standalone" data-node="gallery/layout/stack-badge"><span class="trel-badge trel-badge--accent trel-badge--dot"></span></span></div></div><div class="trel-padding" style="padding:8px 14px 8px 14px;" data-node="gallery/layout/padded"><div class="banner" role="status" data-node="gallery/layout/padded-banner"><span class="banner-mark" aria-hidden="true"></span><div class="banner-body"><div class="banner-title">Padding</div><p class="banner-text">8 / 14 px insets keep children composable.</p></div></div></div><div class="trel-scroll trel-scroll--v" style="max-height:96px;" tabindex="0" role="group" aria-label="Scrollable list" data-node="gallery/layout/scroll"><span class="tag" data-node="gallery/layout/scroll-1">First item</span><span class="tag" data-node="gallery/layout/scroll-2">Second item</span><span class="tag" data-node="gallery/layout/scroll-3">Third item</span><span class="tag" data-node="gallery/layout/scroll-4">Fourth item</span><span class="tag" data-node="gallery/layout/scroll-5">Fifth item</span></div></div><div class="g-row"><p class="body-text">Spacer pushes content right</p><div class="trel-spacer" aria-hidden="true"></div><div class="trel-wrap" style="gap:6px;align-items:flex-end;" role="group" aria-label="Wrap tags" data-node="gallery/layout/row-wrap"><span class="tag" data-node="gallery/layout/tag-1">Wrap</span><span class="tag" data-node="gallery/layout/tag-2">Flow</span><span class="tag" data-node="gallery/layout/tag-3">Tags</span></div></div></div></section><section class="card card--wide" data-node="gallery/media"><h3 class="card-title">Icons, images &amp; badges</h3><div class="card-body"><div class="g-row"><span class="trel-icon" role="img" aria-label="Home" data-node="gallery/media/icon-home"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg></span><span class="trel-icon" role="img" aria-label="Account" data-node="gallery/media/icon-user"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-4 4-5.5 7-5.5S18 16 19 20"/></svg></span><span class="trel-icon" role="img" aria-label="Calendar" data-node="gallery/media/icon-calendar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="6" width="16" height="14" rx="2"/><path d="M8 3v4M16 3v4M4 11h16"/></svg></span><span class="trel-icon" role="img" aria-label="Recent" data-node="gallery/media/icon-clock"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg></span><span class="trel-icon" role="img" aria-label="Favorites" data-node="gallery/media/icon-star"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.7 5.4 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.8l6-.9L12 3.5z"/></svg></span><span class="trel-icon trel-icon--muted" role="img" aria-label="Info" data-node="gallery/media/icon-info"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 11v5M12 8h.01"/></svg></span><span class="trel-icon trel-icon--accent" role="img" aria-label="Warning" data-node="gallery/media/icon-warning"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l8 14H4L12 4z"/><path d="M12 10v4M12 16h.01"/></svg></span><span class="trel-icon" role="img" aria-label="Private" data-node="gallery/media/icon-lock"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span></div><div class="g-row"><figure class="trel-image trel-image--rounded" style="width:120px;height:80px;" data-node="gallery/media/image-logo"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNDAiIGhlaWdodD0iMTIwIj48cmVjdCB3aWR0aD0iMjQwIiBoZWlnaHQ9IjEyMCIgZmlsbD0iIzE3MTcxNyIvPjx0ZXh0IHg9IjEyMCIgeT0iNjYiIGZvbnQtZmFtaWx5PSJtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMjIiIGZpbGw9IiNmZmZmZmYiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGxldHRlci1zcGFjaW5nPSI2Ij5UUkVMPC90ZXh0Pjwvc3ZnPg==" alt="Trel logo" loading="lazy"></figure><figure class="trel-image trel-image--circle" style="width:48px;height:48px;" data-node="gallery/media/image-circle"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNDAiIGhlaWdodD0iMTIwIj48cmVjdCB3aWR0aD0iMjQwIiBoZWlnaHQ9IjEyMCIgZmlsbD0iIzE3MTcxNyIvPjx0ZXh0IHg9IjEyMCIgeT0iNjYiIGZvbnQtZmFtaWx5PSJtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMjIiIGZpbGw9IiNmZmZmZmYiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGxldHRlci1zcGFjaW5nPSI2Ij5UUkVMPC90ZXh0Pjwvc3ZnPg==" alt="Trel logo circle" loading="lazy"></figure><figure class="trel-image trel-image--fallback" style="width:120px;height:80px;" data-node="gallery/media/image-missing"><span class="trel-image-fallback" role="img" aria-label="Missing asset preview">Missing asset preview</span></figure></div><div class="g-row"><span class="trel-badge-standalone" data-node="gallery/media/badge-count"><span class="trel-badge">3</span></span><span class="trel-badge-standalone" data-node="gallery/media/badge-new"><span class="trel-badge trel-badge--accent">New</span></span><span class="trel-badge-standalone" data-node="gallery/media/badge-muted"><span class="trel-badge trel-badge--muted">Draft</span></span><span class="trel-badge-standalone" data-node="gallery/media/badge-dot"><span class="trel-badge trel-badge--accent trel-badge--dot"></span></span><span class="trel-badge-wrap" data-node="gallery/media/badge-inbox"><button class="icon-btn" type="button" aria-label="Inbox" data-node="gallery/media/badge-inbox-btn" title="Inbox"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13l2.2-7h11.6L20 13v6H4v-6z"/><path d="M4 13h4.6l1.2 2.2h4.4L15.4 13H20"/></svg></button><span class="trel-badge" aria-label="Inbox unread">5</span></span><span class="trel-badge-wrap" data-node="gallery/media/badge-avatar"><span class="avatar" role="img" aria-label="Ada Lovelace" title="Ada Lovelace" data-node="gallery/media/badge-avatar-node">AL</span><span class="trel-badge" aria-label="Ada has 2 mentions">2</span></span></div></div></section><section class="card card--wide" data-node="gallery/batch2"><h3 class="card-title">Inputs &amp; overlays</h3><div class="card-body"><div class="trel-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;" role="group" aria-label="Advanced controls" data-node="gallery/batch2/grid"><div class="field trel-slider"><div class="trel-slider-head"><label class="field-label" for="n-gallery-batch2-slider">Progress</label><output class="trel-slider-out" for="n-gallery-batch2-slider" data-slider-out="gallery/batch2/slider" data-suffix="%">40%</output></div><input class="trel-slider-input" id="n-gallery-batch2-slider" type="range" min="0" max="100" step="5" value="40" data-node="gallery/batch2/slider" data-suffix="%"></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-batch2-number">Page size</label></div><div class="trel-number-row"><span class="trel-affix">#</span><input class="input trel-number" id="n-gallery-batch2-number" type="number" value="20" min="1" max="100" step="5" data-node="gallery/batch2/number"><span class="trel-affix">rows</span></div></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-batch2-search">Search tasks</label><span class="field-hint">Search tasks…</span></div><div class="trel-search-wrap"><span class="trel-search-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg></span><input class="input trel-search" id="n-gallery-batch2-search" type="search" value="semantic" placeholder="Search tasks…" autocomplete="off" spellcheck="false" data-node="gallery/batch2/search"></div><div class="trel-search-results" role="listbox" aria-label="Search tasks"><button class="btn btn--secondary btn--sm" type="button" data-node="gallery/batch2/search-result1">Ship the component set</button><button class="btn btn--secondary btn--sm" type="button" data-node="gallery/batch2/search-result2">Review open pull requests</button></div></div><div class="field trel-multiselect"><div class="field-row"><span class="field-label" id="n-gallery-batch2-multi-label">Priority</span><span class="field-hint">Include priorities</span></div><div class="trel-multiselect-list" role="group" aria-labelledby="n-gallery-batch2-multi-label" data-node="gallery/batch2/multi"><div class="choice"><button class="checkbox" type="button" role="checkbox" aria-checked="false" aria-label="Low" data-node="gallery/batch2/multi-low"></button><div class="choice-main"><span class="choice-label">Low</span></div></div><div class="choice"><button class="checkbox is-checked" type="button" role="checkbox" aria-checked="true" aria-label="Normal" data-node="gallery/batch2/multi-normal"><svg width="11" height="9" viewBox="0 0 11 9" fill="none" aria-hidden="true"><path d="M1.5 4.5 4.2 7.2 9.5 1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="choice-main"><span class="choice-label">Normal</span></div></div><div class="choice"><button class="checkbox is-checked" type="button" role="checkbox" aria-checked="true" aria-label="High" data-node="gallery/batch2/multi-high"><svg width="11" height="9" viewBox="0 0 11 9" fill="none" aria-hidden="true"><path d="M1.5 4.5 4.2 7.2 9.5 1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="choice-main"><span class="choice-label">High</span></div></div></div></div><div class="trel-segmented" role="group" aria-label="View mode" data-node="gallery/batch2/segmented"><button class="trel-segment is-selected" type="button" aria-pressed="true" data-node="gallery/batch2/seg-list">List</button><button class="trel-segment" type="button" aria-pressed="false" data-node="gallery/batch2/seg-board">Board</button><button class="trel-segment" type="button" aria-pressed="false" data-node="gallery/batch2/seg-timeline" disabled>Timeline</button></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-batch2-time">Reminder</label></div><div class="trel-time-wrap"><span class="trel-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg></span><input class="input trel-time" id="n-gallery-batch2-time" type="time" value="09:30" step="300" data-node="gallery/batch2/time"></div></div><div class="trel-datepicker" role="group" aria-label="Due date" data-node="gallery/batch2/date"><div class="trel-cal-head"><button class="trel-cal-nav" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-11-01" aria-label="Previous month"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><span class="trel-cal-title">December 2026</span><button class="trel-cal-nav" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2027-01-01" aria-label="Next month"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></div><div class="trel-cal-grid"><span class="trel-cal-week">Mo</span><span class="trel-cal-week">Tu</span><span class="trel-cal-week">We</span><span class="trel-cal-week">Th</span><span class="trel-cal-week">Fr</span><span class="trel-cal-week">Sa</span><span class="trel-cal-week">Su</span><span class="trel-cal-blank" aria-hidden="true"></span><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-01" aria-label="2026-12-01">1</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-02" aria-label="2026-12-02">2</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-03" aria-label="2026-12-03">3</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-04" aria-label="2026-12-04">4</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-05" aria-label="2026-12-05">5</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-06" aria-label="2026-12-06">6</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-07" aria-label="2026-12-07">7</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-08" aria-label="2026-12-08">8</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-09" aria-label="2026-12-09">9</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-10" aria-label="2026-12-10">10</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-11" aria-label="2026-12-11">11</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-12" aria-label="2026-12-12">12</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-13" aria-label="2026-12-13">13</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-14" aria-label="2026-12-14">14</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-15" aria-label="2026-12-15">15</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-16" aria-label="2026-12-16">16</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-17" aria-label="2026-12-17">17</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-18" aria-label="2026-12-18">18</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-19" aria-label="2026-12-19">19</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-20" aria-label="2026-12-20">20</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-21" aria-label="2026-12-21">21</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-22" aria-label="2026-12-22">22</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-23" aria-label="2026-12-23">23</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-24" aria-label="2026-12-24">24</button><button class="trel-cal-day is-selected" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-25" aria-label="2026-12-25" aria-current="date">25</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-26" aria-label="2026-12-26">26</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-27" aria-label="2026-12-27">27</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-28" aria-label="2026-12-28">28</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-29" aria-label="2026-12-29">29</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-30" aria-label="2026-12-30">30</button><button class="trel-cal-day" type="button" data-node="gallery/batch2/date" data-trel-action="set-value" data-trel-arg="2026-12-31" aria-label="2026-12-31">31</button></div><div class="trel-cal-foot">Selected · 2026-12-25</div></div><div class="trel-loading" role="status" aria-live="polite" data-node="gallery/batch2/loading"><span class="spinner" aria-hidden="true"></span><span class="trel-loading-text"><span class="trel-loading-title">Syncing tasks</span><span class="trel-loading-desc">Waiting for the session</span></span></div></div><div class="g-row"><div class="trel-menu" role="menu" aria-label="Row actions" data-node="gallery/batch2/menu"><button class="trel-menu-item" type="button" role="menuitem" data-node="gallery/batch2/menu-edit"><span>Edit task</span><span class="trel-menu-meta">⌘E</span></button><div class="trel-menu-item trel-menu-item--static" role="menuitem"><span>Duplicate</span><span class="trel-menu-meta">⌘D</span></div><button class="trel-menu-item" type="button" role="menuitem" data-node="gallery/batch2/menu-delete" disabled><span>Delete task</span><span class="trel-menu-meta">⌫</span></button></div><p class="body-text">PopupMenu panels can sit anywhere; place them in a Stack with a Positioned node to anchor them, or render them inside a document.</p></div></div></section><section class="card card--wide" data-node="gallery/data"><h3 class="card-title">Data display &amp; navigation</h3><div class="card-body"><div class="g-row"><nav class="trel-breadcrumb" role="navigation" aria-label="Breadcrumb" data-node="gallery/data/breadcrumb"><button class="trel-crumb" type="button" data-node="gallery/data/crumb-home">Workspace</button><span class="trel-crumb-sep" aria-hidden="true">/</span><button class="trel-crumb" type="button" data-node="gallery/data/crumb-projects">Projects</button><span class="trel-crumb-sep" aria-hidden="true">/</span><span class="trel-crumb is-current" aria-current="page">Tasks</span></nav><nav class="trel-pagination" role="navigation" aria-label="Pages" data-node="gallery/data/pagination"><button class="trel-page-btn" type="button" data-node="gallery/data/pagination" data-trel-action="set-value" data-trel-arg="1" aria-label="Previous page"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><button class="trel-page-btn" type="button" data-node="gallery/data/pagination" data-trel-action="set-value" data-trel-arg="1" aria-label="Page 1">1</button><button class="trel-page-btn is-current" type="button" data-node="gallery/data/pagination" data-trel-action="set-value" data-trel-arg="2" aria-label="Page 2" aria-current="page">2</button><button class="trel-page-btn" type="button" data-node="gallery/data/pagination" data-trel-action="set-value" data-trel-arg="3" aria-label="Page 3">3</button><button class="trel-page-btn" type="button" data-node="gallery/data/pagination" data-trel-action="set-value" data-trel-arg="4" aria-label="Page 4">4</button><button class="trel-page-btn" type="button" data-node="gallery/data/pagination" data-trel-action="set-value" data-trel-arg="5" aria-label="Page 5">5</button><button class="trel-page-btn" type="button" data-node="gallery/data/pagination" data-trel-action="set-value" data-trel-arg="3" aria-label="Next page"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></nav><div class="trel-refresh" role="status" aria-live="polite" data-node="gallery/data/refresh"><span class="spinner spinner--sm" aria-hidden="true"></span><span>Refreshing tasks</span></div></div><div class="trel-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;" role="group" aria-label="Data widgets" data-node="gallery/data/grid"><div class="trel-stat" data-node="gallery/data/stat"><span class="trel-stat-label">Active tasks</span><span class="trel-stat-value">128</span><span class="trel-stat-delta">+12 this week</span></div><div class="trel-chart" role="img" aria-label="Throughput" data-node="gallery/data/chart"><div class="trel-chart-bars"><span class="trel-chart-bar" style="height:29%" title="1: 4"></span><span class="trel-chart-bar" style="height:57%" title="2: 8"></span><span class="trel-chart-bar" style="height:43%" title="3: 6"></span><span class="trel-chart-bar" style="height:86%" title="4: 12"></span><span class="trel-chart-bar" style="height:64%" title="5: 9"></span><span class="trel-chart-bar" style="height:100%" title="6: 14"></span></div></div><div class="trel-heatmap" role="img" style="grid-template-columns:repeat(12,minmax(0,1fr));" aria-label="Activity" data-node="gallery/data/heatmap"><span class="trel-heat-cell trel-heat--0"></span><span class="trel-heat-cell trel-heat--1"></span><span class="trel-heat-cell trel-heat--2"></span><span class="trel-heat-cell trel-heat--3"></span><span class="trel-heat-cell trel-heat--4"></span><span class="trel-heat-cell trel-heat--2"></span><span class="trel-heat-cell trel-heat--1"></span><span class="trel-heat-cell trel-heat--3"></span><span class="trel-heat-cell trel-heat--0"></span><span class="trel-heat-cell trel-heat--4"></span><span class="trel-heat-cell trel-heat--2"></span><span class="trel-heat-cell trel-heat--1"></span><span class="trel-heat-cell trel-heat--4"></span><span class="trel-heat-cell trel-heat--3"></span><span class="trel-heat-cell trel-heat--2"></span><span class="trel-heat-cell trel-heat--0"></span><span class="trel-heat-cell trel-heat--1"></span><span class="trel-heat-cell trel-heat--4"></span><span class="trel-heat-cell trel-heat--3"></span><span class="trel-heat-cell trel-heat--2"></span><span class="trel-heat-cell trel-heat--1"></span><span class="trel-heat-cell trel-heat--0"></span><span class="trel-heat-cell trel-heat--4"></span><span class="trel-heat-cell trel-heat--2"></span><span class="trel-heat-cell trel-heat--3"></span><span class="trel-heat-cell trel-heat--1"></span><span class="trel-heat-cell trel-heat--2"></span><span class="trel-heat-cell trel-heat--4"></span><span class="trel-heat-cell trel-heat--0"></span><span class="trel-heat-cell trel-heat--3"></span><span class="trel-heat-cell trel-heat--1"></span><span class="trel-heat-cell trel-heat--2"></span><span class="trel-heat-cell trel-heat--4"></span><span class="trel-heat-cell trel-heat--3"></span><span class="trel-heat-cell trel-heat--2"></span><span class="trel-heat-cell trel-heat--0"></span></div><ol class="trel-stepper" aria-label="Workflow" data-node="gallery/data/stepper"><li class="trel-step is-done" data-node="gallery/data/step1"><span class="trel-step-marker" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></span><span class="trel-step-text"><span class="trel-step-title">Draft</span></span></li><li class="trel-step is-current" data-node="gallery/data/step2"><span class="trel-step-marker" aria-hidden="true">2</span><span class="trel-step-text"><span class="trel-step-title">Review</span></span></li><li class="trel-step" data-node="gallery/data/step3"><span class="trel-step-marker" aria-hidden="true">3</span><span class="trel-step-text"><span class="trel-step-title">Publish</span></span></li></ol><ul class="trel-tree" role="tree" aria-label="Workspace files" data-node="gallery/data/tree"><li class="trel-tree-item" role="treeitem" data-node="gallery/data/tree-src" aria-expanded="true"><span class="trel-tree-label">src</span><span class="trel-tree-desc">folder</span><ul class="trel-tree-group" role="group"><li class="trel-tree-item" role="treeitem" data-node="gallery/data/tree-main"><span class="trel-tree-label">main.rs</span><span class="trel-tree-desc">file</span></li></ul></li><li class="trel-tree-item" role="treeitem" data-node="gallery/data/tree-readme"><span class="trel-tree-label">README.md</span><span class="trel-tree-desc">file</span></li></ul><ol class="trel-timeline" aria-label="Activity" data-node="gallery/data/timeline"><li class="trel-timeline-item"><span class="trel-timeline-dot" aria-hidden="true"></span><div class="trel-timeline-content"><p class="body-text">Ada created the task</p></div></li><li class="trel-timeline-item"><span class="trel-timeline-dot" aria-hidden="true"></span><div class="trel-timeline-content"><p class="body-text">Grace moved it to review</p></div></li><li class="trel-timeline-item"><span class="trel-timeline-dot" aria-hidden="true"></span><div class="trel-timeline-content"><p class="body-text">Alan completed it</p></div></li></ol></div><div class="g-row"><div class="trel-expansion is-open" data-node="gallery/data/exp1"><button class="trel-expansion-head" type="button" data-node="gallery/data/exp1" data-trel-action="click" aria-expanded="true"><span class="trel-expansion-title">Advanced settings</span><span class="trel-expansion-sub">3 options</span><span class="trel-expansion-chevron" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></button><div class="trel-expansion-body"><p class="body-text">Include archived tasks and drafts.</p></div></div><div class="trel-expansion" data-node="gallery/data/exp2"><button class="trel-expansion-head" type="button" data-node="gallery/data/exp2" data-trel-action="click" aria-expanded="false"><span class="trel-expansion-title">Notifications</span><span class="trel-expansion-sub">collapsed</span><span class="trel-expansion-chevron" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></button></div><div class="trel-datepicker" role="group" aria-label="Due date" data-node="gallery/data/calendar"><div class="trel-cal-head"><button class="trel-cal-nav" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-11-01" aria-label="Previous month"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><span class="trel-cal-title">December 2026</span><button class="trel-cal-nav" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2027-01-01" aria-label="Next month"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></div><div class="trel-cal-grid"><span class="trel-cal-week">Mo</span><span class="trel-cal-week">Tu</span><span class="trel-cal-week">We</span><span class="trel-cal-week">Th</span><span class="trel-cal-week">Fr</span><span class="trel-cal-week">Sa</span><span class="trel-cal-week">Su</span><span class="trel-cal-blank" aria-hidden="true"></span><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-01" aria-label="2026-12-01">1</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-02" aria-label="2026-12-02">2</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-03" aria-label="2026-12-03">3</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-04" aria-label="2026-12-04">4</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-05" aria-label="2026-12-05">5</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-06" aria-label="2026-12-06">6</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-07" aria-label="2026-12-07">7</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-08" aria-label="2026-12-08">8</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-09" aria-label="2026-12-09">9</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-10" aria-label="2026-12-10">10</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-11" aria-label="2026-12-11">11</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-12" aria-label="2026-12-12">12</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-13" aria-label="2026-12-13">13</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-14" aria-label="2026-12-14">14</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-15" aria-label="2026-12-15">15</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-16" aria-label="2026-12-16">16</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-17" aria-label="2026-12-17">17</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-18" aria-label="2026-12-18">18</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-19" aria-label="2026-12-19">19</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-20" aria-label="2026-12-20">20</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-21" aria-label="2026-12-21">21</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-22" aria-label="2026-12-22">22</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-23" aria-label="2026-12-23">23</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-24" aria-label="2026-12-24">24</button><button class="trel-cal-day is-selected" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-25" aria-label="2026-12-25" aria-current="date">25</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-26" aria-label="2026-12-26">26</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-27" aria-label="2026-12-27">27</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-28" aria-label="2026-12-28">28</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-29" aria-label="2026-12-29">29</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-30" aria-label="2026-12-30">30</button><button class="trel-cal-day" type="button" data-node="gallery/data/calendar" data-trel-action="set-value" data-trel-arg="2026-12-31" aria-label="2026-12-31">31</button></div><div class="trel-cal-foot">Selected · 2026-12-25</div></div></div></div></section><section class="card card--wide" data-node="gallery/p1controls"><h3 class="card-title">Selection &amp; inputs (P1)</h3><div class="card-body"><div class="g-row"><button class="trel-chip trel-chip--filter is-selected" type="button" data-node="gallery/p1controls/chip-filter" aria-pressed="true"><span class="trel-chip-check" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></span><span>Open</span></button><button class="trel-chip trel-chip--choice" type="button" data-node="gallery/p1controls/chip-choice" aria-pressed="false"><span>Board</span></button><button class="trel-chip trel-chip--action" type="button" data-node="gallery/p1controls/chip-action" aria-pressed="false"><span>Create task</span></button><span class="trel-chip trel-chip--input" data-node="gallery/p1controls/chip-input"><span>urgent</span><button class="trel-chip-x" type="button" data-node="gallery/p1controls/chip-input" data-trel-action="set-value" data-trel-arg="" aria-label="Remove urgent"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></span></div><div class="trel-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;" role="group" aria-label="P1 inputs" data-node="gallery/p1controls/grid"><div class="trel-rating" role="group" aria-label="Priority" data-node="gallery/p1controls/rating"><button class="trel-star is-active" type="button" data-node="gallery/p1controls/rating" data-trel-action="set-value" data-trel-arg="1" aria-label="1 of 5"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.7 5.4 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.8l6-.9L12 3.5z"/></svg></button><button class="trel-star is-active" type="button" data-node="gallery/p1controls/rating" data-trel-action="set-value" data-trel-arg="2" aria-label="2 of 5"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.7 5.4 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.8l6-.9L12 3.5z"/></svg></button><button class="trel-star is-active" type="button" data-node="gallery/p1controls/rating" data-trel-action="set-value" data-trel-arg="3" aria-label="3 of 5"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.7 5.4 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.8l6-.9L12 3.5z"/></svg></button><button class="trel-star is-active" type="button" data-node="gallery/p1controls/rating" data-trel-action="set-value" data-trel-arg="4" aria-label="4 of 5"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.7 5.4 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.8l6-.9L12 3.5z"/></svg></button><button class="trel-star" type="button" data-node="gallery/p1controls/rating" data-trel-action="set-value" data-trel-arg="5" aria-label="5 of 5"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.7 5.4 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.8l6-.9L12 3.5z"/></svg></button></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-p1controls-color">Accent</label></div><div class="trel-color-wrap"><input class="trel-color" id="n-gallery-p1controls-color" type="color" value="#0070F3" data-node="gallery/p1controls/color"><span class="trel-color-hex">#0070F3</span></div></div><div class="trel-upload" role="group" aria-label="Drop files here" data-node="gallery/p1controls/upload"><span class="trel-upload-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V10M7 14l5-5 5 5M5 4h14"/></svg></span><span class="trel-upload-title">Drop files here</span><span class="trel-upload-desc">CSV, JSON or PNG up to 10 MB</span><div class="trel-upload-actions"><button class="btn btn--secondary" type="button" data-node="gallery/p1controls/upload-btn">Browse files</button></div></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-p1controls-tags">Labels</label></div><div class="trel-tag-input"><span class="trel-tag-item">frontend</span><span class="trel-tag-item">docs</span><input class="input trel-tag-field" id="n-gallery-p1controls-tags" type="text" value="" placeholder="Add label" data-node="gallery/p1controls/tags"></div></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-p1controls-masked">Phone</label></div><input class="input trel-masked" id="n-gallery-p1controls-masked" type="text" value="4155550132" placeholder="(XXX) XXX-XXXX" maxlength="14" inputmode="numeric" data-node="gallery/p1controls/masked"></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-p1controls-otp">Verification code</label></div><input class="input trel-otp" id="n-gallery-p1controls-otp" type="text" value="123" maxlength="6" inputmode="numeric" autocomplete="one-time-code" aria-label="Verification code" data-node="gallery/p1controls/otp"></div><div class="trel-form" role="form" aria-label="Profile" data-node="gallery/p1controls/form"><div class="field trel-form-field" data-node="gallery/p1controls/form-field"><div class="field-row"><span class="field-label">Display name</span><span class="field-hint">Shown to teammates</span></div><div class="field"><div class="field-row"><label class="field-label" for="n-gallery-p1controls-form-input">Display name</label></div><div class="trel-input-wrap"><input class="input" id="n-gallery-p1controls-form-input" type="text" value="Ada Lovelace" autocomplete="off" spellcheck="false" data-node="gallery/p1controls/form-input"></div></div></div></div></div></div></section><section class="card card--wide" data-node="gallery/p1surfaces"><h3 class="card-title">Overlays &amp; navigation</h3><div class="card-body"><div class="g-row"><div class="trel-popover" role="dialog" aria-label="Popover" data-node="gallery/p1surfaces/popover"><div class="trel-popover-title">Popover</div><p class="trel-popover-text">Anchored panel for secondary details.</p></div><div class="trel-popover trel-hovercard" role="dialog" aria-label="Hover card" data-node="gallery/p1surfaces/hovercard"><div class="trel-popover-title">Hover card</div><p class="trel-popover-text">Rich preview on hover or focus.</p></div><div class="trel-menu trel-menu--context" role="menu" aria-label="Row actions" data-node="gallery/p1surfaces/context"><button class="trel-menu-item" type="button" role="menuitem" data-node="gallery/p1surfaces/ctx-edit"><span>Edit</span></button><button class="trel-menu-item" type="button" role="menuitem" data-node="gallery/p1surfaces/ctx-copy"><span>Duplicate</span></button></div><div class="trel-command" role="dialog" aria-label="Commands" data-node="gallery/p1surfaces/command"><div class="trel-command-input-wrap"><span class="trel-search-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg></span><input class="input trel-command-input" type="search" placeholder="Type a command…" aria-label="Commands" autocomplete="off" spellcheck="false" data-node="gallery/p1surfaces/command"></div><div class="trel-command-list" role="menu"><button class="trel-menu-item" type="button" role="menuitem" data-node="gallery/p1surfaces/cmd-create"><span>Create task</span><span class="trel-menu-meta">⌘N</span></button><button class="trel-menu-item" type="button" role="menuitem" data-node="gallery/p1surfaces/cmd-export"><span>Export CSV</span><span class="trel-menu-meta">⌘E</span></button></div></div></div><div class="trel-carousel" role="group" aria-roledescription="carousel" aria-label="Release highlights" data-node="gallery/p1surfaces/carousel"><div class="trel-carousel-viewport"><p class="body-text">Slide one — semantic components.</p></div><div class="trel-carousel-controls"><button class="trel-carousel-nav" type="button" data-node="gallery/p1surfaces/carousel" data-trel-action="set-value" data-trel-arg="2" aria-label="Previous slide"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><div class="trel-carousel-dots"><button class="trel-carousel-dot is-active" type="button" data-node="gallery/p1surfaces/carousel" data-trel-action="set-value" data-trel-arg="0" aria-label="Go to slide 1"></button><button class="trel-carousel-dot" type="button" data-node="gallery/p1surfaces/carousel" data-trel-action="set-value" data-trel-arg="1" aria-label="Go to slide 2"></button><button class="trel-carousel-dot" type="button" data-node="gallery/p1surfaces/carousel" data-trel-action="set-value" data-trel-arg="2" aria-label="Go to slide 3"></button></div><button class="trel-carousel-nav" type="button" data-node="gallery/p1surfaces/carousel" data-trel-action="set-value" data-trel-arg="1" aria-label="Next slide"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></div></div><div class="trel-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;" role="group" aria-label="Rich content" data-node="gallery/p1surfaces/content"><pre class="trel-code" tabindex="0" aria-label="Patch" data-lang="rust" data-node="gallery/p1surfaces/code"><code><span class="trel-code-line is-add">let preview = render_document(&amp;tree, &amp;options);</span>
+<span class="trel-code-line is-del">let html = legacy_render(&amp;tree);</span></code></pre><div class="trel-richtext" data-node="gallery/p1surfaces/rich"><h3>Notes</h3><p>Semantic nodes drive <strong>preview</strong>, tests and accessibility.</p><ul><li><code>Role</code> enum</li><li>deterministic sessions</li></ul><p><a href="https://github.com/Yunshiro/trel" rel="noopener noreferrer">Repository</a></p></div></div><div class="g-row"><div class="progress-field progress-field--circular" data-node="gallery/p1surfaces/ring"><div class="trel-ring" role="progressbar" aria-label="Build" aria-valuenow="64" aria-valuemin="0" aria-valuemax="100"><svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true"><circle class="trel-ring-track" cx="24" cy="24" r="18"/><circle class="trel-ring-bar" cx="24" cy="24" r="18" stroke-dasharray="113.10" stroke-dashoffset="40.72" transform="rotate(-90 24 24)"/></svg><span class="trel-ring-text">64%</span></div><span class="field-label">Build</span></div><span class="avatar avatar--status" role="img" aria-label="Ada Lovelace" title="Ada Lovelace" data-node="gallery/p1surfaces/avatar-online"><img class="avatar-img" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNDAiIGhlaWdodD0iMTIwIj48cmVjdCB3aWR0aD0iMjQwIiBoZWlnaHQ9IjEyMCIgZmlsbD0iIzE3MTcxNyIvPjx0ZXh0IHg9IjEyMCIgeT0iNjYiIGZvbnQtZmFtaWx5PSJtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMjIiIGZpbGw9IiNmZmZmZmYiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGxldHRlci1zcGFjaW5nPSI2Ij5UUkVMPC90ZXh0Pjwvc3ZnPg==" alt="Ada Lovelace" loading="lazy"><span class="avatar-status avatar-status--online" aria-hidden="true"></span></span><span class="avatar avatar--sm avatar--status" role="img" aria-label="Grace Hopper" title="Grace Hopper" data-node="gallery/p1surfaces/avatar-away">GH<span class="avatar-status avatar-status--away" aria-hidden="true"></span></span><div class="tip-specimen"><span class="tip-bubble tip-bubble--top tip-bubble--static tip-bubble--rich" role="tooltip" id="n-gallery-p1surfaces-rich-tip" data-node="gallery/p1surfaces/rich-tip"><span class="tip-bubble-title">Semantic tooltip</span><span class="tip-bubble-body">Supports a secondary body line</span></span></div></div><header class="trel-appbar" role="banner" aria-label="Workspace" data-node="gallery/p1surfaces/appbar"><div class="trel-appbar-title">Workspace</div><div class="trel-appbar-actions"><button class="icon-btn" type="button" aria-label="Search" data-node="gallery/p1surfaces/appbar-search" title="Search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg></button><button class="icon-btn icon-btn--primary" type="button" aria-label="Create" data-node="gallery/p1surfaces/appbar-new" title="Create"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div></header><div class="g-row"><nav class="trel-navbar" role="navigation" aria-label="Primary" data-node="gallery/p1surfaces/navbar"><button class="trel-nav-item is-selected" type="button" data-node="gallery/p1surfaces/nav-home" aria-current="page"><span class="trel-nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg></span><span>Home</span></button><button class="trel-nav-item" type="button" data-node="gallery/p1surfaces/nav-inbox"><span class="trel-nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13l2.2-7h11.6L20 13v6H4v-6z"/><path d="M4 13h4.6l1.2 2.2h4.4L15.4 13H20"/></svg></span><span>Inbox</span></button><button class="trel-nav-item" type="button" data-node="gallery/p1surfaces/nav-settings"><span class="trel-nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></span><span>Settings</span></button></nav><nav class="trel-navrail" role="navigation" aria-label="Rail" data-node="gallery/p1surfaces/navrail"><button class="trel-nav-item is-selected" type="button" data-node="gallery/p1surfaces/rail-home" aria-current="page"><span class="trel-nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg></span><span>Home</span></button><button class="trel-nav-item" type="button" data-node="gallery/p1surfaces/rail-user"><span class="trel-nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-4 4-5.5 7-5.5S18 16 19 20"/></svg></span><span>Account</span></button></nav><nav class="trel-navdrawer" role="navigation" aria-label="Workspace" data-node="gallery/p1surfaces/navdrawer"><div class="trel-navdrawer-title">Workspace</div><button class="btn btn--secondary" type="button" data-node="gallery/p1surfaces/nd-item1">Overview</button><button class="btn btn--secondary" type="button" data-node="gallery/p1surfaces/nd-item2">Members</button></nav></div><div class="trel-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;" role="group" aria-label="Media" data-node="gallery/p1surfaces/media"><div class="trel-map" role="img" aria-label="Office" data-node="gallery/p1surfaces/map"><span class="trel-map-pin" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span><span class="trel-map-label">Office</span><span class="trel-map-coords">37.7749, -122.4194</span></div><canvas class="trel-canvas" width="240" height="140" role="img" aria-label="Canvas placeholder" data-node="gallery/p1surfaces/canvas">Canvas placeholder</canvas><div class="trel-webview trel-webview--fallback" data-node="gallery/p1surfaces/webview"><span>Embedded view</span><span class="trel-media-note">Blocked or missing URL</span></div><div class="trel-video trel-video--fallback" data-node="gallery/p1surfaces/video"><span>Video player</span><span class="trel-media-note">Blocked or missing media URL</span></div></div><div class="trel-scaffold" data-node="gallery/p1surfaces/scaffold"><p class="body-text">Scaffold content area</p></div></div></section></div>
 </section>
 <footer class="footer zone">
 <span class="crosshair crosshair--l" aria-hidden="true">+</span><span class="crosshair crosshair--r" aria-hidden="true">+</span>

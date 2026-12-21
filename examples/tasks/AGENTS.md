@@ -11,7 +11,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel run --headless --detach --seed 7` — start a deterministic session
 - `trel describe` — compact state + available intents + rev
 - `trel tree [--role R] [--label L] [--depth D] [--budget N]` — semantic nodes (flat, with depth)
-- `trel invoke <intent> '<json>'` — call an intent (schema validated)
+- `trel invoke <intent> '<json>' [--confirm]` — call an intent (schema validated; `confirm = "always"` requires `--confirm`)
 - `trel act <node> <action> [arg]` — semantic action on a node (`click`, `set-text`, `set-value`, `select`)
 - `trel observe --since <rev>` — what changed since a revision
 - `trel expect state '<query>'` / `trel expect node <id> --value V` — assertions
@@ -53,7 +53,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - Never edit files under `src/generated/`; `trel check` reports drift (TREL-GEN-0001/0002).
 - `app.toml` declares facts only: no conditions, loops, expressions or style values. Put logic in `src/rules.rs` hooks (`clean_draft(draft, cx) -> Result<Task, UserError>`, `seed_tasks(cx) -> Vec<Task>`).
 - Background controls are disabled while the TaskForm dialog is open; close it first (`dialog.TaskForm/cancel` or save).
-- `confirm = "always"` is manifest metadata in the MVP; enforcement and confirmation UI arrive with the trust-model milestone.
+- Intents with `confirm = "always"` (such as `tasks_delete`) are blocked at runtime with `confirm/required` until invoked with `--confirm` / `confirmed: true` (`TestApp::invoke_confirmed`). Render a `confirm_dialog` node for the UI confirmation step.
 
 ## Project map
 

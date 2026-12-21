@@ -89,7 +89,7 @@ mod tests {
             assert_eq!(back, role);
         }
         assert_eq!(Role::parse("not-a-role"), None);
-        assert_eq!(Role::ALL.len(), 36);
+        assert_eq!(Role::ALL.len(), 94);
     }
 
     #[test]

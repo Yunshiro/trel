@@ -238,7 +238,7 @@ fn generated_delete_effect_and_undo() {
     let mut app = TestApp::new::<@alias@>(7);
     let created = app.invoke(@create_intent@, @input@);
     let id = created["id"].as_str().expect("invoke create returns the new id").to_string();
-    app.invoke(@delete_intent@, json!({ "ids": [id] }));
+    app.invoke_confirmed(@delete_intent@, json!({ "ids": [id] }));
     app.expect_state(&format!("@snake@.items | all(.id != \"{id}\")"));
     assert!(app
         .last_effects()

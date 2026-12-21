@@ -66,7 +66,7 @@ fn generated_delete_effect_and_undo() {
     let mut app = TestApp::new::<TasksTestApp>(7);
     let created = app.invoke("tasks_create", json!({ "title": "Generated sample" }));
     let id = created["id"].as_str().expect("invoke create returns the new id").to_string();
-    app.invoke("tasks_delete", json!({ "ids": [id] }));
+    app.invoke_confirmed("tasks_delete", json!({ "ids": [id] }));
     app.expect_state(&format!("tasks.items | all(.id != \"{id}\")"));
     assert!(app
         .last_effects()

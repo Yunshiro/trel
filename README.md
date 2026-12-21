@@ -7,7 +7,7 @@ Trel 是一个用 Rust 编写的**语义驱动 UI 组件库**：每个组件都�
 ## 特性
 
 - **语义树即组件**：每个 UI 元素是一个 `Node { id, role, label, value, description, state, actions, origin, source }`。渲染、Agent 观察、测试断言、无障碍属性共用同一份定义，不存在会漂移的“影子副本”。
-- **36 个语义角色，覆盖核心组件清单**：Button、IconButton、TextInput、Textarea、Combobox、Checkbox、Radio、Switch、Tag、Avatar、Progress、Spinner、Skeleton、Scrollbar、Tabs、Tooltip、Banner、Card、Empty state、Separator、Table（可排序表头、行选中、行内编辑、徽标、空态）、Dialog、Drawer、Toast、List/Row 等。
+- **94 个语义角色，覆盖核心组件清单 + 布局/媒体/进阶输入/确认流/数据展示/导航**：Button、IconButton、TextInput、Textarea、Combobox、Checkbox、Radio、Switch、Tag、Avatar、Progress、Spinner、Skeleton、Scrollbar、Tabs、Tooltip、Banner、Card、Empty state、Separator、Table（排序/选中/行内编辑/列宽/固定列/隐藏列/树形行/行展开/分页切片/虚拟化样式）、Dialog、Drawer、Toast、List/Row、Form/FormField、Pagination、ExpansionTile、Breadcrumb、TreeView、Stepper、Chip、Upload、ColorPicker、Rating、TagInput、MaskedInput、OtpInput、Timeline、Carousel、Calendar、Statistic、Chart、Heatmap、CodeViewer、RichText、TabPanel、Popover、HoverCard、CommandPalette、ContextMenu、RefreshIndicator、AppBar、NavigationBar/NavigationRail/NavigationDrawer、Scaffold、Map、WebView、Video、Canvas，以及此前的布局/媒体/进阶输入/浮层组件。
 - **全状态驱动**：`enabled`、`selected`、`checked`、`required`、`invalid`、`busy` 等 `NodeState` 直接映射到视觉与 `aria-*` 属性；primary / hover / pressed / `focus-visible` / disabled / loading / error / selected / empty 状态开箱即用。
 - **内置 Geist Light 设计系统**：纯白画布、6 级中性灰、1px 发丝线与区段 `+` 十字、Geist / Geist Mono / Noto Sans SC 字体栈、实心墨色主按钮、6/8/12px 圆角、轻阴影；`trel-theme` 提供 token 常量和 `:root` CSS 变量。
 - **自包含 HTML 预览**：语义树 → 单个 HTML 文件（内联 CSS、零前端依赖、无打包器），支持响应式布局、`prefers-reduced-motion`、`aria` 语义与稳定 `data-node` 挂点。
@@ -27,6 +27,8 @@ Trel 是一个用 Rust 编写的**语义驱动 UI 组件库**：每个组件都�
 - `components.html` — 全部组件与状态（按钮、图标按钮/悬停提示、输入框/多行输入/下拉、复选/单选/开关、标签/头像、进度、加载/骨架屏、标签页、横幅、滚动条、空态）
 - `tasks.html`、`tasks-dialog.html`、`tasks-toast.html`
 - `tasks-drawer.html` — Tasks 界面右侧打开的 “Filters & view” 抽屉
+- `tasks-sheet.html` — Tasks 界面底部打开的 BottomSheet 预览
+- `tasks-confirm.html` — 专用 ConfirmDialog 确认弹窗预览
 
 ## 安装与快速开始
 
@@ -51,6 +53,8 @@ trel test     # 生成测试 + 手写测试
 trel run --headless --detach --seed 7
 trel describe
 trel invoke notes_create '{"title":"Buy milk"}'
+# confirm = "always" 的 intent 需要显式确认：
+trel invoke notes_delete '{"ids":["<uuid>"]}' --confirm
 trel preview --serve --open --port 4173   # 打开 http://127.0.0.1:4173/，可直接点击/输入
 trel stop
 ```
@@ -63,6 +67,9 @@ trel stop
 ```bash
 # 静态快照：把当前语义树渲染成自包含 HTML（默认 .trel/preview.html）
 trel preview --out preview.html --open
+
+# 可选：暗色主题 / RTL / 文档语言（静态与 --serve 均支持）
+trel preview --out preview.html --theme dark --rtl --lang zh-CN
 
 # 交互式预览：浏览器作为真实客户端驱动运行中的会话
 trel run --headless --detach --seed 7
@@ -129,7 +136,7 @@ cd examples/tasks
 |---|---|---|
 | 操作与输入 | Button (`button`) | primary / secondary / small（`description="small"`）/ disabled / loading（`busy`） |
 | | IconButton (`icon_button`) | `value` 图标名（plus、search、filter、trash、more、refresh、x、check、pencil、sliders、download、external、menu、inbox、chevron-*）；`description` 组合 `primary/ghost/sm/lg`；`busy`、`enabled`；可挂子节点 Tooltip |
-| | TextInput (`text_input`)、Textarea (`textarea`) | 值、`description` 提示/占位、`required`、`invalid` 错误文案、`enabled` |
+| | TextInput (`text_input`)、Textarea (`textarea`) | 值、`description` 提示/占位、`required`、`invalid` 错误文案、`enabled`；TextInput 进阶 `description` token：`password` / `clear` / `mono` / `counter` / `maxlength=N` / `prefix=TEXT` / `suffix=TEXT` |
 | | Combobox (`combobox`) | 对话框下拉 / 工具栏内联筛选 / 表格行内徽标；`description` 给出选项列表 |
 | | Checkbox (`checkbox`)、Radio (`radio`)、Switch (`switch`) | `checked`、`enabled` |
 | 展示与反馈 | Tag (`tag`) | `selected` 反色；`description` 指定圆点 `ink/slate/low/live` |
@@ -137,7 +144,13 @@ cd examples/tasks
 | | Progress (`progress`) | `value` 0–100；缺省值显示 indeterminate 动画 |
 | | Spinner (`spinner`)、Skeleton (`skeleton`) | Spinner 尺寸 `sm/md/lg`；Skeleton 形状 `line/title/circle/pill/block` + `value` 宽度 |
 | | Tooltip (`tooltip`) | `description` 位置 `top/bottom/left/right`；IconButton 子节点时 hover/focus 显示，独立渲染为静态气泡 |
-| | Banner (`banner`)、Toast (`toast`)、Empty (`empty`)、Separator (`separator`) | Banner：`description="inverse"` 反色、`busy` 加载；Empty：标题 + `description` 文案 + 操作按钮子节点 |
+| | Banner (`banner`)、Toast (`toast`)、Empty (`empty`)、Separator (`separator`) | Banner：`description="inverse"` 反色、`busy` 加载；Toast：`label` 文案 + 可选 action 子节点按钮，多条 Toast 自动堆叠；Empty：标题 + `description` 文案 + 操作按钮子节点；Separator：`description="vertical"` 纵向分割线 |
+| 布局与媒体 | Stack (`stack`)、Positioned (`positioned`)、Grid (`grid`)、Wrap (`wrap`)、Padding (`padding`)、Spacer (`spacer`)、Scroll (`scroll`) | Stack 叠放子节点（`description` 对齐：`center` / `top-right` / `bottom-left` 等）；Positioned 定位 `stack` 子节点；Grid 用 `cols=N gap=N`；Wrap 自动换行 + `gap=N`；Padding 用 `p/px/py/pt/pr/pb/pl=N`；Spacer 弹性占位；Scroll 用 `max-h=N` / `max-w=N` / `horizontal` |
+| | Icon (`icon`)、Image (`image`)、Badge (`badge`) | Icon：`value` 图标名（plus/search/home/user/calendar/clock/star/info/warning/lock 等）、`sm/lg muted/accent`；Image：`value` http/https/相对路径/`data:image/*`、`label` 为 alt、`sm/md/lg rounded/circle/contain w/h`，非法协议回退占位；Badge：独立徽标或包裹子节点、`value` 文本、`dot/accent/muted` |
+| 进阶输入 | Slider (`slider`)、NumberInput (`number_input`)、Search (`search`)、MultiSelect (`multi_select`)、SegmentedButton (`segmented_button`)、DatePicker (`date_picker`)、TimePicker (`time_picker`) | Slider：`value` + `min/max/step/suffix`，`set-value` 交互；NumberInput：`min/max/step/prefix/suffix`；Search：`value` 查询词、`description` 占位/hint、子节点渲染结果面板；MultiSelect：子节点 Checkbox 选项；SegmentedButton：子节点 Button/Tab + `selected`；DatePicker：`value="YYYY-MM-DD"` 月历，日期/翻月发送 `set-value`；TimePicker：`value="HH:MM"`、`step` |
+| 浮层 | PopupMenu (`popup_menu`)、BottomSheet (`bottom_sheet`)、LoadingOverlay (`loading_overlay`)、ConfirmDialog (`confirm_dialog`) | PopupMenu：`expanded=false` 隐藏，子节点 Button/ListItem 渲染为 menuitem，支持方向键/Home/End 焦点移动；BottomSheet：底部模态面板（遮罩 + 面板，window/screen 子节点参与文档级渲染）；LoadingOverlay：spinner + 主/副文案；ConfirmDialog：`label` 标题 + `description` 说明 + 操作按钮子节点，`role="alertdialog"` |
+| 数据展示与导航 | Form (`form`)、FormField (`form_field`)、Pagination (`pagination`)、ExpansionTile (`expansion_tile`)、Breadcrumb (`breadcrumb`)、TreeView (`tree_view`)、Stepper (`stepper`)、Statistic (`statistic`)、Chart (`chart`)、Heatmap (`heatmap`)、CodeViewer (`code_viewer`)、RichText (`rich_text`)、TabPanel (`tab_panel`)、Timeline (`timeline`)、Carousel (`carousel`)、Calendar (`calendar`)、RefreshIndicator (`refresh_indicator`)、AppBar (`app_bar`)、NavigationBar/NavigationRail/NavigationDrawer、Scaffold (`scaffold`) | Table 支持 `description="sticky virtual dense striped page=N page-size=N"`；ColumnHeader 支持 `w=N pin=left/right hidden`；Row 支持 `depth=N` 与 `expanded=true` 行展开。Pagination 用 `pages=N` + `value`；ExpansionTile 用 `expanded`；Chart/Heatmap 用逗号分隔数值；CodeViewer `diff`/`lang=rust`；RichText 支持基础 Markdown 且全程转义；Carousel 用 `value` 索引和 `set-value` 交互 |
+| P1/P2 交互与媒体 | Chip (`chip`)、Upload (`upload`)、ColorPicker (`color_picker`)、Rating (`rating`)、TagInput (`tag_input`)、MaskedInput (`masked_input`)、OtpInput (`otp_input`)、Popover (`popover`)、HoverCard (`hover_card`)、CommandPalette (`command_palette`)、ContextMenu (`context_menu`)、Map (`map`)、WebView (`web_view`)、Video (`video`)、Canvas (`canvas`) | Chip 变体 `filter/choice/input/action` + `selected`；Upload 拖放区；ColorPicker/Rating/TagInput/Masked/Otp 走 `set-value`/`set-text`；CommandPalette 支持 ⌘K 聚焦与命令项；Map 为坐标占位图；WebView 仅允许 http(s) 并沙箱化；Video 仅允许 http(s)/相对路径/`data:video`；不安全 URL 回退占位；Canvas 用 `w/h` token |
 | 数据与容器 | Table（`table` / `column_header` / `row` / `cell`） | 可排序表头、行选中、hover、复选框列、徽标列、mono 日期列、行内编辑提示、操作按钮列、空态、行数统计条 |
 | | Card (`card`)、Tabs (`tab_list` + `tab`) | Card：`description="wide"` 跨两列；Tabs：`selected`、`enabled` |
 | | Scrollbar (`scrollbar`) | `value` 0–1 滑块位置；`description="horizontal"` 横向 |
@@ -179,8 +192,10 @@ cd examples/tasks
 
 ## 当前状态与边界
 
-- 组件库目前是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动），还不是 GPU 原生渲染器；暂无文本整形、布局引擎、原生窗口或 PNG 黄金截图流水线。
-- 规格生成器目前支持单个 `table` 屏 + 至多一个 `form` 对话框；数据保存在内存状态中（`app.store` 仅接受 `memory`，其他值会得到 `TREL-SPEC-0014` 诊断），尚未接入 SQLite 持久化；主题固定为内置 Geist Light（`app.theme` 仅接受 `design/tokens.toml`，其他值会得到 `TREL-SPEC-0013` 诊断）；`confirm = "always"` 尚未在运行时强制拦截。
+- 组件库目前是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动），还不是 GPU 原生渲染器；原生窗口/GPU 渲染层、文本整形/布局引擎与 PNG 黄金截图流水线属于后续独立里程碑，不纳入 0.x HTML 预览层。`preview` 支持 `--theme dark`（暗色 token 集）、`--rtl` 与 `--lang`；`app.toml` 的 `app.theme` 仍只接受内置 `design/tokens.toml`（`TREL-SPEC-0013`）。
+- 规格生成器目前支持单个 `table` 屏 + 至多一个 `form` 对话框；数据保存在内存状态中（`app.store` 仅接受 `memory`，其他值会得到 `TREL-SPEC-0014` 诊断），尚未接入 SQLite 持久化；`confirm = "always"` 现已在运行时拦截 `invoke`（未确认返回 `confirm/required`，需 `trel invoke ... --confirm` / RPC `confirmed: true` / `TestApp::invoke_confirmed`），并新增 `confirm_dialog` 语义组件用于确认 UI；generated UI 自动编排确认弹窗与多屏路由栈属于后续平台里程碑。
+- 虚拟滚动/列表虚拟化在预览层通过 `content-visibility: auto` 与分页切片实现；真正的窗口化渲染、列拖拽/分组聚合/导出等高级 data grid 能力属于后续里程碑。
+- Cupertino 风格组件、Map/WebView/Video 真实内容渲染器为占位/外部嵌入形态。
 - 会话协议仅支持 Unix domain socket（macOS / Linux）：`trel run`、`invoke`、`act`、`observe`、`preview --serve` 等会话命令在 Windows 上会明确报错，但 CLI 仍可在 Windows 编译并使用 `new` / `gen` / `check` / `test` / `explain` / `catalog` / `docs` 等静态命令。
 - `trel preview --serve` 为每个进程生成独立的预览 token（`X-Trel-Preview-Token`），校验 `Host` / `Origin` 与 `Content-Type`，限制请求体为 256 KiB，并设置 10 秒读写超时与防点击劫持响应头。
 - 会话协议为每个连接使用独立线程（请求串行进入同一会话线程），限制单行请求 1 MiB 并带 30 秒空闲超时，慢/空闲客户端不会阻塞其他客户端；CLI 的 RPC 也带 30 秒读写超时。

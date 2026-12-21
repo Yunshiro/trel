@@ -147,8 +147,22 @@ fn filter_sort_select_and_bulk_complete(app: &mut TestApp) {
 }
 
 #[trel::test(screen = "Tasks", seed = 7)]
+fn delete_requires_explicit_confirmation(app: &mut TestApp) {
+    let error = app
+        .try_invoke("tasks_delete", json!({ "ids": [TASK_1] }))
+        .expect_err("confirm = always must block unconfirmed invokes");
+    assert_eq!(error.code, "confirm/required");
+    app.expect_state(r#"tasks.total == 3"#);
+    // Explicit confirmation performs the delete and is undoable.
+    app.invoke_confirmed("tasks_delete", json!({ "ids": [TASK_1] }));
+    app.expect_state(r#"tasks.total == 2"#);
+    app.undo();
+    app.expect_state(r#"tasks.total == 3"#);
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
 fn delete_shows_toast_timer_and_undo_restores(app: &mut TestApp) {
-    app.invoke("tasks_delete", json!({ "ids": [TASK_1] }));
+    app.invoke_confirmed("tasks_delete", json!({ "ids": [TASK_1] }));
     app.expect_state(&format!(r#"tasks.items | all(.id != "{TASK_1}")"#));
     app.expect_state(r#"tasks.total == 2"#);
     app.expect_node(
@@ -238,7 +252,7 @@ fn same_seed_replays_to_the_same_hash_and_tree(app: &mut TestApp) {
     app.invoke("tasks_sort", json!({ "column": "priority", "direction": "desc" }));
     let created = app.invoke("tasks_create", json!({ "title": "Second task" }));
     let id = created["id"].as_str().unwrap().to_string();
-    app.invoke("tasks_delete", json!({ "ids": [id] }));
+    app.invoke_confirmed("tasks_delete", json!({ "ids": [id] }));
     app.wait();
 
     // A second fresh session with the same seed and operations.
@@ -249,7 +263,7 @@ fn same_seed_replays_to_the_same_hash_and_tree(app: &mut TestApp) {
     other.invoke("tasks_sort", json!({ "column": "priority", "direction": "desc" }));
     let created_other = other.invoke("tasks_create", json!({ "title": "Second task" }));
     let id_other = created_other["id"].as_str().unwrap().to_string();
-    other.invoke("tasks_delete", json!({ "ids": [id_other] }));
+    other.invoke_confirmed("tasks_delete", json!({ "ids": [id_other] }));
     other.wait();
 
     assert_eq!(id, id_other);

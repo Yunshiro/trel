@@ -64,6 +64,37 @@ pub fn tokens() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+/// Dark theme overrides matching the same variable names as [`tokens`].
+pub fn tokens_dark() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("--bg-canvas", "#0A0A0A"),
+        ("--bg-subtle", "#111111"),
+        ("--bg-hover", "#1C1C1C"),
+        ("--ink-primary", "#EDEDED"),
+        ("--ink-secondary", "#A1A1A1"),
+        ("--ink-muted", "#737373"),
+        ("--border-hairline", "#262626"),
+        ("--border-strong", "#3F3F3F"),
+        ("--btn-bg", "#EDEDED"),
+        ("--btn-ink", "#0A0A0A"),
+        ("--btn-hover", "#D4D4D4"),
+        ("--accent-dot", "#3B9EFF"),
+        ("--font-display", FONT_DISPLAY),
+        ("--font-body", FONT_BODY),
+        ("--font-mono", FONT_MONO),
+        ("--radius-sm", RADIUS_SM),
+        ("--radius-md", RADIUS_MD),
+        ("--radius-lg", RADIUS_LG),
+        ("--shadow-whisper", "0 1px 2px rgba(0, 0, 0, 0.25)"),
+        (
+            "--shadow-dialog",
+            "0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 40px rgba(0, 0, 0, 0.45)",
+        ),
+        ("--focus-halo", "0 0 0 3px rgba(237, 237, 237, 0.14)"),
+        ("--ease", "cubic-bezier(0.2, 0.8, 0.2, 1)"),
+    ]
+}
+
 /// CSS custom properties block (`:root { ... }`) for embedding in rendered documents.
 pub fn css_variables() -> String {
     let mut out = String::from(":root {\n");
@@ -78,9 +109,31 @@ pub fn css_variables() -> String {
     out
 }
 
+/// Scoped dark-theme variables for `body.trel--dark`.
+pub fn css_variables_dark() -> String {
+    let mut out = String::from("body.trel--dark {\n  color-scheme: dark;\n");
+    for (name, value) in tokens_dark() {
+        out.push_str("  ");
+        out.push_str(name);
+        out.push_str(": ");
+        out.push_str(value);
+        out.push_str(";\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_tokens_cover_light_variable_names() {
+        let light: Vec<&str> = tokens().iter().map(|(name, _)| *name).collect();
+        let dark: Vec<&str> = tokens_dark().iter().map(|(name, _)| *name).collect();
+        assert_eq!(light, dark);
+        assert!(css_variables_dark().contains("--bg-canvas: #0A0A0A"));
+    }
 
     #[test]
     fn tokens_cover_design_md_palette() {
