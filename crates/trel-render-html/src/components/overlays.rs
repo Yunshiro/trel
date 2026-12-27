@@ -118,7 +118,7 @@ pub(crate) fn render_dialog(node: &Node) -> String {
 pub(crate) fn render_toast(node: &Node) -> String {
     let actions: String = node.children.iter().map(render_component).collect();
     format!(
-        r#"<div class="toast" role="status" data-node="{}"><span class="dot dot--live" aria-hidden="true"></span><span class="toast-text">{}</span>{actions}<span class="toast-hint">click to dismiss</span></div>"#,
+        r#"<div class="toast" role="status" data-node="{}" aria-live="polite" aria-atomic="true"><span class="dot dot--live" aria-hidden="true"></span><span class="toast-text">{}</span>{actions}<span class="toast-hint">click to dismiss</span></div>"#,
         escape_html(&node.id),
         escape_html(&node.label)
     )
@@ -129,6 +129,11 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
         return String::new();
     }
     let mut items = String::new();
+    let first_enabled = node
+        .children
+        .iter()
+        .find(|child| child.role == Role::Button && child.state.enabled)
+        .map(|child| child.id.as_str());
     for child in &node.children {
         match child.role {
             Role::Button => {
@@ -141,9 +146,14 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
                         escape_html(&meta_text)
                     )
                 };
+                let tabindex = if first_enabled == Some(child.id.as_str()) {
+                    "0"
+                } else {
+                    "-1"
+                };
                 let _ = write!(
                     items,
-                    r#"<button class="trel-menu-item" type="button" role="menuitem" data-node="{}"{}><span>{}</span>{meta}</button>"#,
+                    r#"<button class="trel-menu-item" type="button" role="menuitem" tabindex="{tabindex}" data-node="{}"{}><span>{}</span>{meta}</button>"#,
                     escape_html(&child.id),
                     control_disabled(child),
                     escape_html(&child.label)
@@ -169,7 +179,7 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
         }
     }
     format!(
-        r#"<div class="trel-menu" role="menu"{aria} data-node="{id}">{items}</div>"#,
+        r#"<div class="trel-menu" role="menu" aria-orientation="vertical"{aria} data-node="{id}">{items}</div>"#,
         aria = aria_label_attr(node),
         id = escape_html(&node.id)
     )
@@ -263,8 +273,9 @@ pub(crate) fn render_popover(node: &Node, hover_card: bool) -> String {
         .map(|text| format!(r#"<p class="trel-popover-text">{}</p>"#, escape_html(text)))
         .unwrap_or_default();
     let children: String = node.children.iter().map(render_component).collect();
+    let popover_mode = if hover_card { "hover" } else { "click" };
     format!(
-        r#"<div class="{class}" role="dialog"{aria} data-node="{id}">{title}{body}{children}</div>"#,
+        r#"<div class="{class}" role="dialog" tabindex="0" data-trel-popover="{popover_mode}" data-trel-popover-open="false"{aria} data-node="{id}">{title}{body}{children}</div>"#,
         aria = aria_label_attr(node),
         id = escape_html(&node.id)
     )
@@ -277,6 +288,11 @@ pub(crate) fn render_command_palette(node: &Node) -> String {
     } else {
         palette_tokens.free_text.as_str()
     };
+    let label = escape_html(if node.label.trim().is_empty() {
+        "Command palette"
+    } else {
+        &node.label
+    });
     let mut list = String::new();
     for child in &node.children {
         if child.role == Role::Button {
@@ -291,33 +307,29 @@ pub(crate) fn render_command_palette(node: &Node) -> String {
             };
             let _ = write!(
                 list,
-                r#"<button class="trel-menu-item" type="button" role="menuitem" data-node="{}"{}><span>{}</span>{meta}</button>"#,
+                r#"<button class="trel-menu-item" id="{item_id}" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="{}"{}><span>{}</span>{meta}</button>"#,
                 escape_html(&child.id),
                 control_disabled(child),
-                escape_html(&child.label)
+                escape_html(&child.label),
+                item_id = dom_id(child)
             );
         } else {
             list.push_str(&render_component(child));
         }
     }
     format!(
-        r#"<div class="trel-command" role="dialog"{aria} data-node="{id}"><div class="trel-command-input-wrap"><span class="trel-search-icon" aria-hidden="true">{icon}</span><input class="input trel-command-input" type="search" placeholder="{placeholder}" aria-label="{label}" autocomplete="off" spellcheck="false" data-node="{id}"></div><div class="trel-command-list" role="menu">{list}</div></div>"#,
-        aria = aria_label_attr(node),
+        r#"<div class="trel-command" role="dialog" aria-modal="true" aria-label="{label}" data-node="{id}" data-trel-command><div class="trel-command-input-wrap"><span class="trel-search-icon" aria-hidden="true">{icon}</span><input class="input trel-command-input" type="search" placeholder="{placeholder}" aria-label="{label}" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="{dom_id}-list" aria-activedescendant="" autocomplete="off" spellcheck="false" data-trel-command-input data-node="{id}"></div><div class="trel-command-list" id="{dom_id}-list" role="menu" aria-label="{label}" data-trel-command-list>{list}</div></div>"#,
         id = escape_html(&node.id),
+        dom_id = dom_id(node),
         icon = icon_svg("search", 16),
-        placeholder = escape_html(placeholder),
-        label = escape_html(if node.label.trim().is_empty() {
-            "Command palette"
-        } else {
-            &node.label
-        })
+        placeholder = escape_html(placeholder)
     )
 }
 
 pub(crate) fn render_context_menu(node: &Node) -> String {
     render_popup_menu(node).replacen(
         r#"class="trel-menu""#,
-        r#"class="trel-menu trel-menu--context""#,
+        r#"class="trel-menu trel-menu--context" data-trel-context-menu"#,
         1,
     )
 }

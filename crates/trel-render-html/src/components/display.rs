@@ -232,13 +232,17 @@ pub(crate) fn render_banner(node: &Node) -> String {
 }
 
 pub(crate) fn render_tab(node: &Node) -> String {
+    render_tab_with_tabindex(node, 0)
+}
+
+fn render_tab_with_tabindex(node: &Node, tabindex: i32) -> String {
     let selected = node.state.selected;
     let mut classes = String::from("tab");
     if selected {
         classes.push_str(" is-selected");
     }
     format!(
-        r#"<button class="{classes}" type="button" role="tab" aria-selected="{selected}" data-node="{}"{disabled}>{}</button>"#,
+        r#"<button class="{classes}" type="button" role="tab" aria-selected="{selected}" tabindex="{tabindex}" data-node="{}"{disabled}>{}</button>"#,
         escape_html(&node.id),
         escape_html(&node.label),
         disabled = control_disabled(node)
@@ -246,12 +250,23 @@ pub(crate) fn render_tab(node: &Node) -> String {
 }
 
 pub(crate) fn render_tab_list(node: &Node) -> String {
+    let active = node
+        .children
+        .iter()
+        .position(|child| child.role == Role::Tab && child.state.selected && child.state.enabled)
+        .or_else(|| {
+            node.children
+                .iter()
+                .position(|child| child.role == Role::Tab && child.state.enabled)
+        })
+        .unwrap_or(0);
     let tabs: String = node
         .children
         .iter()
-        .map(|child| {
+        .enumerate()
+        .map(|(index, child)| {
             if child.role == Role::Tab {
-                render_tab(child)
+                render_tab_with_tabindex(child, if index == active { 0 } else { -1 })
             } else {
                 render_component(child)
             }
@@ -456,8 +471,25 @@ pub(crate) fn render_upload(node: &Node) -> String {
     } else {
         format!(r#"<div class="trel-upload-actions">{actions}</div>"#)
     };
+    // Upload declares Drag and/or Click. Prefer `drag` (its argument carries the selected
+    // file summary); fall back to `click`, and emit no action hook when neither is declared.
+    let upload_action = if node.actions.contains(&Action::Drag) {
+        Some(Action::Drag)
+    } else if node.actions.contains(&Action::Click) {
+        Some(Action::Click)
+    } else {
+        None
+    };
+    let action_attrs = upload_action
+        .map(|action| format!(r#" data-trel-action="{}" tabindex="0""#, action.as_str()))
+        .unwrap_or_default();
+    let file_input = if upload_action.is_some() {
+        r#"<input class="trel-upload-input" type="file" multiple data-trel-upload-input aria-hidden="true" tabindex="-1">"#
+    } else {
+        ""
+    };
     format!(
-        r#"<div class="trel-upload" role="group"{aria} data-node="{id}"><span class="trel-upload-icon" aria-hidden="true">{icon}</span><span class="trel-upload-title">{label}</span>{desc}{actions_html}</div>"#,
+        r#"<div class="trel-upload" role="group"{aria} data-node="{id}" data-trel-upload{action_attrs}><span class="trel-upload-icon" aria-hidden="true">{icon}</span><span class="trel-upload-title">{label}</span>{desc}{file_input}{actions_html}</div>"#,
         aria = aria_label_attr(node),
         id = escape_html(&node.id),
         icon = icon_svg("upload", 22),

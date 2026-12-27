@@ -233,7 +233,7 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
         String::new()
     } else {
         format!(
-            r#"<div class="toast-stack">{}</div>"#,
+            r#"<div class="toast-stack" role="region" aria-label="Notifications" aria-live="polite" aria-relevant="additions text">{}</div>"#,
             toasts
                 .iter()
                 .map(|toast| render_toast(toast))

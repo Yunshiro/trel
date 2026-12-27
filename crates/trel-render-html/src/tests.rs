@@ -1569,3 +1569,263 @@ fn renderer_token_parsing_matches_schema_flags_and_mixed_free_text() {
     assert!(html.contains("card card--wide"));
     assert!(html.contains("separator separator--v"));
 }
+
+#[test]
+fn renders_real_widget_interaction_and_accessibility_contracts() {
+    let upload_drag = node("upload-drag", Role::Upload, "Drop <files>")
+        .description("or browse")
+        .actions(&[Action::Drag, Action::Click]);
+    let upload_click = node("upload-click", Role::Upload, "Choose").action(Action::Click);
+    let upload_none = node("upload-none", Role::Upload, "Static");
+
+    let tag = node("tag", Role::TagInput, "Labels")
+        .value("alpha, beta")
+        .description("Add label")
+        .action(Action::SetText);
+    let tag_none = node("tag-none", Role::TagInput, "Labels").value("alpha");
+
+    let masked = node("masked", Role::MaskedInput, "Phone")
+        .description("(XXX) XXX-XXXX")
+        .action(Action::SetText);
+    let masked_none = node("masked-none", Role::MaskedInput, "Phone");
+
+    let otp = node("otp", Role::OtpInput, "Code")
+        .value("123")
+        .description("length=6")
+        .action(Action::SetText);
+    let otp_none = node("otp-none", Role::OtpInput, "Code");
+
+    let mut collapsed = node("tree-root", Role::ListItem, "Root");
+    collapsed.state.expanded = Some(false);
+    collapsed.children = vec![node("tree-child", Role::ListItem, "Child")];
+    let tree = node("tree", Role::TreeView, "Tree").child(collapsed);
+
+    let popover = node("popover", Role::Popover, "Details").description("Popover body");
+    let hovercard = node("hovercard", Role::HoverCard, "Preview").description("Hover body");
+    let command = node("command", Role::CommandPalette, "")
+        .description("Run a command")
+        .child(node("command-item", Role::Button, "Create task").action(Action::Click));
+    let context = node("context", Role::ContextMenu, "Actions")
+        .child(node("ctx-item", Role::Button, "Rename").action(Action::Click));
+
+    let mut multi_closed = node("multi", Role::MultiSelect, "Priority").action(Action::Click);
+    multi_closed.state.expanded = Some(false);
+    multi_closed.children = vec![node("multi-high", Role::Checkbox, "High")
+        .checked(true)
+        .action(Action::Click)];
+    let mut multi_none = node("multi-none", Role::MultiSelect, "Priority");
+    multi_none.state.expanded = Some(false);
+    multi_none.children = vec![node("multi-low", Role::Checkbox, "Low")];
+
+    let tabs = node("tabs", Role::TabList, "Sections").children(vec![
+        node("tab-1", Role::Tab, "One").selected(true),
+        node("tab-2", Role::Tab, "Two"),
+    ]);
+    let segmented = node("seg", Role::SegmentedButton, "View").children(vec![
+        node("seg-1", Role::Button, "List").selected(true),
+        node("seg-2", Role::Button, "Board"),
+    ]);
+    let rating = node("rating", Role::Rating, "Rating").value("3");
+    let toast = node("toast", Role::Toast, "Saved");
+
+    let tree_model = SemanticTree::new(node("app", Role::Window, "Demo").children(vec![
+        node("screen", Role::Screen, "Demo").children(vec![
+            upload_drag,
+            upload_click,
+            upload_none,
+            tag,
+            tag_none,
+            masked,
+            masked_none,
+            otp,
+            otp_none,
+            tree,
+            popover,
+            hovercard,
+            command,
+            context,
+            multi_closed,
+            multi_none,
+            tabs,
+            segmented,
+            rating,
+        ]),
+        toast,
+    ]));
+    let html = render_document(&tree_model, &RenderOptions::default());
+
+    // Upload: declared Drag wins, Click falls back, no action means no picker/request hook.
+    assert!(html.contains(
+        r#"data-node="upload-drag" data-trel-upload data-trel-action="drag" tabindex="0""#
+    ));
+    assert!(html.contains(r#"<span class="trel-upload-title">Drop &lt;files&gt;</span>"#));
+    assert!(html.contains(r#"type="file" multiple data-trel-upload-input"#));
+    assert!(html.contains(
+        r#"data-node="upload-click" data-trel-upload data-trel-action="click" tabindex="0""#
+    ));
+    assert!(html.contains(r#"data-node="upload-none" data-trel-upload>"#));
+    assert!(!html.contains(r#"data-node="upload-none" data-trel-action="#));
+    assert_eq!(html.matches("data-trel-upload-input").count(), 2);
+
+    // TagInput: remove buttons carry the resulting comma list; field carries set-text only when declared.
+    assert!(html.contains(r#"data-trel-tag-input data-tags="alpha, beta""#));
+    assert!(html.contains(r#"data-tag="alpha""#));
+    assert!(html.contains(r#"data-tag="beta""#));
+    assert!(html.contains(r#"data-node="tag" data-trel-action="set-text" data-trel-arg="beta" aria-label="Remove alpha""#));
+    assert!(html.contains(r#"data-node="tag" data-trel-action="set-text" data-trel-arg="alpha" aria-label="Remove beta""#));
+    assert!(html.contains(r#"data-node="tag" data-trel-action="set-text"></div>"#));
+    assert!(!html.contains(r#"data-node="tag-none" data-trel-action="#));
+    assert!(!html.contains(r#"data-trel-arg="alpha" aria-label="Remove alpha""#));
+
+    // MaskedInput / OtpInput expose formatting metadata and only emit declared set-text hooks.
+    assert!(html.contains(
+        r#"maxlength="14" inputmode="numeric" data-mask="(XXX) XXX-XXXX" data-trel-masked data-node="masked" data-trel-action="set-text""#
+    ));
+    assert!(html.contains(r#"data-trel-masked data-node="masked-none">"#));
+    assert!(html.contains(
+        r#"data-otp data-otp-length="6" data-trel-otp data-node="otp" data-trel-action="set-text""#
+    ));
+    assert!(html.contains(r#"data-trel-otp data-node="otp-none">"#));
+
+    // TreeView: roving tabindex, aria-level and collapsed groups rendered hidden (still expandable locally).
+    assert!(html.contains(
+        r#"class="trel-tree" role="tree" aria-label="Tree" data-node="tree" data-trel-tree>"#
+    ));
+    assert!(html.contains(
+        r#"id="n-tree-root" tabindex="0" aria-level="1" data-node="tree-root" data-trel-tree-item aria-expanded="false""#
+    ));
+    assert!(html.contains(r#"class="trel-tree-group" role="group" hidden>"#));
+    assert!(html.contains(
+        r#"id="n-tree-child" tabindex="-1" aria-level="2" data-node="tree-child" data-trel-tree-item>"#
+    ));
+
+    // Popover/HoverCard toggles and CommandPalette modal/combobox semantics.
+    assert!(html.contains(
+        r#"role="dialog" tabindex="0" data-trel-popover="click" data-trel-popover-open="false""#
+    ));
+    assert!(html.contains(
+        r#"role="dialog" tabindex="0" data-trel-popover="hover" data-trel-popover-open="false""#
+    ));
+    assert!(html.contains(
+        r#"class="trel-command" role="dialog" aria-modal="true" aria-label="Command palette" data-node="command" data-trel-command"#
+    ));
+    assert!(html.contains(
+        r#"role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="n-command-list" aria-activedescendant="""#
+    ));
+    assert!(html.contains(
+        r#"class="trel-command-list" id="n-command-list" role="menu" aria-label="Command palette" data-trel-command-list"#
+    ));
+    assert!(html.contains(
+        r#"id="n-command-item" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="command-item""#
+    ));
+    assert!(
+        html.contains(r#"class="trel-menu trel-menu--context" data-trel-context-menu role="menu""#)
+    );
+
+    // MultiSelect: closed trigger only emits click when declared; open list carries group semantics.
+    assert!(html.contains(
+        r#"data-node="multi" data-trel-action="click" aria-labelledby="n-multi-label" aria-haspopup="listbox" aria-expanded="false""#
+    ));
+    assert!(html.contains(
+        r#"data-node="multi-none" aria-labelledby="n-multi-none-label" aria-haspopup="listbox" aria-expanded="false""#
+    ));
+    assert!(!html.contains(r#"data-node="multi-none" data-trel-action="#));
+
+    // Roving tabindex on tablist, segmented control and rating; toast live region.
+    assert!(html.contains(r#"role="tab" aria-selected="true" tabindex="0" data-node="tab-1""#));
+    assert!(html.contains(r#"role="tab" aria-selected="false" tabindex="-1" data-node="tab-2""#));
+    assert!(html.contains(r#"aria-pressed="true" tabindex="0" data-node="seg-1""#));
+    assert!(html.contains(r#"aria-pressed="false" tabindex="-1" data-node="seg-2""#));
+    assert!(html.contains(r#"aria-label="3 of 5" tabindex="0""#));
+    assert!(html.contains(
+        r#"class="toast" role="status" data-node="toast" aria-live="polite" aria-atomic="true""#
+    ));
+    assert!(html.contains(
+        r#"class="toast-stack" role="region" aria-label="Notifications" aria-live="polite" aria-relevant="additions text""#
+    ));
+    assert!(html.contains("html.trel-scroll-lock, html.trel-scroll-lock body"));
+    assert!(html.contains(".trel-upload.is-dragover"));
+}
+
+#[test]
+fn interactive_client_covers_new_widget_keyboard_state_and_robustness_hooks() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+    let live = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            ..RenderOptions::default()
+        },
+    );
+    // Queue coalescing, stale-response protection and deduped live errors.
+    assert!(live.contains("function enqueueAction(node, action, arg)"));
+    assert!(live.contains("queued.coalesceKey === key"));
+    assert!(live.contains("pending.get(node).seq = seq"));
+    assert!(live.contains("entry.seq && applyingSeq && entry.seq !== applyingSeq"));
+    assert!(live.contains("let errorState = null;"));
+    assert!(live.contains("const duplicate = !!(box && errorState"));
+    assert!(live.contains("box.setAttribute('aria-atomic', 'true')"));
+
+    // Morph preservation: native details/dialog/popover state, equal-subtree skip, explicit key and init hook.
+    assert!(live.contains("function captureNativeState()"));
+    assert!(live.contains("function restoreNativeState(items)"));
+    assert!(live.contains(":popover-open"));
+    assert!(live.contains("el.showPopover()"));
+    assert!(live.contains("data-trel-key"));
+    assert!(live.contains("from.isEqualNode(to)"));
+    assert!(live.contains("initInteractiveState();"));
+    assert!(live.contains("function syncScrollLock(modal)"));
+    assert!(live.contains("trel-scroll-lock"));
+
+    // Roving tabindex / aria-activedescendant management.
+    assert!(live.contains("function setRoving(items, active)"));
+    assert!(live.contains("function initRoving()"));
+    assert!(live.contains("function visibleTreeItems(tree)"));
+    assert!(live.contains("setRoving(items, items[nextIndex]);"));
+    assert!(live.contains("aria-activedescendant"));
+    assert!(live.contains("aria-activedescendant', item.id"));
+
+    // Upload picker/drop and declared-action submission.
+    assert!(live.contains("function describeFiles(files)"));
+    assert!(live.contains("function openUploadPicker(root)"));
+    assert!(live.contains("function submitUpload(root, files)"));
+    assert!(live.contains("data-trel-upload-input"));
+    assert!(live.contains("document.addEventListener('dragover'"));
+    assert!(live.contains("document.addEventListener('drop'"));
+    assert!(live.contains("upload.classList.add('is-dragover')"));
+
+    // TagInput, MaskedInput and OtpInput pure helpers.
+    assert!(live.contains("function handleTagKeys(event, input)"));
+    assert!(live.contains("function submitTagList(container, tags)"));
+    assert!(live.contains("function applyMask(mask, raw)"));
+    assert!(live.contains("function formatMaskedInput(el)"));
+    assert!(live.contains("function sanitizeOtpValue(value, length)"));
+    assert!(live.contains("function handleOtpKey(event, el)"));
+    assert!(live.contains("function handleOtpPaste(event, el)"));
+    assert!(live.contains("document.addEventListener('paste'"));
+    assert!(live.contains("event.key === 'Backspace'"));
+    assert!(live.contains("target.matches('.trel-tag-field')"));
+    assert!(live.contains("target.matches('.trel-command-input')"));
+
+    // TreeView, CommandPalette, MultiSelect and Radio roving keyboard support.
+    assert!(live.contains("function handleTreeKeys(event, target)"));
+    assert!(live.contains("function setTreeExpanded(item, expanded)"));
+    assert!(live.contains("function handleCommandKeys(event, input)"));
+    assert!(live.contains("function filterCommands(command, preferred)"));
+    assert!(live.contains("function commandVisibleItems(command)"));
+    assert!(live.contains("function setCommandActive(command, item, scroll)"));
+    assert!(live.contains("target.matches('.trel-multiselect-list .checkbox, .trel-multiselect-list [role=\"checkbox\"], .trel-multiselect-list button')"));
+    assert!(live.contains("target.matches('.radio, [role=\"radio\"]')"));
+    assert!(live.contains("items[nextIndex].click();"));
+
+    // ContextMenu positioning/focus and Popover/HoverCard hover/focus toggles.
+    assert!(live.contains("function openContextMenu(menu, x, y)"));
+    assert!(live.contains("function closeContextMenu()"));
+    assert!(live.contains("document.addEventListener('contextmenu'"));
+    assert!(live.contains("event.key === 'ContextMenu'"));
+    assert!(live.contains("function setPopoverOpen(popover, open)"));
+    assert!(live.contains("function togglePopover(popover)"));
+    assert!(live.contains("document.addEventListener('pointerover'"));
+    assert!(live.contains("document.addEventListener('pointerout'"));
+    assert!(live.contains("data-trel-popover-open"));
+}

@@ -267,3 +267,13 @@ pub(crate) fn control_disabled(node: &Node) -> &'static str {
         " disabled"
     }
 }
+
+/// `data-trel-action="<action>"` when the node declares that action, otherwise empty.
+/// New interactive widgets only emit request hooks for declared actions.
+pub(crate) fn declared_action_attr(node: &Node, action: Action) -> String {
+    if node.actions.contains(&action) {
+        format!(r#" data-trel-action="{}""#, action.as_str())
+    } else {
+        String::new()
+    }
+}

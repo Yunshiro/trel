@@ -934,6 +934,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Exact `Host` header allowlist match (case-insensitive); the header is mandatory.
 #[cfg_attr(not(unix), allow(dead_code))]
 fn host_allowed(host: &str, allowed: &[String]) -> bool {
     allowed
@@ -942,10 +943,25 @@ fn host_allowed(host: &str, allowed: &[String]) -> bool {
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
+fn host_header_allowed(host: Option<&str>, allowed: &[String]) -> bool {
+    host.map(|value| host_allowed(value, allowed))
+        .unwrap_or(false)
+}
+
+/// Same-origin check: `Origin` is optional, but when present it must be `http://<allowed host>`.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn origin_allowed(origin: &str, allowed: &[String]) -> bool {
     allowed
         .iter()
         .any(|host| format!("http://{host}").eq_ignore_ascii_case(origin))
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn origin_header_allowed(origin: Option<&str>, allowed: &[String]) -> bool {
+    match origin {
+        Some(value) => origin_allowed(value, allowed),
+        None => true,
+    }
 }
 
 /// Splits the request line and headers of an HTTP/1.1 request head. Header names are
@@ -975,13 +991,30 @@ fn request_content_length(headers: &std::collections::HashMap<String, String>) -
         .unwrap_or(0)
 }
 
+/// `POST /action` requires `Content-Type: application/json` (parameters such as charset allowed).
 #[cfg_attr(not(unix), allow(dead_code))]
-fn content_type_is_json(value: Option<&str>) -> bool {
+fn content_type_is_json(value: &str) -> bool {
     value
-        .map(|value| value.to_ascii_lowercase().starts_with("application/json"))
+        .split(';')
+        .next()
+        .map(str::trim)
+        .map(|media| media.eq_ignore_ascii_case("application/json"))
         .unwrap_or(false)
 }
 
+/// Extracts the `act` RPC parameters from a parsed action request body.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn action_request_params(request: &Value) -> Map<String, Value> {
+    let node = request.get("node").and_then(|v| v.as_str()).unwrap_or("");
+    let action = request.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let mut params = Map::new();
+    params.insert("node".into(), json!(node));
+    params.insert("action".into(), json!(action));
+    if let Some(arg) = request.get("arg").and_then(|v| v.as_str()) {
+        params.insert("arg".into(), json!(arg));
+    }
+    params
+}
 #[cfg(unix)]
 fn render_live_html(
     project: &Path,
@@ -1196,8 +1229,8 @@ fn handle_preview_connection(
         );
     }
     // Reject DNS-rebinding / non-loopback Host headers before touching the session.
-    let host = headers.get("host").map(String::as_str).unwrap_or("");
-    if !host_allowed(host, allowed_hosts) {
+    let host = headers.get("host").map(String::as_str);
+    if !host_header_allowed(host, allowed_hosts) {
         return preview_json_error(
             &mut stream,
             "403 Forbidden",
@@ -1248,7 +1281,11 @@ fn handle_preview_connection(
             }
         }
         ("POST", "/action") => {
-            if !content_type_is_json(headers.get("content-type").map(String::as_str)) {
+            let content_type_ok = headers
+                .get("content-type")
+                .map(|v| content_type_is_json(v))
+                .unwrap_or(false);
+            if !content_type_ok {
                 return preview_json_error(
                     &mut stream,
                     "415 Unsupported Media Type",
@@ -1256,15 +1293,13 @@ fn handle_preview_connection(
                     "POST /action requires Content-Type: application/json",
                 );
             }
-            if let Some(origin) = headers.get("origin") {
-                if !origin_allowed(origin, allowed_hosts) {
-                    return preview_json_error(
-                        &mut stream,
-                        "403 Forbidden",
-                        "preview/forbidden-origin",
-                        "cross-origin preview actions are not allowed",
-                    );
-                }
+            if !origin_header_allowed(headers.get("origin").map(String::as_str), allowed_hosts) {
+                return preview_json_error(
+                    &mut stream,
+                    "403 Forbidden",
+                    "preview/forbidden-origin",
+                    "cross-origin preview actions are not allowed",
+                );
             }
             let provided = headers
                 .get("x-trel-preview-token")
@@ -1293,14 +1328,7 @@ fn handle_preview_connection(
                     );
                 }
             };
-            let node = request.get("node").and_then(|v| v.as_str()).unwrap_or("");
-            let action = request.get("action").and_then(|v| v.as_str()).unwrap_or("");
-            let mut params = Map::new();
-            params.insert("node".into(), json!(node));
-            params.insert("action".into(), json!(action));
-            if let Some(arg) = request.get("arg").and_then(|v| v.as_str()) {
-                params.insert("arg".into(), json!(arg));
-            }
+            let params = action_request_params(&request);
             let outcome = client::rpc(project, "act", Value::Object(params));
             let (ok, payload) = match outcome {
                 Ok(payload) => (true, payload),
@@ -1360,28 +1388,85 @@ fn session_call(project: &Path, method: &str, params: Value, pretty: bool) -> Re
 #[cfg(test)]
 mod preview_security_tests {
     use super::{
-        constant_time_eq, content_type_is_json, host_allowed, html_escape, origin_allowed,
-        parse_request_head, request_content_length,
+        action_request_params, constant_time_eq, content_type_is_json, host_allowed,
+        host_header_allowed, html_escape, origin_allowed, origin_header_allowed, parse_request_head,
+        request_content_length,
     };
+    use serde_json::json;
     use std::collections::HashMap;
 
     fn allowed_hosts() -> Vec<String> {
         vec!["127.0.0.1:4173".to_string(), "localhost:4173".to_string()]
     }
 
+    fn allowed() -> Vec<String> {
+        allowed_hosts()
+    }
+
     #[test]
     fn preview_rejects_foreign_hosts_origins_and_bad_tokens() {
-        let allowed = allowed_hosts();
+        let allowed = allowed();
         assert!(host_allowed("127.0.0.1:4173", &allowed));
         assert!(host_allowed("LOCALHOST:4173", &allowed));
         assert!(!host_allowed("evil.example:4173", &allowed));
         assert!(!host_allowed("127.0.0.1:9999", &allowed));
+        assert!(host_header_allowed(Some("localhost:4173"), &allowed));
+        assert!(!host_header_allowed(None, &allowed));
+        assert!(!host_header_allowed(Some(""), &allowed));
         assert!(origin_allowed("http://127.0.0.1:4173", &allowed));
         assert!(!origin_allowed("http://evil.example", &allowed));
         assert!(!origin_allowed("https://127.0.0.1:4173", &allowed));
+        assert!(origin_header_allowed(None, &allowed));
+        assert!(origin_header_allowed(
+            Some("http://localhost:4173"),
+            &allowed
+        ));
+        assert!(!origin_header_allowed(Some("null"), &allowed));
+        assert!(!origin_header_allowed(
+            Some("http://127.0.0.1:4173.evil.example"),
+            &allowed
+        ));
         assert!(constant_time_eq(b"secret", b"secret"));
         assert!(!constant_time_eq(b"secret", b"secrex"));
         assert!(!constant_time_eq(b"secret", b"secre"));
+        assert!(!constant_time_eq(b"", b"x"));
+    }
+
+    #[test]
+    fn preview_requires_exact_json_media_type() {
+        assert!(content_type_is_json("application/json"));
+        assert!(content_type_is_json("Application/JSON; charset=utf-8"));
+        assert!(content_type_is_json(" application/json ; charset=utf-8 "));
+        assert!(!content_type_is_json("application/jsonp"));
+        assert!(!content_type_is_json("application/json-patch+json"));
+        assert!(!content_type_is_json("text/plain"));
+        assert!(!content_type_is_json(""));
+        assert!(!content_type_is_json("text/plain; application/json"));
+    }
+
+    #[test]
+    fn preview_action_request_params_extract_strings_only() {
+        let params = action_request_params(&json!({
+            "node": "dialog.Form/title",
+            "action": "set-text",
+            "arg": "Buy milk"
+        }));
+        assert_eq!(params.get("node"), Some(&json!("dialog.Form/title")));
+        assert_eq!(params.get("action"), Some(&json!("set-text")));
+        assert_eq!(params.get("arg"), Some(&json!("Buy milk")));
+
+        let minimal = action_request_params(&json!({ "node": "button/inc", "action": "click" }));
+        assert_eq!(minimal.get("node"), Some(&json!("button/inc")));
+        assert_eq!(minimal.get("action"), Some(&json!("click")));
+        assert!(!minimal.contains_key("arg"));
+
+        let invalid = action_request_params(&json!({ "node": 42, "action": null, "arg": ["x"] }));
+        assert_eq!(invalid.get("node"), Some(&json!("")));
+        assert_eq!(invalid.get("action"), Some(&json!("")));
+        assert!(!invalid.contains_key("arg"));
+
+        let empty = action_request_params(&json!({ "arg": "" }));
+        assert_eq!(empty.get("arg"), Some(&json!("")));
     }
 
     #[test]
@@ -1545,7 +1630,6 @@ mod preview_security_tests {
         headers.insert("content-length".to_string(), "999".to_string());
         assert_eq!(request_content_length(&headers), 999);
 
-        assert!(!content_type_is_json(None));
         for value in [
             "",
             " ",
@@ -1554,9 +1638,13 @@ mod preview_security_tests {
             "text/html",
             "multipart/form-data",
             "application/x-www-form-urlencoded",
+            "application/jsonp",
+            "application/json-patch+json",
+            "application/json-v2",
+            "application/jsonish",
         ] {
             assert!(
-                !content_type_is_json(Some(value)),
+                !content_type_is_json(value),
                 "content-type `{value}` must be rejected"
             );
         }
@@ -1565,12 +1653,9 @@ mod preview_security_tests {
             "Application/JSON",
             "application/json; charset=utf-8",
             "APPLICATION/JSON;charset=utf-8",
-            // Prefix matching preserves the existing server behavior for vendor suffixes.
-            "application/json-v2",
-            "application/jsonish",
         ] {
             assert!(
-                content_type_is_json(Some(value)),
+                content_type_is_json(value),
                 "content-type `{value}` must be accepted"
             );
         }

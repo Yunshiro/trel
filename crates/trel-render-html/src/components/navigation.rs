@@ -36,17 +36,33 @@ pub(crate) fn render_breadcrumb(node: &Node) -> String {
     )
 }
 
-pub(crate) fn render_tree_node(node: &Node) -> String {
-    let children = if node.children.is_empty() || node.state.expanded == Some(false) {
-        String::new()
+fn render_tree_node_at(node: &Node, level: u32, first: &mut bool) -> String {
+    let has_children = !node.children.is_empty();
+    let expanded = node.state.expanded != Some(false);
+    let tabindex = if *first {
+        *first = false;
+        "0"
     } else {
-        let nested: String = node.children.iter().map(render_tree_node).collect();
-        format!(r#"<ul class="trel-tree-group" role="group">{nested}</ul>"#)
+        "-1"
     };
-    let expanded_attr = if node.children.is_empty() {
+    let children = if !has_children {
         String::new()
     } else {
-        format!(r#" aria-expanded="{}""#, node.state.expanded != Some(false))
+        let nested: String = node
+            .children
+            .iter()
+            .map(|child| render_tree_node_at(child, level + 1, first))
+            .collect();
+        if expanded {
+            format!(r#"<ul class="trel-tree-group" role="group">{nested}</ul>"#)
+        } else {
+            format!(r#"<ul class="trel-tree-group" role="group" hidden>{nested}</ul>"#)
+        }
+    };
+    let expanded_attr = if has_children {
+        format!(r#" aria-expanded="{expanded}""#)
+    } else {
+        String::new()
     };
     let tree_tokens = node.parse_props();
     let desc = if tree_tokens.free_text.is_empty() {
@@ -58,16 +74,22 @@ pub(crate) fn render_tree_node(node: &Node) -> String {
         )
     };
     format!(
-        r#"<li class="trel-tree-item" role="treeitem" data-node="{id}"{expanded_attr}><span class="trel-tree-label">{label}</span>{desc}{children}</li>"#,
+        r#"<li class="trel-tree-item" role="treeitem" id="{dom_id}" tabindex="{tabindex}" aria-level="{level}" data-node="{id}" data-trel-tree-item{expanded_attr}><span class="trel-tree-label">{label}</span>{desc}{children}</li>"#,
+        dom_id = dom_id(node),
         id = escape_html(&node.id),
         label = escape_html(&node.label)
     )
 }
 
 pub(crate) fn render_tree_view(node: &Node) -> String {
-    let items: String = node.children.iter().map(render_tree_node).collect();
+    let mut first = true;
+    let items: String = node
+        .children
+        .iter()
+        .map(|child| render_tree_node_at(child, 1, &mut first))
+        .collect();
     format!(
-        r#"<ul class="trel-tree" role="tree"{aria} data-node="{id}">{items}</ul>"#,
+        r#"<ul class="trel-tree" role="tree"{aria} data-node="{id}" data-trel-tree>{items}</ul>"#,
         aria = aria_label_attr(node),
         id = escape_html(&node.id)
     )

@@ -55,6 +55,24 @@ All notable changes to this project are documented in this file.
   `assert_valid_props`, debug-build schema assertions in `TestApp::tree_json`,
   and gallery/tasks tests proving every generated preview tree passes
   `validate_tree_props`.
+- Interactive preview widgets and accessibility: the embedded client script now drives
+  Upload file picker/drop (submits `drag`/`click` with the selected-file summary through
+  the existing action protocol and exposes `data-trel-upload`/`data-trel-upload-input`
+  hooks only when the action is declared), TagInput (Enter/comma add, Backspace and
+  click-to-remove via `set-text`), MaskedInput placeholder formatting (`data-mask`),
+  OtpInput digit/paste/Backspace/arrow cell movement, TreeView arrow expand/collapse and
+  roving focus, ContextMenu right-click/`ContextMenu`/Shift+F10 positioning, Popover and
+  HoverCard hover/focus toggles, CommandPalette local filtering with combobox
+  `aria-activedescendant`/ArrowUp/Down/Enter selection, and roving tabindex for
+  tabs/segmented/radio/menu groups plus MultiSelect keyboard open/toggle. Modals now lock
+  page scroll, keep background `inert`/`aria-hidden` consistent across morphs, and native
+  `<details>`/`<dialog>`/popover open state survives updates; toasts expose
+  `aria-live="polite"` and repeated client errors reuse one live region without duplicate
+  announcements. Queued value commits coalesce per node/action, stale responses cannot
+  clobber newer edits, unchanged subtrees skip morph work, and explicit `data-trel-key`
+  keys are honored. `Content-Type` validation for `POST /action` now requires the exact
+  `application/json` media type (parameters allowed) and its pure validation helpers are
+  covered by cross-platform unit tests.
 - Runtime principal enforcement: `Session::launch_with_principal` /
   `set_principal` configure the caller principal (existing `launch`/`launch_as`
   keep the admin default), `run_transition` passes the real principal to `Ctx`,

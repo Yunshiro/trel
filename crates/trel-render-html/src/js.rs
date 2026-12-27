@@ -30,7 +30,10 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   let busy = false;
   let requestSeq = 0;
   let appliedSeq = 0;
+  let applyingSeq = 0;
   let errorTimer = 0;
+  let errorState = null;
+  let lastContextMenu = null;
 
   // Dirty text/range controls keyed by data-node: { value, committed }.
   const pending = new Map();
@@ -41,6 +44,22 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   let backgroundState = new Map();
 
   function enqueue(task) {
+    queue.push(task);
+    if (!busy) drain();
+  }
+
+  // Coalesce queued value commits for the same node+action so rapid edits only send the latest.
+  function enqueueAction(node, action, arg) {
+    const key = node + '\u0000' + action;
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      const queued = queue[i];
+      if (queued && queued.coalesceKey === key) {
+        queued.run = () => postAction(node, action, arg);
+        return;
+      }
+    }
+    const task = () => postAction(node, action, arg);
+    task.coalesceKey = key;
     queue.push(task);
     if (!busy) drain();
   }
@@ -67,32 +86,50 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       window.clearTimeout(errorTimer);
       errorTimer = 0;
     }
+    errorState = null;
     document.querySelectorAll('.live-error').forEach((el) => el.remove());
   }
 
   function showError(info) {
-    clearError();
     const code = info && info.code ? String(info.code) : 'preview/error';
     const message = info && info.message ? String(info.message) : 'Action failed';
-    const box = document.createElement('div');
-    box.className = 'live-error';
-    box.setAttribute('role', 'alert');
-    box.setAttribute('aria-live', 'assertive');
-    box.setAttribute('data-error-code', code);
-    box.setAttribute('data-trel-client', 'error');
-    const codeEl = document.createElement('span');
-    codeEl.className = 'live-error-code';
-    codeEl.textContent = code;
-    const messageEl = document.createElement('span');
-    messageEl.className = 'live-error-message';
-    messageEl.textContent = message;
-    box.appendChild(codeEl);
-    box.appendChild(messageEl);
     const host = activeModal() || document.body;
-    host.appendChild(box);
+    let box = document.querySelector('.live-error');
+    const duplicate = !!(box && errorState && errorState.code === code && errorState.message === message && box.parentElement === host);
+    if (!duplicate) {
+      if (!box) {
+        box = document.createElement('div');
+        const newCode = document.createElement('span');
+        newCode.className = 'live-error-code';
+        const newMessage = document.createElement('span');
+        newMessage.className = 'live-error-message';
+        box.appendChild(newCode);
+        box.appendChild(newMessage);
+      }
+      box.className = 'live-error';
+      box.setAttribute('role', 'alert');
+      box.setAttribute('aria-live', 'assertive');
+      box.setAttribute('aria-atomic', 'true');
+      box.setAttribute('data-error-code', code);
+      box.setAttribute('data-trel-client', 'error');
+      const codeEl = box.querySelector('.live-error-code');
+      const messageEl = box.querySelector('.live-error-message');
+      if (codeEl) {
+        codeEl.className = 'live-error-code';
+        codeEl.textContent = code;
+      }
+      if (messageEl) {
+        messageEl.className = 'live-error-message';
+        messageEl.textContent = message;
+      }
+      if (box.parentElement !== host) host.appendChild(box);
+    }
+    errorState = { code, message };
+    if (errorTimer) window.clearTimeout(errorTimer);
     errorTimer = window.setTimeout(() => {
       errorTimer = 0;
-      if (box.isConnected) box.remove();
+      errorState = null;
+      if (box && box.isConnected) box.remove();
     }, 6000);
   }
 
@@ -187,6 +224,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     const payload = { node, action };
     if (arg !== undefined && arg !== null) payload.arg = String(arg);
     const seq = ++requestSeq;
+    if (pending.has(node)) pending.get(node).seq = seq;
     let response;
     try {
       response = await fetchWithTimeout('/action', {
@@ -223,6 +261,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     const data = read.data;
     if (data.ok && typeof data.html === 'string' && data.html) {
       clearError();
+      applyingSeq = seq;
       try {
         if (!morph(data.html)) {
           showError({ code: 'preview/invalid-response', message: 'The preview server returned an empty document. The page state was kept.' });
@@ -233,6 +272,8 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       } catch (error) {
         showError({ code: 'preview/render', message: 'Could not apply the updated preview: ' + String((error && error.message) || error) });
         return false;
+      } finally {
+        applyingSeq = 0;
       }
     }
     if (data.ok) {
@@ -244,11 +285,14 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     // Application-level error: render the returned error state when present, then report the error.
     if (typeof data.html === 'string' && data.html) {
       clearError();
+      applyingSeq = seq;
       try {
         if (morph(data.html)) appliedSeq = seq;
       } catch (error) {
         showError({ code: 'preview/render', message: 'Could not apply the updated preview: ' + String((error && error.message) || error) });
         return false;
+      } finally {
+        applyingSeq = 0;
       }
     }
     showError(errorFromPayload(data, response, status));
@@ -443,6 +487,63 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     }
   }
 
+  // Native <details open>, <dialog open> and [popover] open state are client-owned; keep them
+  // across morphs even though the server HTML does not echo them.
+  function captureNativeState() {
+    const state = [];
+    const collect = (selector, kind) => {
+      const list = Array.from(document.querySelectorAll(selector));
+      list.forEach((el, index) => {
+        let open = false;
+        if (kind === 'details') open = !!el.open;
+        else if (kind === 'dialog') open = el.hasAttribute('open');
+        else {
+          try {
+            open = typeof el.matches === 'function' && el.matches(':popover-open');
+          } catch (error) {
+            open = false;
+          }
+        }
+        if (!open) return;
+        state.push({ kind, loc: describeElement(el), index });
+      });
+    };
+    collect('details', 'details');
+    collect('dialog', 'dialog');
+    collect('[popover]', 'popover');
+    document.querySelectorAll('[data-trel-popover].is-open').forEach((el) => {
+      state.push({ kind: 'popover-open', loc: describeElement(el), index: 0 });
+    });
+    return state;
+  }
+
+  function restoreNativeState(items) {
+    if (!items || !items.length) return;
+    for (const item of items) {
+      let el = item.loc ? findElement(item.loc) : null;
+      if (!el) {
+        const selector = item.kind === 'popover' ? '[popover]' : item.kind;
+        el = document.querySelectorAll(selector)[item.index] || null;
+      }
+      if (!el) continue;
+      if (item.kind === 'popover-open') {
+        if (el.hasAttribute && el.hasAttribute('data-trel-popover')) setPopoverOpen(el, true);
+      } else if (item.kind === 'details') {
+        if (!el.open) el.open = true;
+      } else if (item.kind === 'dialog') {
+        if (!el.hasAttribute('open')) el.setAttribute('open', '');
+      } else {
+        try {
+          if (typeof el.matches === 'function' && !el.matches(':popover-open') && typeof el.showPopover === 'function') {
+            el.showPopover();
+          }
+        } catch (error) {
+          /* ignore popover API limitations */
+        }
+      }
+    }
+  }
+
   // ---- Modal state: background inert/aria-hidden, initial focus, trap, restore ----
   function modalKey(modal) {
     if (!modal) return null;
@@ -564,6 +665,13 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     }
   }
 
+  function syncScrollLock(modal) {
+    const root = document.documentElement;
+    if (!root || !root.classList) return;
+    if (modal) root.classList.add('trel-scroll-lock');
+    else root.classList.remove('trel-scroll-lock');
+  }
+
   function applyModalState(options) {
     const opts = options || {};
     const beforeKey = Object.prototype.hasOwnProperty.call(opts, 'beforeKey') ? opts.beforeKey : lastModalKey;
@@ -601,6 +709,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       }
     }
     lastModalKey = nextKey;
+    syncScrollLock(modal);
     return { modal, nextKey, opening, closing, focused };
   }
 
@@ -713,7 +822,8 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       const key = from.getAttribute('data-node');
       if (isPendingControl(from) && key && pending.has(key)) {
         const entry = pending.get(key);
-        if (entry.committed || String(entry.value) === String(desired)) {
+        const stale = !!(entry.seq && applyingSeq && entry.seq !== applyingSeq);
+        if (!stale && (entry.committed || String(entry.value) === String(desired))) {
           pending.delete(key);
           restoreControlValue(from, desired, true);
         } else {
@@ -730,7 +840,8 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       const key = from.getAttribute('data-node');
       if (key && pending.has(key)) {
         const entry = pending.get(key);
-        if (entry.committed || String(entry.value) === String(desired)) {
+        const stale = !!(entry.seq && applyingSeq && entry.seq !== applyingSeq);
+        if (!stale && (entry.committed || String(entry.value) === String(desired))) {
           pending.delete(key);
           restoreControlValue(from, desired, true);
         } else {
@@ -768,6 +879,8 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   function keyOf(node) {
     if (!node || node.nodeType !== 1) return null;
     if (node.id) return '#' + node.id;
+    const explicitKey = node.getAttribute('data-trel-key');
+    if (explicitKey) return 'k:' + explicitKey;
     const nodeId = node.getAttribute('data-node');
     if (!nodeId) return null;
     const arg = node.getAttribute('data-trel-arg');
@@ -789,6 +902,8 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       return true;
     }
     if (from.tagName === 'SCRIPT' || from.tagName === 'STYLE') return true;
+    const control = from.tagName === 'INPUT' || from.tagName === 'TEXTAREA' || from.tagName === 'SELECT';
+    if (!control && typeof from.isEqualNode === 'function' && from.isEqualNode(to)) return true;
     syncAttributes(from, to);
     if (from.tagName === 'INPUT' || from.tagName === 'TEXTAREA') {
       syncControlState(from, to);
@@ -887,10 +1002,13 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     if (!doc || !doc.body || !document.body) return false;
     const focusSnap = captureFocus();
     const scrollSnap = captureScroll();
+    const nativeSnap = captureNativeState();
     const beforeKey = modalKey(activeModal());
     if (doc.title) document.title = doc.title;
     if (doc.body.className !== document.body.className) document.body.className = doc.body.className;
     morphChildren(document.body, doc.body);
+    restoreNativeState(nativeSnap);
+    initInteractiveState();
     applyModalState({ beforeKey, focusSnap });
     restoreScroll(scrollSnap);
     return true;
@@ -969,6 +1087,11 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     if (!target || !target.matches || target.matches('input, textarea, select')) return false;
     const node = target.getAttribute('data-node');
     if (!node) return false;
+    const disabled =
+      target.disabled ||
+      target.getAttribute('aria-disabled') === 'true' ||
+      !!(target.classList && target.classList.contains('is-disabled'));
+    if (disabled) return false;
     const explicitAction = target.getAttribute('data-trel-action');
     if (explicitAction) {
       if (event) event.preventDefault();
@@ -976,14 +1099,18 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       enqueue(() => postAction(node, explicitAction, target.getAttribute('data-trel-arg')));
       return true;
     }
-    if (target.matches('.select-inline, .select, .badge')) {
-      if (event) event.preventDefault();
-      const next = nextOption(target);
-      if (next !== null) {
-        rememberTrigger(target);
-        enqueue(() => postAction(node, 'set-value', next));
+    if (target.matches('.select-inline, .select, .badge, .trel-multiselect-trigger')) {
+      if (!target.matches('.trel-multiselect-trigger') || target.getAttribute('data-trel-action')) {
+        if (event) event.preventDefault();
+        const next = nextOption(target);
+        if (next !== null) {
+          rememberTrigger(target);
+          enqueue(() => postAction(node, 'set-value', next));
+        }
+        return true;
       }
-      return true;
+      if (event) event.preventDefault();
+      return false;
     }
     if (target.matches('.cell-title[data-editable="true"], .cell-mono[data-editable="true"]')) {
       if (event) event.preventDefault();
@@ -1002,9 +1129,6 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       return true;
     }
     if (isClickableControl(target)) {
-      if (target.disabled || target.getAttribute('aria-disabled') === 'true' || (target.classList && target.classList.contains('is-disabled'))) {
-        return false;
-      }
       if (event && !target.matches('button, a[href], input, select, textarea')) event.preventDefault();
       rememberTrigger(target);
       enqueue(() => postAction(node, 'click'));
@@ -1013,7 +1137,639 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     return false;
   }
 
+  // ---- Roving tabindex / roving helpers --------------------------------------
+  function setRoving(items, active) {
+    for (const item of items) {
+      if (!item || !item.setAttribute) continue;
+      item.setAttribute('tabindex', item === active ? '0' : '-1');
+    }
+  }
+
+  function visibleTreeItems(tree) {
+    if (!tree) return [];
+    return Array.from(tree.querySelectorAll('.trel-tree-item, [role="treeitem"]')).filter((item) => {
+      if (item.hidden) return false;
+      if (item.closest && item.closest('[hidden]')) return false;
+      return true;
+    });
+  }
+
+  function treeGroupOf(item) {
+    if (!item) return null;
+    for (const child of Array.from(item.children || [])) {
+      if (child.classList && child.classList.contains('trel-tree-group')) return child;
+    }
+    return null;
+  }
+
+  function setTreeExpanded(item, expanded) {
+    const group = treeGroupOf(item);
+    if (!group) return false;
+    group.hidden = !expanded;
+    item.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    if (!expanded && group.contains(document.activeElement)) {
+      try {
+        item.focus({ preventScroll: true });
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    return true;
+  }
+
+  function handleTreeKeys(event, target) {
+    const tree = target.closest('.trel-tree');
+    if (!tree) return false;
+    const items = visibleTreeItems(tree);
+    if (!items.length) return false;
+    const index = items.indexOf(target);
+    if (index < 0) return false;
+    const group = treeGroupOf(target);
+    const expanded = group ? !group.hidden : false;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = items[Math.min(items.length - 1, index + 1)];
+      setRoving(items, next);
+      focusElement(next, null);
+      return true;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prev = items[Math.max(0, index - 1)];
+      setRoving(items, prev);
+      focusElement(prev, null);
+      return true;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      setRoving(items, items[0]);
+      focusElement(items[0], null);
+      return true;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      const last = items[items.length - 1];
+      setRoving(items, last);
+      focusElement(last, null);
+      return true;
+    }
+    if (event.key === 'ArrowRight') {
+      if (group) {
+        event.preventDefault();
+        if (!expanded) {
+          setTreeExpanded(target, true);
+        } else {
+          const child = visibleTreeItems(tree).find((item) => item !== target && item.parentElement === group);
+          if (child) {
+            const nextItems = visibleTreeItems(tree);
+            setRoving(nextItems, child);
+            focusElement(child, null);
+          }
+        }
+        return true;
+      }
+      return false;
+    }
+    if (event.key === 'ArrowLeft') {
+      if (group && expanded) {
+        event.preventDefault();
+        setTreeExpanded(target, false);
+        return true;
+      }
+      const parentItem =
+        target.parentElement && target.parentElement.closest
+          ? target.parentElement.closest('.trel-tree-item')
+          : null;
+      if (parentItem) {
+        event.preventDefault();
+        const nextItems = visibleTreeItems(tree);
+        setRoving(nextItems, parentItem);
+        focusElement(parentItem, null);
+        return true;
+      }
+      return false;
+    }
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+      if (group) {
+        event.preventDefault();
+        setTreeExpanded(target, !expanded);
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  // ---- Command palette filtering + active-descendant -------------------------
+  function commandItems(command) {
+    if (!command) return [];
+    return Array.from(
+      command.querySelectorAll('[data-trel-command-item], .trel-command-list [role="menuitem"]')
+    );
+  }
+
+  function commandVisibleItems(command) {
+    return commandItems(command).filter(
+      (item) => !item.hidden && !item.disabled && item.getAttribute('aria-disabled') !== 'true'
+    );
+  }
+
+  function setCommandActive(command, item, scroll) {
+    if (!command) return;
+    const input = command.querySelector('.trel-command-input');
+    for (const candidate of commandItems(command)) {
+      if (candidate === item) candidate.classList.add('is-active');
+      else candidate.classList.remove('is-active');
+    }
+    if (input) {
+      if (item && item.id) input.setAttribute('aria-activedescendant', item.id);
+      else input.removeAttribute('aria-activedescendant');
+      input.setAttribute('aria-expanded', item ? 'true' : 'false');
+    }
+    if (item && scroll && typeof item.scrollIntoView === 'function') {
+      try {
+        item.scrollIntoView({ block: 'nearest' });
+      } catch (error) {
+        /* ignore */
+      }
+    }
+  }
+
+  function filterCommands(command, preferred) {
+    if (!command) return null;
+    const input = command.querySelector('.trel-command-input');
+    const query = input ? input.value.trim().toLowerCase() : '';
+    const items = commandItems(command);
+    let active = preferred || null;
+    for (const item of items) {
+      const text = (item.textContent || '').toLowerCase();
+      const show = !query || text.indexOf(query) !== -1;
+      item.hidden = !show;
+      item.classList.remove('is-active');
+    }
+    if (active && (active.hidden || active.disabled)) active = null;
+    if (!active) active = commandVisibleItems(command)[0] || null;
+    setCommandActive(command, active, false);
+    return active;
+  }
+
+  function handleCommandKeys(event, input) {
+    const command = input.closest('[data-trel-command]');
+    if (!command) return false;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const items = commandVisibleItems(command);
+      if (!items.length) return true;
+      const current = items.find((item) => item.classList.contains('is-active')) || null;
+      const index = current ? items.indexOf(current) : -1;
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      setCommandActive(command, items[(index + delta + items.length) % items.length], true);
+      return true;
+    }
+    if (event.key === 'Enter') {
+      const items = commandVisibleItems(command);
+      const active = items.find((item) => item.classList.contains('is-active')) || items[0];
+      if (!active) return false;
+      event.preventDefault();
+      active.click();
+      return true;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      input.value = '';
+      const commandNode = input.getAttribute('data-node');
+      if (commandNode) pending.set(commandNode, { value: '', committed: false });
+      filterCommands(command, null);
+      return true;
+    }
+    return false;
+  }
+
+  // ---- Tag input, masked input and OTP helpers -------------------------------
+  function parseTagList(raw) {
+    return String(raw || '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+
+  function currentTagList(container) {
+    const items = Array.from(container.querySelectorAll('.trel-tag-item'));
+    if (items.length) {
+      return items
+        .map((item) => item.getAttribute('data-tag') || (item.textContent || '').trim())
+        .filter(Boolean);
+    }
+    return parseTagList(container.getAttribute('data-tags') || '');
+  }
+
+  function submitTagList(container, tags) {
+    const normalized = [];
+    for (const tag of tags) {
+      const clean = String(tag || '').trim();
+      if (clean && normalized.indexOf(clean) === -1) normalized.push(clean);
+    }
+    const raw = normalized.join(', ');
+    const input = container.querySelector('.trel-tag-field');
+    const action = input ? input.getAttribute('data-trel-action') : null;
+    container.setAttribute('data-tags', raw);
+    for (const item of Array.from(container.querySelectorAll('.trel-tag-item'))) item.remove();
+    for (const tag of normalized) {
+      const span = document.createElement('span');
+      span.className = 'trel-tag-item';
+      span.setAttribute('data-tag', tag);
+      const label = document.createElement('span');
+      label.className = 'trel-tag-label';
+      label.textContent = tag;
+      span.appendChild(label);
+      if (action === 'set-text') {
+        const button = document.createElement('button');
+        button.className = 'trel-tag-remove';
+        button.type = 'button';
+        button.setAttribute('data-tag-remove', '');
+        button.setAttribute('aria-label', 'Remove ' + tag);
+        button.textContent = '×';
+        span.appendChild(button);
+      }
+      if (input && input.parentElement === container) container.insertBefore(span, input);
+      else container.appendChild(span);
+    }
+    const node = input ? input.getAttribute('data-node') : null;
+    if (action === 'set-text' && node) enqueueAction(node, 'set-text', raw);
+    return raw;
+  }
+
+  function handleTagKeys(event, input) {
+    const container = input.closest('[data-trel-tag-input]');
+    if (!container) return false;
+    if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+      event.preventDefault();
+      const parts = parseTagList(input.value);
+      if (parts.length) {
+        const tags = currentTagList(container);
+        for (const part of parts) tags.push(part);
+        input.value = '';
+        submitTagList(container, tags);
+      }
+      return true;
+    }
+    if (event.key === 'Backspace' && !input.value) {
+      event.preventDefault();
+      const tags = currentTagList(container);
+      if (tags.length) {
+        tags.pop();
+        submitTagList(container, tags);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function maskCharKind(ch) {
+    if (ch === 'X' || ch === 'x') return 'alnum';
+    if (ch === '9' || ch === '0') return 'digit';
+    if (ch === 'A' || ch === 'a') return 'alpha';
+    return 'literal';
+  }
+
+  function maskCharMatches(kind, ch) {
+    if (kind === 'digit') return /[0-9]/.test(ch);
+    if (kind === 'alpha') return /[A-Za-z]/.test(ch);
+    if (kind === 'alnum') return /[A-Za-z0-9]/.test(ch);
+    return false;
+  }
+
+  function applyMask(mask, raw) {
+    const pattern = Array.from(String(mask || ''));
+    const source = Array.from(String(raw || ''));
+    if (!pattern.length) return source.join('');
+    let out = '';
+    let p = 0;
+    let s = 0;
+    while (p < pattern.length) {
+      const kind = maskCharKind(pattern[p]);
+      if (kind === 'literal') {
+        const remaining = source.slice(s).some((ch) => /[A-Za-z0-9]/.test(ch));
+        if (!remaining) break;
+        out += pattern[p];
+        if (s < source.length && source[s] === pattern[p]) s += 1;
+        p += 1;
+        continue;
+      }
+      while (s < source.length && !maskCharMatches(kind, source[s])) s += 1;
+      if (s >= source.length) break;
+      const ch = source[s];
+      out += kind === 'alpha' || kind === 'alnum' ? ch.toUpperCase() : ch;
+      s += 1;
+      p += 1;
+    }
+    return out;
+  }
+
+  function formatMaskedInput(el) {
+    const mask = el.getAttribute('data-mask') || '';
+    if (!mask) return;
+    const raw = el.value || '';
+    const formatted = applyMask(mask, raw);
+    if (formatted === raw) return;
+    const caret = typeof el.selectionStart === 'number' ? el.selectionStart : raw.length;
+    let consumed = 0;
+    for (let i = 0; i < raw.length && i < caret; i += 1) {
+      if (/[A-Za-z0-9]/.test(raw[i])) consumed += 1;
+    }
+    el.value = formatted;
+    let position = 0;
+    let count = 0;
+    for (const ch of Array.from(formatted)) {
+      if (count >= consumed) break;
+      if (/[A-Za-z0-9]/.test(ch)) count += 1;
+      position += ch.length;
+    }
+    if (typeof el.setSelectionRange === 'function') {
+      try {
+        el.setSelectionRange(position, position);
+      } catch (error) {
+        /* ignore */
+      }
+    }
+  }
+
+  function sanitizeOtpValue(value, length) {
+    const digits = String(value || '').replace(/[^0-9]/g, '');
+    const limit = Number(length) > 0 ? Number(length) : 64;
+    return digits.slice(0, limit);
+  }
+
+  function moveOtpCaret(el, position) {
+    if (typeof el.setSelectionRange !== 'function') return;
+    const length = el.value.length;
+    const pos = Math.max(0, Math.min(Number(position) || 0, length));
+    try {
+      el.setSelectionRange(pos, pos);
+    } catch (error) {
+      /* ignore */
+    }
+  }
+
+  function sanitizeOtpInput(el) {
+    const limit = Number(el.getAttribute('data-otp-length') || el.getAttribute('maxlength')) || 64;
+    const raw = el.value || '';
+    const clean = sanitizeOtpValue(raw, limit);
+    if (clean === raw) return;
+    const caret = typeof el.selectionStart === 'number' ? el.selectionStart : raw.length;
+    let kept = 0;
+    for (let i = 0; i < raw.length && i < caret; i += 1) {
+      if (/[0-9]/.test(raw[i])) kept += 1;
+    }
+    el.value = clean;
+    moveOtpCaret(el, kept);
+  }
+
+  function handleOtpKey(event, el) {
+    const limit = Number(el.getAttribute('data-otp-length') || el.getAttribute('maxlength')) || el.value.length;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      let start = typeof el.selectionStart === 'number' ? el.selectionStart : 0;
+      let end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+      if (start !== end) {
+        start = event.key === 'ArrowLeft' ? start : end;
+      } else {
+        start += event.key === 'ArrowLeft' ? -1 : 1;
+      }
+      moveOtpCaret(el, start);
+      return true;
+    }
+    if (event.key === 'Home' || event.key === 'End' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      moveOtpCaret(el, event.key === 'End' || event.key === 'ArrowDown' ? limit : 0);
+      return true;
+    }
+    if (event.key === 'Backspace' || event.key === 'Delete') {
+      const start = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+      const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+      if (start !== end) return false;
+      event.preventDefault();
+      if (event.key === 'Backspace') {
+        if (start <= 0) return true;
+        el.value = el.value.slice(0, start - 1) + el.value.slice(start);
+        moveOtpCaret(el, start - 1);
+      } else {
+        if (start >= el.value.length) return true;
+        el.value = el.value.slice(0, start) + el.value.slice(start + 1);
+        moveOtpCaret(el, start);
+      }
+      if (typeof Event === 'function') el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    }
+    return false;
+  }
+
+  function handleOtpPaste(event, el) {
+    const data = event.clipboardData ? event.clipboardData.getData('text') : '';
+    if (typeof data !== 'string') return;
+    event.preventDefault();
+    const limit = Number(el.getAttribute('data-otp-length') || el.getAttribute('maxlength')) || 64;
+    const start = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+    const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+    const incoming = sanitizeOtpValue(data, limit);
+    const next = sanitizeOtpValue((el.value || '').slice(0, start) + incoming + (el.value || '').slice(end), limit);
+    el.value = next;
+    moveOtpCaret(el, Math.min(start + incoming.length, next.length));
+    if (typeof Event === 'function') el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  // ---- Upload, context menu and popover helpers ------------------------------
+  function describeFiles(files) {
+    const names = [];
+    for (const file of Array.from(files || [])) {
+      if (file && file.name) names.push(String(file.name));
+      else if (typeof file === 'string' && file) names.push(file);
+    }
+    if (!names.length) return '';
+    const summary = names.join(', ');
+    return summary.length > 240 ? summary.slice(0, 237) + '...' : summary;
+  }
+
+  function openUploadPicker(root) {
+    if (!root) return;
+    const input = root.querySelector('[data-trel-upload-input], input[type="file"]');
+    if (input && typeof input.click === 'function') {
+      try {
+        input.click();
+      } catch (error) {
+        /* ignore */
+      }
+    }
+  }
+
+  function submitUpload(root, files) {
+    if (!root) return false;
+    const action = root.getAttribute('data-trel-action');
+    const node = root.getAttribute('data-node');
+    const summary = describeFiles(files);
+    if (!action || !node || !summary) return false;
+    let selected = root.querySelector('.trel-upload-selected');
+    if (!selected) {
+      selected = document.createElement('span');
+      selected.className = 'trel-upload-selected';
+      root.appendChild(selected);
+    }
+    selected.textContent = summary;
+    enqueueAction(node, action, summary);
+    return true;
+  }
+
+  function contextMenuItems(menu) {
+    if (!menu) return [];
+    return Array.from(menu.querySelectorAll('.trel-menu-item:not(:disabled):not(.trel-menu-item--static)'));
+  }
+
+  function openContextMenu(menu, x, y) {
+    if (!menu) return false;
+    menu.hidden = false;
+    menu.classList.add('is-open');
+    menu.setAttribute('data-context-open', 'true');
+    menu.style.position = 'fixed';
+    const vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    const vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+    const width = menu.offsetWidth || 220;
+    const height = menu.offsetHeight || 160;
+    const left = Math.max(4, Math.min(Number(x) || 0, Math.max(4, vw - width - 4)));
+    const top = Math.max(4, Math.min(Number(y) || 0, Math.max(4, vh - height - 4)));
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    const items = contextMenuItems(menu);
+    setRoving(items, items[0] || null);
+    if (items[0]) focusElement(items[0], null);
+    lastContextMenu = menu;
+    return true;
+  }
+
+  function closeContextMenu() {
+    const menu = lastContextMenu;
+    lastContextMenu = null;
+    if (!menu) return;
+    menu.classList.remove('is-open');
+    menu.removeAttribute('data-context-open');
+    menu.hidden = true;
+  }
+
+  function setPopoverOpen(popover, open) {
+    if (!popover || !popover.classList) return;
+    popover.classList.toggle('is-open', !!open);
+    popover.setAttribute('data-trel-popover-open', open ? 'true' : 'false');
+  }
+
+  function togglePopover(popover) {
+    setPopoverOpen(popover, !popover.classList.contains('is-open'));
+  }
+
+  function initRoving() {
+    document.querySelectorAll('.tabs, .trel-segmented').forEach((group) => {
+      const items = Array.from(group.querySelectorAll('.tab:not(:disabled), .trel-segment:not(:disabled)'));
+      if (!items.length) return;
+      const focused = items.find((item) => item === document.activeElement);
+      const selected = items.find(
+        (item) => item.getAttribute('aria-selected') === 'true' || item.getAttribute('aria-pressed') === 'true'
+      );
+      setRoving(items, focused || selected || items.find((item) => item.getAttribute('tabindex') === '0') || items[0]);
+    });
+    document.querySelectorAll('.trel-menu').forEach((menu) => {
+      const items = Array.from(menu.querySelectorAll('.trel-menu-item:not(:disabled):not(.trel-menu-item--static)'));
+      if (!items.length) return;
+      const focused = items.find((item) => item === document.activeElement);
+      setRoving(items, focused || items.find((item) => item.getAttribute('tabindex') === '0') || items[0]);
+    });
+    document.querySelectorAll('.trel-tree').forEach((tree) => {
+      const items = visibleTreeItems(tree);
+      if (!items.length) return;
+      const focused = items.find((item) => item === document.activeElement);
+      setRoving(items, focused || items.find((item) => item.getAttribute('tabindex') === '0') || items[0]);
+    });
+    document.querySelectorAll('.trel-rating').forEach((group) => {
+      const items = Array.from(group.querySelectorAll('.trel-star:not(:disabled)'));
+      if (!items.length) return;
+      const focused = items.find((item) => item === document.activeElement);
+      const active = items.find((item) => item.classList.contains('is-active'));
+      setRoving(items, focused || active || items.find((item) => item.getAttribute('tabindex') === '0') || items[0]);
+    });
+    const radioGroups = new Map();
+    document.querySelectorAll('.radio:not(:disabled), [role="radio"]:not(:disabled)').forEach((radio) => {
+      const container = radio.parentElement && radio.parentElement.parentElement ? radio.parentElement.parentElement : radio.parentElement;
+      if (!container) return;
+      if (!radioGroups.has(container)) radioGroups.set(container, []);
+      radioGroups.get(container).push(radio);
+    });
+    radioGroups.forEach((list) => {
+      const items = Array.from(new Set(list));
+      const focused = items.find((item) => item === document.activeElement);
+      const checked = items.find((item) => item.getAttribute('aria-checked') === 'true');
+      setRoving(items, focused || checked || items[0]);
+    });
+    document.querySelectorAll('.trel-multiselect-list').forEach((list) => {
+      const items = Array.from(
+        new Set(
+          Array.from(
+            list.querySelectorAll('.checkbox:not(:disabled), [role="checkbox"]:not(:disabled), button:not(:disabled)')
+          )
+        )
+      );
+      if (!items.length) return;
+      const focused = items.find((item) => item === document.activeElement);
+      const checked = items.find((item) => item.getAttribute('aria-checked') === 'true');
+      setRoving(items, focused || checked || items[0]);
+    });
+  }
+
+  function initInteractiveState() {
+    if (lastContextMenu && !lastContextMenu.isConnected) lastContextMenu = null;
+    document.querySelectorAll('[data-trel-popover]').forEach((popover) => {
+      if (!popover.hasAttribute('data-trel-popover-open')) {
+        popover.setAttribute('data-trel-popover-open', popover.classList.contains('is-open') ? 'true' : 'false');
+      }
+    });
+    initRoving();
+    document.querySelectorAll('[data-trel-command]').forEach((command) => {
+      const active = commandItems(command).find((item) => item.classList.contains('is-active')) || null;
+      filterCommands(command, active);
+    });
+  }
+
   document.addEventListener('click', (event) => {
+    const raw = event.target;
+    if (raw && raw.closest) {
+      if (raw.closest('[data-trel-upload-input]')) return;
+      const upload = raw.closest('[data-trel-upload]');
+      if (upload && upload.getAttribute('data-trel-action')) {
+        event.preventDefault();
+        openUploadPicker(upload);
+        return;
+      }
+      const tagRemove = raw.closest('.trel-tag-remove');
+      if (tagRemove) {
+        const container = tagRemove.closest('[data-trel-tag-input]');
+        if (container) {
+          event.preventDefault();
+          const tags = currentTagList(container);
+          const item = tagRemove.closest('.trel-tag-item');
+          const tag = item ? item.getAttribute('data-tag') : null;
+          const index = tag === null ? -1 : tags.indexOf(tag);
+          if (index >= 0) tags.splice(index, 1);
+          else tags.pop();
+          submitTagList(container, tags);
+          return;
+        }
+      }
+      if (lastContextMenu && lastContextMenu.isConnected && !lastContextMenu.contains(raw)) {
+        closeContextMenu();
+      }
+      const popover = raw.closest('[data-trel-popover]');
+      if (popover && (raw === popover || raw.closest('.trel-popover-title, .trel-popover-text'))) {
+        event.preventDefault();
+        togglePopover(popover);
+        return;
+      }
+    }
     const target = event.target && event.target.closest ? event.target.closest('[data-node]') : null;
     if (!target) return;
     if (target.matches('input, textarea, select')) return;
@@ -1023,6 +1779,14 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   document.addEventListener('input', (event) => {
     const target = event.target;
     if (!target || !target.matches) return;
+    if (target.matches('.trel-tag-field')) return;
+    if (target.matches('.trel-command-input')) {
+      const command = target.closest('[data-trel-command]');
+      if (command) filterCommands(command, null);
+      const commandNode = target.getAttribute('data-node');
+      if (commandNode) pending.set(commandNode, { value: target.value, committed: false });
+      return;
+    }
     const node = target.getAttribute('data-node');
     if (target.matches('input[type="range"][data-node]')) {
       if (node) pending.set(node, { value: target.value, committed: false });
@@ -1030,6 +1794,13 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       if (out) out.textContent = target.value + (target.getAttribute('data-suffix') || '');
       return;
     }
+    if (target.matches('.trel-color')) {
+      const wrap = target.closest('.trel-color-wrap');
+      const hex = wrap ? wrap.querySelector('.trel-color-hex') : null;
+      if (hex) hex.textContent = target.value;
+    }
+    if (target.matches('.trel-masked')) formatMaskedInput(target);
+    if (target.matches('.trel-otp')) sanitizeOtpInput(target);
     if (node && isPendingControl(target)) pending.set(node, { value: target.value, committed: false });
     if (target.matches('.trel-input-wrap input.input[data-node]')) {
       const wrap = target.closest('.trel-input-wrap');
@@ -1044,14 +1815,28 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   document.addEventListener('change', (event) => {
     const target = event.target;
     if (!target || !target.matches) return;
+    if (target.matches('[data-trel-upload-input]')) {
+      const upload = target.closest('[data-trel-upload]');
+      if (upload) submitUpload(upload, target.files);
+      try {
+        target.value = '';
+      } catch (error) {
+        /* ignore */
+      }
+      return;
+    }
     const node = target.getAttribute('data-node');
     const value = target.value;
     if (!node) return;
+    if (target.matches('.trel-tag-field, .trel-command-input')) return;
     if (pending.has(node)) pending.set(node, { value: value, committed: true });
+    else if (isPendingControl(target)) pending.set(node, { value: value, committed: true });
     if (target.matches('input[type="range"][data-node], .trel-number, .trel-time, .trel-color')) {
-      enqueue(() => postAction(node, 'set-value', value));
+      enqueueAction(node, 'set-value', value);
+    } else if (target.matches('.trel-masked, .trel-otp')) {
+      if (target.getAttribute('data-trel-action') === 'set-text') enqueueAction(node, 'set-text', value);
     } else if (target.matches('input.input[data-node], textarea.textarea[data-node]')) {
-      enqueue(() => postAction(node, 'set-text', value));
+      enqueueAction(node, 'set-text', value);
     }
   });
 
@@ -1132,6 +1917,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     }
     event.preventDefault();
     if (nextIndex !== index) {
+      setRoving(stars, stars[nextIndex]);
       stars[nextIndex].focus();
       stars[nextIndex].click();
     }
@@ -1152,12 +1938,54 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
 
   document.addEventListener('focusin', (event) => {
     const modal = activeModal();
-    if (!modal) return;
-    const target = event.target;
-    if (target && modal.contains(target)) return;
-    const focusable = focusableIn(modal);
-    if (focusable.length) focusElement(focusable[0], null);
-    else focusElement(modal, null);
+    if (modal) {
+      const target = event.target;
+      if (!target || !modal.contains(target)) {
+        const focusable = focusableIn(modal);
+        if (focusable.length) focusElement(focusable[0], null);
+        else focusElement(modal, null);
+      }
+    }
+    const focused = event.target;
+    if (!focused || !focused.matches) return;
+    const tabGroup = focused.closest('.tabs, .trel-segmented');
+    if (tabGroup && focused.matches('.tab, .trel-segment')) {
+      const items = Array.from(tabGroup.querySelectorAll('.tab:not(:disabled), .trel-segment:not(:disabled)'));
+      if (items.indexOf(focused) !== -1) setRoving(items, focused);
+    }
+    const menu = focused.closest('.trel-menu');
+    if (menu && focused.matches('.trel-menu-item:not(:disabled):not(.trel-menu-item--static)')) {
+      const items = Array.from(menu.querySelectorAll('.trel-menu-item:not(:disabled):not(.trel-menu-item--static)'));
+      if (items.indexOf(focused) !== -1) setRoving(items, focused);
+    }
+    if (focused.matches('.trel-tree-item, [role="treeitem"]')) {
+      const tree = focused.closest('.trel-tree');
+      if (tree) {
+        const items = visibleTreeItems(tree);
+        if (items.indexOf(focused) !== -1) setRoving(items, focused);
+      }
+    }
+    if (focused.matches('.trel-rating .trel-star')) {
+      const group = focused.closest('.trel-rating');
+      if (group) {
+        const items = Array.from(group.querySelectorAll('.trel-star:not(:disabled)'));
+        if (items.indexOf(focused) !== -1) setRoving(items, focused);
+      }
+    }
+    if (focused.matches('.radio, [role="radio"]')) {
+      const container = focused.parentElement && focused.parentElement.parentElement ? focused.parentElement.parentElement : focused.parentElement;
+      if (container) {
+        const items = Array.from(new Set(Array.from(container.querySelectorAll('.radio:not(:disabled), [role="radio"]:not(:disabled)'))));
+        if (items.length > 1 && items.indexOf(focused) !== -1) setRoving(items, focused);
+      }
+    }
+    if (focused.matches('.trel-multiselect-list .checkbox, .trel-multiselect-list [role="checkbox"], .trel-multiselect-list button')) {
+      const list = focused.closest('.trel-multiselect-list');
+      if (list) {
+        const items = Array.from(new Set(Array.from(list.querySelectorAll('.checkbox:not(:disabled), [role="checkbox"]:not(:disabled), button:not(:disabled)'))));
+        if (items.indexOf(focused) !== -1) setRoving(items, focused);
+      }
+    }
   });
 
   document.addEventListener('keydown', (event) => {
@@ -1178,9 +2006,29 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
         return;
       }
     }
+    // Shift+F10 / ContextMenu key opens the context menu at the focused element.
+    if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && target && target.closest) {
+      const contextMenu = document.querySelector('.trel-menu--context');
+      if (contextMenu) {
+        event.preventDefault();
+        let x = 8;
+        let y = 8;
+        if (typeof target.getBoundingClientRect === 'function') {
+          const rect = target.getBoundingClientRect();
+          x = rect.left + Math.min(12, Math.max(0, rect.width));
+          y = rect.bottom;
+        }
+        openContextMenu(contextMenu, x, y);
+        return;
+      }
+    }
     const modal = activeModal();
     if (modal && event.key === 'Escape') {
       event.preventDefault();
+      if (lastContextMenu && lastContextMenu.classList.contains('is-open')) {
+        closeContextMenu();
+        return;
+      }
       const close = findCloseControl(modal);
       if (close) close.click();
       else if (modal.matches('.trel-command')) {
@@ -1193,15 +2041,29 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       trapFocus(event, modal);
       return;
     }
-    if (event.key === 'Enter' && target && target.matches && target.matches('input.input[data-node]')) {
+    if (!target || !target.matches) return;
+    if (event.key === 'Escape' && lastContextMenu && lastContextMenu.classList.contains('is-open') && lastContextMenu.contains(target)) {
+      event.preventDefault();
+      closeContextMenu();
+      return;
+    }
+    if (target.matches('.trel-command-input') && handleCommandKeys(event, target)) return;
+    if (target.matches('.trel-tag-field') && handleTagKeys(event, target)) return;
+    if (target.matches('.trel-otp') && handleOtpKey(event, target)) return;
+    if (target.matches('.trel-upload') && target.getAttribute('data-trel-action') && (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar')) {
+      event.preventDefault();
+      openUploadPicker(target);
+      return;
+    }
+    if (event.key === 'Enter' && target.matches('input.input[data-node]')) {
       event.preventDefault();
       target.blur();
       return;
     }
-    if (!target || !target.matches) return;
     if (target.matches('.trel-cal-day, .trel-cal-nav') && handleDatePickerKeys(event, target)) return;
     if (target.matches('.trel-rating .trel-star') && handleRatingKeys(event, target)) return;
     if (target.matches('.trel-carousel-nav, .trel-carousel-dot') && handleCarouselKeys(event, target)) return;
+    if (target.matches('.trel-tree-item, [role="treeitem"]') && handleTreeKeys(event, target)) return;
     if (target.matches('.trel-search')) {
       const field = target.closest('.field');
       const results = field ? Array.from(field.querySelectorAll('.trel-search-results .btn, .trel-search-results .trel-menu-item')) : [];
@@ -1233,20 +2095,18 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       const items = Array.from(menu.querySelectorAll('.trel-menu-item:not(:disabled):not(.trel-menu-item--static)'));
       if (!items.length) return;
       const index = items.indexOf(target);
-      if (event.key === 'ArrowDown') {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
         event.preventDefault();
-        items[(index + 1) % items.length].focus();
-      } else if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        items[(index - 1 + items.length) % items.length].focus();
-      } else if (event.key === 'Home') {
-        event.preventDefault();
-        items[0].focus();
-      } else if (event.key === 'End') {
-        event.preventDefault();
-        items[items.length - 1].focus();
+        let nextIndex = index;
+        if (event.key === 'ArrowDown') nextIndex = (index + 1) % items.length;
+        else if (event.key === 'ArrowUp') nextIndex = (index - 1 + items.length) % items.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else nextIndex = items.length - 1;
+        setRoving(items, items[nextIndex]);
+        items[nextIndex].focus();
       } else if (event.key === 'Escape') {
         event.preventDefault();
+        if (menu.hasAttribute('data-trel-context-menu')) closeContextMenu();
         target.blur();
       }
       return;
@@ -1256,10 +2116,66 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       if (!group) return;
       const items = Array.from(group.querySelectorAll('.trel-segment:not(:disabled), .tab:not(:disabled)'));
       const index = items.indexOf(target);
-      if (items.length && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+      if (items.length && (event.key === 'ArrowRight' || event.key === 'ArrowLeft' || event.key === 'Home' || event.key === 'End')) {
         event.preventDefault();
-        const delta = event.key === 'ArrowRight' ? 1 : -1;
-        items[(index + delta + items.length) % items.length].focus();
+        let nextIndex = index;
+        if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = items.length - 1;
+        else {
+          const delta = event.key === 'ArrowRight' ? 1 : -1;
+          nextIndex = (index + delta + items.length) % items.length;
+        }
+        setRoving(items, items[nextIndex]);
+        items[nextIndex].focus();
+      }
+      return;
+    }
+    if (target.matches('.radio, [role="radio"]')) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowLeft' || event.key === 'Home' || event.key === 'End') {
+        const container = target.parentElement && target.parentElement.parentElement ? target.parentElement.parentElement : target.parentElement;
+        const items = container
+          ? Array.from(new Set(Array.from(container.querySelectorAll('.radio:not(:disabled), [role="radio"]:not(:disabled)'))))
+          : [];
+        const index = items.indexOf(target);
+        if (items.length > 1 && index !== -1) {
+          event.preventDefault();
+          let nextIndex = index;
+          if (event.key === 'Home') nextIndex = 0;
+          else if (event.key === 'End') nextIndex = items.length - 1;
+          else {
+            const forward = event.key === 'ArrowDown' || event.key === 'ArrowRight';
+            nextIndex = (index + (forward ? 1 : -1) + items.length) % items.length;
+          }
+          setRoving(items, items[nextIndex]);
+          items[nextIndex].focus();
+          items[nextIndex].click();
+        }
+      }
+      return;
+    }
+    if (target.matches('.trel-multiselect-trigger')) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        if (target.getAttribute('data-trel-action')) {
+          event.preventDefault();
+          target.click();
+        }
+      }
+      return;
+    }
+    if (target.matches('.trel-multiselect-list .checkbox, .trel-multiselect-list [role="checkbox"], .trel-multiselect-list button')) {
+      const list = target.closest('.trel-multiselect-list');
+      if (!list) return;
+      const items = Array.from(new Set(Array.from(list.querySelectorAll('.checkbox:not(:disabled), [role="checkbox"]:not(:disabled), button:not(:disabled)'))));
+      const index = items.indexOf(target);
+      if (index !== -1 && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End')) {
+        event.preventDefault();
+        let nextIndex = index;
+        if (event.key === 'ArrowDown') nextIndex = (index + 1) % items.length;
+        else if (event.key === 'ArrowUp') nextIndex = (index - 1 + items.length) % items.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else nextIndex = items.length - 1;
+        setRoving(items, items[nextIndex]);
+        items[nextIndex].focus();
       }
       return;
     }
@@ -1276,5 +2192,76 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     }
   });
 
+  document.addEventListener('paste', (event) => {
+    const target = event.target;
+    if (target && target.matches && target.matches('.trel-otp')) handleOtpPaste(event, target);
+  });
+
+  document.addEventListener('contextmenu', (event) => {
+    const target = event.target;
+    if (target && target.matches && target.matches('input, textarea, [contenteditable="true"]')) return;
+    const menu = document.querySelector('.trel-menu--context');
+    if (!menu) return;
+    event.preventDefault();
+    openContextMenu(menu, event.clientX, event.clientY);
+  });
+
+  document.addEventListener('pointerover', (event) => {
+    const target = event.target;
+    const popover = target && target.closest ? target.closest('[data-trel-popover]') : null;
+    if (popover && !popover.contains(event.relatedTarget)) setPopoverOpen(popover, true);
+  });
+
+  document.addEventListener('pointerout', (event) => {
+    const target = event.target;
+    const popover = target && target.closest ? target.closest('[data-trel-popover]') : null;
+    if (popover && !popover.contains(event.relatedTarget) && !popover.contains(document.activeElement)) {
+      setPopoverOpen(popover, false);
+    }
+  });
+
+  document.addEventListener('focusin', (event) => {
+    const target = event.target;
+    const popover = target && target.closest ? target.closest('[data-trel-popover]') : null;
+    if (popover && popover.contains(document.activeElement)) setPopoverOpen(popover, true);
+  });
+
+  document.addEventListener('focusout', (event) => {
+    const target = event.target;
+    const popover = target && target.closest ? target.closest('[data-trel-popover]') : null;
+    if (popover && !popover.contains(event.relatedTarget)) setPopoverOpen(popover, false);
+  });
+
+  document.addEventListener('dragover', (event) => {
+    const target = event.target;
+    const upload = target && target.closest ? target.closest('[data-trel-upload]') : null;
+    if (!upload || !upload.getAttribute('data-trel-action')) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      try {
+        event.dataTransfer.dropEffect = 'copy';
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    upload.classList.add('is-dragover');
+  });
+
+  document.addEventListener('dragleave', (event) => {
+    const target = event.target;
+    const upload = target && target.closest ? target.closest('[data-trel-upload]') : null;
+    if (upload && !upload.contains(event.relatedTarget)) upload.classList.remove('is-dragover');
+  });
+
+  document.addEventListener('drop', (event) => {
+    const target = event.target;
+    const upload = target && target.closest ? target.closest('[data-trel-upload]') : null;
+    if (!upload || !upload.getAttribute('data-trel-action')) return;
+    event.preventDefault();
+    upload.classList.remove('is-dragover');
+    submitUpload(upload, event.dataTransfer && event.dataTransfer.files);
+  });
+
+  initInteractiveState();
   applyModalState({ beforeKey: null, focusSnap: null });
 })();"##;
