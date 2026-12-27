@@ -1,0 +1,302 @@
+//! Renderer functions for the `overlays` component group.
+
+use super::*;
+use crate::icons::*;
+use crate::util::*;
+pub(crate) fn tooltip_placement(node: &Node) -> &'static str {
+    let tokens = node.parse_props();
+    if tokens.has_flag("bottom") {
+        "bottom"
+    } else if tokens.has_flag("left") {
+        "left"
+    } else if tokens.has_flag("right") {
+        "right"
+    } else {
+        "top"
+    }
+}
+
+pub(crate) fn render_tooltip_bubble(node: &Node, static_specimen: bool) -> String {
+    let placement = tooltip_placement(node);
+    let anchor = if static_specimen {
+        " tip-bubble--static"
+    } else {
+        ""
+    };
+    let rich = node
+        .value
+        .as_ref()
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            format!(
+                r#"<span class="tip-bubble-body">{}</span>"#,
+                escape_html(text)
+            )
+        })
+        .unwrap_or_default();
+    let rich_class = if rich.is_empty() {
+        ""
+    } else {
+        " tip-bubble--rich"
+    };
+    format!(
+        r#"<span class="tip-bubble tip-bubble--{placement}{anchor}{rich_class}" role="tooltip" id="{}" data-node="{}"><span class="tip-bubble-title">{}</span>{rich}</span>"#,
+        dom_id(node),
+        escape_html(&node.id),
+        escape_html(&node.label)
+    )
+}
+
+pub(crate) fn render_tooltip(node: &Node) -> String {
+    format!(
+        r#"<div class="tip-specimen">{}</div>"#,
+        render_tooltip_bubble(node, true)
+    )
+}
+
+/// Side sheet overlay. `description = "left"` anchors it to the left; default is right.
+pub(crate) fn render_drawer(node: &Node) -> String {
+    let left = node.description.as_deref() == Some("left");
+    let wrap_class = if left {
+        "drawer-wrap drawer-wrap--left"
+    } else {
+        "drawer-wrap"
+    };
+    let body: String = node.children.iter().map(render_component).collect();
+    let eyebrow = node
+        .id
+        .strip_prefix("drawer.")
+        .unwrap_or("drawer")
+        .to_ascii_uppercase();
+    format!(
+        r#"<div class="drawer-scrim" aria-hidden="true"></div><div class="{wrap_class}"><aside class="drawer" role="dialog" aria-modal="true" aria-label="{label}" data-node="{id}"><header class="drawer-head"><div class="drawer-eyebrow"><span class="square-mark" aria-hidden="true"></span>{eyebrow}</div><h2 class="drawer-title">{label}</h2></header><div class="drawer-body">{body}</div></aside></div>"#,
+        label = escape_html(&node.label),
+        id = escape_html(&node.id)
+    )
+}
+
+pub(crate) fn render_dialog(node: &Node) -> String {
+    let mut fields = String::new();
+    let mut secondary = Vec::new();
+    let mut primary = Vec::new();
+    for child in &node.children {
+        match child.role {
+            Role::Button => {
+                if is_primary(child) {
+                    primary.push(render_button(child, false));
+                } else {
+                    secondary.push(render_button(child, false));
+                }
+            }
+            Role::TextInput => fields.push_str(&render_text_field(child)),
+            Role::Textarea => fields.push_str(&render_textarea_field(child)),
+            Role::Combobox => fields.push_str(&render_dialog_select(child)),
+            Role::Checkbox | Role::Switch => fields.push_str(&render_dialog_checkbox(child)),
+            Role::Heading => {}
+            _ => fields.push_str(&render_component(child)),
+        }
+    }
+    let eyebrow = node
+        .id
+        .strip_prefix("dialog.")
+        .unwrap_or("dialog")
+        .to_ascii_uppercase();
+    let mut buttons = secondary;
+    buttons.extend(primary);
+    format!(
+        r#"<div class="dialog-scrim" aria-hidden="true"></div><div class="dialog-wrap"><div class="dialog" role="dialog" aria-modal="true" aria-label="{label}" data-node="{id}"><div class="dialog-eyebrow"><span class="square-mark" aria-hidden="true"></span>{eyebrow}</div><h2 class="dialog-title">{label}</h2><div class="dialog-body">{fields}</div><div class="dialog-foot">{buttons}</div></div></div>"#,
+        label = escape_html(&node.label),
+        id = escape_html(&node.id),
+        buttons = buttons.join("")
+    )
+}
+
+pub(crate) fn render_toast(node: &Node) -> String {
+    let actions: String = node.children.iter().map(render_component).collect();
+    format!(
+        r#"<div class="toast" role="status" data-node="{}"><span class="dot dot--live" aria-hidden="true"></span><span class="toast-text">{}</span>{actions}<span class="toast-hint">click to dismiss</span></div>"#,
+        escape_html(&node.id),
+        escape_html(&node.label)
+    )
+}
+
+pub(crate) fn render_popup_menu(node: &Node) -> String {
+    if node.state.expanded == Some(false) {
+        return String::new();
+    }
+    let mut items = String::new();
+    for child in &node.children {
+        match child.role {
+            Role::Button => {
+                let meta = child
+                    .description
+                    .as_ref()
+                    .map(|d| format!(r#"<span class="trel-menu-meta">{}</span>"#, escape_html(d)))
+                    .unwrap_or_default();
+                let _ = write!(
+                    items,
+                    r#"<button class="trel-menu-item" type="button" role="menuitem" data-node="{}"{}><span>{}</span>{meta}</button>"#,
+                    escape_html(&child.id),
+                    control_disabled(child),
+                    escape_html(&child.label)
+                );
+            }
+            Role::ListItem => {
+                let meta = child
+                    .description
+                    .as_ref()
+                    .map(|d| format!(r#"<span class="trel-menu-meta">{}</span>"#, escape_html(d)))
+                    .unwrap_or_default();
+                let _ = write!(
+                    items,
+                    r#"<div class="trel-menu-item trel-menu-item--static" role="menuitem"><span>{}</span>{meta}</div>"#,
+                    escape_html(&child.label)
+                );
+            }
+            _ => items.push_str(&render_component(child)),
+        }
+    }
+    format!(
+        r#"<div class="trel-menu" role="menu"{aria} data-node="{id}">{items}</div>"#,
+        aria = aria_label_attr(node),
+        id = escape_html(&node.id)
+    )
+}
+
+pub(crate) fn render_bottom_sheet(node: &Node) -> String {
+    if node.state.expanded == Some(false) {
+        return String::new();
+    }
+    let label = if node.label.trim().is_empty() {
+        "Sheet".to_string()
+    } else {
+        escape_html(&node.label)
+    };
+    let subtitle = node
+        .description
+        .as_ref()
+        .filter(|text| !text.is_empty())
+        .map(|text| format!(r#"<p class="sheet-subtitle">{}</p>"#, escape_html(text)))
+        .unwrap_or_default();
+    let body: String = node.children.iter().map(render_component).collect();
+    format!(
+        r#"<div class="sheet-scrim" aria-hidden="true"></div><div class="sheet-wrap"><section class="sheet" role="dialog" aria-modal="true" aria-label="{label}" data-node="{node_id}"><header class="sheet-head"><h2 class="sheet-title">{label}</h2>{subtitle}</header><div class="sheet-body">{body}</div></section></div>"#,
+        node_id = escape_html(&node.id)
+    )
+}
+
+pub(crate) fn render_loading_overlay(node: &Node) -> String {
+    let label = if node.label.trim().is_empty() {
+        "Loading".to_string()
+    } else {
+        escape_html(&node.label)
+    };
+    let description = node
+        .description
+        .as_ref()
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            format!(
+                r#"<span class="trel-loading-desc">{}</span>"#,
+                escape_html(text)
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        r#"<div class="trel-loading" role="status" aria-live="polite" data-node="{id}"><span class="spinner" aria-hidden="true"></span><span class="trel-loading-text"><span class="trel-loading-title">{label}</span>{description}</span></div>"#,
+        id = escape_html(&node.id)
+    )
+}
+
+pub(crate) fn render_confirm_dialog(node: &Node) -> String {
+    if node.state.expanded == Some(false) {
+        return String::new();
+    }
+    let label = if node.label.trim().is_empty() {
+        "Confirm".to_string()
+    } else {
+        escape_html(&node.label)
+    };
+    let message = node
+        .description
+        .as_ref()
+        .filter(|text| !text.is_empty())
+        .map(|text| format!(r#"<p class="confirm-message">{}</p>"#, escape_html(text)))
+        .unwrap_or_default();
+    let actions: String = node.children.iter().map(render_component).collect();
+    format!(
+        r#"<div class="confirm-scrim" aria-hidden="true"></div><div class="confirm-wrap"><div class="confirm-dialog" role="alertdialog" aria-modal="true" aria-label="{label}" data-node="{id}"><h2 class="confirm-title">{label}</h2>{message}<div class="confirm-actions">{actions}</div></div></div>"#,
+        id = escape_html(&node.id)
+    )
+}
+
+pub(crate) fn render_popover(node: &Node, hover_card: bool) -> String {
+    let class = if hover_card {
+        "trel-popover trel-hovercard"
+    } else {
+        "trel-popover"
+    };
+    let title = if node.label.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="trel-popover-title">{}</div>"#,
+            escape_html(&node.label)
+        )
+    };
+    let body = node
+        .description
+        .as_ref()
+        .filter(|text| !text.is_empty())
+        .map(|text| format!(r#"<p class="trel-popover-text">{}</p>"#, escape_html(text)))
+        .unwrap_or_default();
+    let children: String = node.children.iter().map(render_component).collect();
+    format!(
+        r#"<div class="{class}" role="dialog"{aria} data-node="{id}">{title}{body}{children}</div>"#,
+        aria = aria_label_attr(node),
+        id = escape_html(&node.id)
+    )
+}
+
+pub(crate) fn render_command_palette(node: &Node) -> String {
+    let placeholder = node.description.as_deref().unwrap_or("Type a command…");
+    let mut list = String::new();
+    for child in &node.children {
+        if child.role == Role::Button {
+            let meta = child
+                .description
+                .as_ref()
+                .map(|d| format!(r#"<span class="trel-menu-meta">{}</span>"#, escape_html(d)))
+                .unwrap_or_default();
+            let _ = write!(
+                list,
+                r#"<button class="trel-menu-item" type="button" role="menuitem" data-node="{}"{}><span>{}</span>{meta}</button>"#,
+                escape_html(&child.id),
+                control_disabled(child),
+                escape_html(&child.label)
+            );
+        } else {
+            list.push_str(&render_component(child));
+        }
+    }
+    format!(
+        r#"<div class="trel-command" role="dialog"{aria} data-node="{id}"><div class="trel-command-input-wrap"><span class="trel-search-icon" aria-hidden="true">{icon}</span><input class="input trel-command-input" type="search" placeholder="{placeholder}" aria-label="{label}" autocomplete="off" spellcheck="false" data-node="{id}"></div><div class="trel-command-list" role="menu">{list}</div></div>"#,
+        aria = aria_label_attr(node),
+        id = escape_html(&node.id),
+        icon = icon_svg("search", 16),
+        placeholder = escape_html(placeholder),
+        label = escape_html(if node.label.trim().is_empty() {
+            "Command palette"
+        } else {
+            &node.label
+        })
+    )
+}
+
+pub(crate) fn render_context_menu(node: &Node) -> String {
+    render_popup_menu(node).replacen(
+        r#"class="trel-menu""#,
+        r#"class="trel-menu trel-menu--context""#,
+        1,
+    )
+}

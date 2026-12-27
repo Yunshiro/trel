@@ -1,0 +1,1045 @@
+use crate::{escape_html, render_document, RenderOptions};
+use trel_core::{
+    validate_tree_props, Action, BadgeBuilder, ButtonBuilder, CellBuilder, CheckboxBuilder,
+    ColumnHeaderBuilder, ComboboxBuilder, DialogBuilder, GridBuilder, IconButtonBuilder, Node,
+    NodeState, Origin, PaddingBuilder, Role, RowBuilder, SemanticTree, SortDirection, StackBuilder,
+    SwitchBuilder, TableBuilder, TextInputBuilder, TextareaBuilder, ToastBuilder,
+};
+
+fn node(id: &str, role: Role, label: &str) -> Node {
+    Node::new(id, role, label)
+}
+
+#[test]
+fn renders_layout_primitives_and_media_components() {
+    let children = vec![
+        node("stack", Role::Stack, "Avatar")
+            .description("center")
+            .child(node("avatar", Role::Avatar, "Ada Lovelace").description("lg"))
+            .child(
+                node("pos", Role::Positioned, "")
+                    .description("bottom-right")
+                    .child(node("online", Role::Badge, "Online").description("dot accent")),
+            ),
+        node("grid", Role::Grid, "Grid")
+            .description("cols=3 gap=8")
+            .children(vec![
+                node("g1", Role::Text, "A"),
+                node("g2", Role::Text, "B"),
+                node("g3", Role::Text, "C"),
+            ]),
+        node("wrap", Role::Wrap, "Wrap")
+            .description("gap=6 start")
+            .child(node("w1", Role::Tag, "One")),
+        node("padding", Role::Padding, "Padded")
+            .description("p=8 px=16")
+            .child(node("pt", Role::Text, "Padded")),
+        node("row", Role::Row, "Row").children(vec![
+            node("s1", Role::Text, "Left"),
+            node("spacer", Role::Spacer, ""),
+            node("s2", Role::Text, "Right"),
+        ]),
+        node("scroll", Role::Scroll, "Scrolling")
+            .description("max-h=120")
+            .child(node("si", Role::Text, "Inside")),
+        node("icon", Role::Icon, "Search")
+            .value("search")
+            .description("lg muted"),
+        node("img", Role::Image, "Diagram")
+            .value("data:image/png;base64,AAAA")
+            .description("sm rounded"),
+        node("img-bad", Role::Image, "Bad").value("javascript:alert(1)"),
+        node("badge", Role::Badge, "Unread")
+            .value("3")
+            .description("accent"),
+        node("badge-wrap", Role::Badge, "Inbox unread")
+            .value("5")
+            .child(node("inbox", Role::IconButton, "Inbox").value("inbox")),
+        node("sep", Role::Separator, "").description("vertical"),
+    ];
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo")
+            .child(node("screen", Role::Screen, "Demo").children(children)),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains("class=\"trel-stack\""));
+    assert!(html.contains("class=\"trel-positioned\""));
+    assert!(html.contains("align-self:end;justify-self:end;"));
+    assert!(html.contains("grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;"));
+    assert!(html.contains("class=\"trel-wrap\""));
+    assert!(html.contains("padding:8px 16px 8px 16px;"));
+    assert!(html.contains("class=\"trel-spacer\""));
+    assert!(html.contains("max-height:120px;"));
+    assert!(html.contains("role=\"img\" aria-label=\"Search\""));
+    assert!(html.contains("data:image/png;base64,AAAA"));
+    assert!(html.contains("trel-image--fallback"));
+    assert!(!html.contains("javascript:alert"));
+    assert!(html.contains("trel-badge--accent"));
+    assert!(html.contains("trel-badge-wrap"));
+    assert!(html.contains("separator--v"));
+}
+
+#[test]
+fn renders_batch_two_inputs_and_overlays() {
+    let children = vec![
+        node("slider", Role::Slider, "Progress")
+            .value("40")
+            .description("min=0 max=100 step=5 suffix=%"),
+        node("number", Role::NumberInput, "Page size")
+            .value("20")
+            .description("min=1 max=100 step=5 prefix=# suffix=rows"),
+        node("search", Role::Search, "Search tasks")
+            .value("semantic")
+            .description("Search tasks…")
+            .child(node("result", Role::Button, "Ship the component set").action(Action::Click)),
+        node("multi", Role::MultiSelect, "Priority")
+            .description("Include priorities")
+            .children(vec![
+                node("m-low", Role::Checkbox, "Low")
+                    .checked(false)
+                    .action(Action::Click),
+                node("m-high", Role::Checkbox, "High")
+                    .checked(true)
+                    .action(Action::Click),
+            ]),
+        node("seg", Role::SegmentedButton, "View mode").children(vec![
+            node("seg-list", Role::Button, "List")
+                .selected(true)
+                .action(Action::Click),
+            node("seg-board", Role::Button, "Board").action(Action::Click),
+            node("seg-off", Role::Button, "Off")
+                .enabled(false)
+                .action(Action::Click),
+        ]),
+        node("date", Role::DatePicker, "Due date").value("2026-12-25"),
+        node("time", Role::TimePicker, "Reminder")
+            .value("09:30")
+            .description("step=300"),
+        node("menu", Role::PopupMenu, "Row actions").children(vec![
+            node("menu-edit", Role::Button, "Edit task")
+                .description("⌘E")
+                .action(Action::Click),
+            node("menu-copy", Role::ListItem, "Duplicate").description("⌘D"),
+            node("menu-del", Role::Button, "Delete task")
+                .enabled(false)
+                .action(Action::Click),
+        ]),
+        node("loading", Role::LoadingOverlay, "Syncing tasks")
+            .description("Waiting for the session"),
+    ];
+    let sheet = node("sheet", Role::BottomSheet, "Filters")
+        .description("Refine the current view")
+        .child(node("sheet-apply", Role::Button, "Apply").action(Action::Click));
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo").children(vec![
+        node("screen", Role::Screen, "Demo").children(children),
+        sheet,
+    ]));
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains(r#"class="trel-slider-input" id="n-slider" type="range" min="0" max="100" step="5" value="40""#));
+    assert!(html.contains("data-suffix=\"%\""));
+    assert!(html.contains("class=\"input trel-number\""));
+    assert!(html.contains("min=\"1\" max=\"100\" step=\"5\""));
+    assert!(html.contains("<span class=\"trel-affix\">#</span>"));
+    assert!(html.contains("class=\"input trel-search\""));
+    assert!(html.contains("class=\"trel-search-results\""));
+    assert!(html.contains("Ship the component set"));
+    assert!(html.contains("class=\"trel-multiselect-list\""));
+    assert!(html.contains("class=\"trel-segmented\""));
+    assert!(html.contains("class=\"trel-segment is-selected\""));
+    assert!(html.contains("aria-pressed=\"true\""));
+    assert!(html.contains("December 2026"));
+    assert!(html.contains("data-trel-arg=\"2026-12-25\""));
+    assert!(html.contains("aria-current=\"date\""));
+    assert!(html.contains("type=\"time\" value=\"09:30\" step=\"300\""));
+    assert!(html.contains("role=\"menu\""));
+    assert!(html.contains("class=\"trel-menu-item\""));
+    assert!(html.contains("⌘E"));
+    assert!(html.contains("role=\"menuitem\""));
+    assert!(html.contains("class=\"sheet-scrim\""));
+    assert!(
+        html.contains("class=\"sheet\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Filters\"")
+    );
+    assert!(html.contains("class=\"trel-loading\""));
+    assert!(html.contains("class=\"trel-loading-desc\""));
+
+    let live = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(live.contains("target.getAttribute('data-trel-action')"));
+    assert!(live.contains("postAction(node, explicitAction"));
+    assert!(live.contains("'set-value', value"));
+}
+
+#[test]
+fn renders_confirm_dialog_toast_stack_advanced_inputs_and_keyboard_js() {
+    let children = vec![
+        node("pwd", Role::TextInput, "API token")
+            .value("abc")
+            .description("password clear mono"),
+        node("limit", Role::TextInput, "Limit")
+            .value("12")
+            .description("counter maxlength=20 prefix=# suffix=tasks"),
+        node("toast1", Role::Toast, "Deleted 1 task")
+            .child(node("toast-undo", Role::Button, "Undo").action(Action::Click)),
+        node("toast2", Role::Toast, "Saved"),
+    ];
+    let confirm = node("confirm", Role::ConfirmDialog, "Delete 2 tasks?")
+        .description("This action can be undone.")
+        .children(vec![
+            node("confirm/cancel", Role::Button, "Cancel").action(Action::Click),
+            node("confirm/delete", Role::Button, "Delete tasks").action(Action::Click),
+        ]);
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo").children(vec![
+        node("screen", Role::Screen, "Demo").children(children),
+        confirm,
+    ]));
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains(r#"type="password""#));
+    assert!(html.contains("trel-input-wrap trel-input-wrap--mono trel-input-wrap--clear"));
+    assert!(html.contains(r#"data-trel-action="set-text" data-trel-arg="""#));
+    assert!(html.contains(r#"maxlength="20""#));
+    assert!(html.contains(
+        r#"class="trel-input-count" data-counter-for="n-limit" data-max="20">2/20</span>"#
+    ));
+    assert!(html.contains(r#"<span class="trel-affix">#</span>"#));
+    assert!(html.contains(r#"<span class="trel-affix">tasks</span>"#));
+    assert!(html.contains(r#"class="toast-stack""#));
+    assert_eq!(html.matches(r#"class="toast" role="status""#).count(), 2);
+    assert!(html.contains("Undo</button>"));
+    assert!(html.contains(r#"class="confirm-dialog" role="alertdialog" aria-modal="true" aria-label="Delete 2 tasks?""#));
+    assert!(html.contains(r#"class="confirm-message">This action can be undone.</p>"#));
+    assert!(html.contains("confirm-actions"));
+
+    let live = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(live.contains("target.getAttribute('data-trel-action')"));
+    assert!(live.contains("trel-menu-item:not(:disabled)"));
+    assert!(live.contains("ArrowDown"));
+    assert!(live.contains("trel-segment:not(:disabled), .tab:not(:disabled)"));
+    assert!(live.contains("trel-input-count"));
+}
+
+#[test]
+fn renders_table_enhancements_and_remaining_components() {
+    let headers = vec![
+        node("table/header/name", Role::ColumnHeader, "Name")
+            .description("w=140 pin=left")
+            .action(Action::Click)
+            .value("asc"),
+        node("table/header/secret", Role::ColumnHeader, "Secret").description("hidden"),
+        node("table/header/due", Role::ColumnHeader, "Due").description("w=80 pin=right"),
+    ];
+    let row = node("table/row/1", Role::Row, "Row one")
+        .description("depth=2")
+        .children(vec![
+            node("row/name", Role::Cell, "Name").value("Alpha"),
+            node("row/secret", Role::Cell, "Secret").value("TopSecret"),
+            node("row/due", Role::Cell, "Due").value("2026-12-25"),
+        ]);
+    let expanded_row = node("table/row/2", Role::Row, "Row two").children(vec![
+        node("row2/name", Role::Cell, "Name").value("Beta"),
+        node("row2/secret", Role::Cell, "Secret").value("Hidden"),
+        node("row2/due", Role::Cell, "Due").value("2026-12-26"),
+    ]);
+    let table = node("table", Role::Table, "Tasks")
+        .description("sticky virtual dense striped")
+        .children(
+            headers
+                .into_iter()
+                .chain(vec![row, expanded_row])
+                .collect::<Vec<_>>(),
+        );
+
+    let mut hidden_expanded = node("table2/row/1", Role::Row, "Row three");
+    hidden_expanded.state.expanded = Some(true);
+    hidden_expanded.children = vec![node("r3/name", Role::Cell, "Name").value("Gamma")];
+    let table2 = node("table2", Role::Table, "Tasks 2").child(hidden_expanded);
+
+    let table_tree = SemanticTree::new(
+        node("app", Role::Window, "Demo")
+            .child(node("screen", Role::Screen, "Demo").children(vec![table, table2])),
+    );
+    let table_html = render_document(&table_tree, &RenderOptions::default());
+    assert!(table_html
+        .contains(r#"class="table table--sticky table--virtual table--dense table--striped""#));
+    assert!(table_html.contains("<colgroup>"));
+    assert!(table_html.contains(r#"<col style="width:140px">"#));
+    assert!(table_html.contains("pin-left"));
+    assert!(!table_html.contains("TopSecret"));
+    assert!(!table_html.contains("Hidden"));
+    assert!(table_html.contains("row--tree"));
+    assert!(table_html.contains("--depth:2"));
+    assert!(table_html.contains("row-expand"));
+    assert!(table_html.contains("row-detail"));
+
+    let children = vec![
+        node("form", Role::Form, "Profile form").child(
+            node("form-field", Role::FormField, "Display name").child(
+                node("form-input", Role::TextInput, "Name").value("Ada"),
+            ),
+        ),
+        node("pagination", Role::Pagination, "Pages")
+            .value("2")
+            .description("pages=5"),
+        node("expansion", Role::ExpansionTile, "Advanced")
+            .description("More settings")
+            .expanded(true)
+            .child(node("expansion-body", Role::Text, "Body")),
+        node("breadcrumb", Role::Breadcrumb, "Breadcrumb").children(vec![
+            node("crumb1", Role::Button, "Home").action(Action::Click),
+            node("crumb2", Role::Text, "Settings"),
+        ]),
+        node("tree", Role::TreeView, "Tree").child(
+            node("tree-node", Role::ListItem, "Root")
+                .description("2 items")
+                .child(node("tree-leaf", Role::ListItem, "Child")),
+        ),
+        node("stepper", Role::Stepper, "Steps").children(vec![
+            node("step1", Role::ListItem, "Details"),
+            node("step2", Role::ListItem, "Review").selected(true),
+            node("step3", Role::ListItem, "Done"),
+        ]),
+        node("chip", Role::Chip, "Active")
+            .description("filter")
+            .selected(true)
+            .action(Action::Click),
+        node("chip-input", Role::Chip, "Tag").description("input dismissible"),
+        node("upload", Role::Upload, "Drop files here")
+            .description("or browse")
+            .child(node("upload-btn", Role::Button, "Browse").action(Action::Click)),
+        node("color", Role::ColorPicker, "Accent").value("#0070F3"),
+        node("rating", Role::Rating, "Rating").value("3"),
+        node("tag-input", Role::TagInput, "Labels")
+            .value("alpha, beta")
+            .description("Add label"),
+        node("masked", Role::MaskedInput, "Phone").description("(XXX) XXX-XXXX"),
+        node("otp", Role::OtpInput, "Code").value("123").description("length=6"),
+        node("timeline", Role::Timeline, "Activity")
+            .child(node("timeline-item", Role::Text, "Created the task")),
+        node("carousel", Role::Carousel, "Slides")
+            .value("1")
+            .children(vec![node("slide1", Role::Text, "Slide 1"), node("slide2", Role::Text, "Slide 2")]),
+        node("calendar", Role::Calendar, "Calendar").value("2026-12-25"),
+        node("stat", Role::Statistic, "Tasks").value("128").description("+12 this week"),
+        node("chart", Role::Chart, "Trend").value("2,4,6,8"),
+        node("heatmap", Role::Heatmap, "Activity").value("0,1,2,3,4").description("cols=5"),
+        node("code", Role::CodeViewer, "Code")
+            .value("+let x = 1;\n-let y = 2;")
+            .description("diff lang=rust"),
+        node("rich", Role::RichText, "").value(
+            "# Title\n\nHello **world** [link](https://example.com) <script>alert(1)</script>\n- item `code`",
+        ),
+        node("tab-panel", Role::TabPanel, "Overview")
+            .selected(true)
+            .child(node("tab-body", Role::Text, "Panel body")),
+        node("popover", Role::Popover, "Details").description("Popover body"),
+        node("hovercard", Role::HoverCard, "Hover").description("Hover body"),
+        node("command", Role::CommandPalette, "Commands")
+            .description("Run a command")
+            .child(node("command-item", Role::Button, "Create task").action(Action::Click)),
+        node("context-menu", Role::ContextMenu, "Actions")
+            .child(node("ctx-item", Role::Button, "Rename").action(Action::Click)),
+        node("refresh", Role::RefreshIndicator, "Refreshing tasks"),
+        node("appbar", Role::AppBar, "Tasks")
+            .child(node("appbar-action", Role::IconButton, "Search").value("search")),
+        node("navbar", Role::NavigationBar, "Primary").children(vec![
+            node("nav-home", Role::Button, "Home").value("home").selected(true),
+            node("nav-settings", Role::Button, "Settings").value("sliders"),
+        ]),
+        node("navrail", Role::NavigationRail, "Rail")
+            .child(node("rail-home", Role::Button, "Home").value("home")),
+        node("navdrawer", Role::NavigationDrawer, "Navigation")
+            .child(node("nav-drawer-item", Role::Button, "Inbox").value("inbox")),
+        node("scaffold", Role::Scaffold, "Scaffold").child(node("scaffold-body", Role::Text, "Body")),
+        node("map", Role::Map, "Office").value("37.7749, -122.4194"),
+        node("webview", Role::WebView, "Unsafe").value("javascript:alert(1)"),
+        node("webview-ok", Role::WebView, "Docs").value("https://example.com"),
+        node("video", Role::Video, "Unsafe").value("javascript:alert(1)"),
+        node("video-ok", Role::Video, "Demo").value("https://example.com/demo.mp4"),
+        node("canvas", Role::Canvas, "Chart canvas").description("w=200 h=100"),
+        node("circular", Role::Progress, "Done").value("60").description("circular"),
+        node("avatar-img", Role::Avatar, "Ada").value("data:image/png;base64,AAAA").description("sm online"),
+        node("virtual-list", Role::List, "Virtual").description("virtual max-h=120").child(node("vl-item", Role::ListItem, "Item")),
+        node("real-scrollbar", Role::Scrollbar, "Scroll").child(node("sb-body", Role::Text, "Scroll body")),
+        node("rich-tip", Role::Tooltip, "Title").value("Rich body"),
+    ];
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo")
+            .child(node("screen", Role::Screen, "Demo").children(children)),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains("trel-form"));
+    assert!(html.contains("trel-form-field"));
+    assert!(html.contains("trel-pagination"));
+    assert!(html.contains("trel-expansion is-open"));
+    assert!(html.contains("trel-expansion-body"));
+    assert!(html.contains("trel-breadcrumb"));
+    assert!(html.contains(r#"class="trel-tree" role="tree""#));
+    assert!(html.contains("trel-stepper"));
+    assert!(html.contains("is-selected"));
+    assert!(html.contains("trel-chip--filter"));
+    assert!(html.contains("trel-chip--input"));
+    assert!(html.contains("trel-upload"));
+    assert!(html.contains(r#"type="color""#));
+    assert!(html.contains("trel-rating"));
+    assert!(html.contains("trel-tag-item"));
+    assert!(html.contains("trel-masked"));
+    assert!(html.contains("trel-otp"));
+    assert!(html.contains("trel-timeline"));
+    assert!(html.contains("trel-carousel"));
+    assert!(html.contains("trel-datepicker"));
+    assert!(html.contains("trel-stat-value"));
+    assert!(html.contains("trel-chart-bar"));
+    assert!(html.contains("trel-heatmap"));
+    assert!(html.contains("trel-code-line is-add"));
+    assert!(html.contains("trel-richtext"));
+    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(!html.contains("<script>alert(1)</script>"));
+    assert!(html.contains("trel-tabpanel"));
+    assert!(html.contains("trel-popover"));
+    assert!(html.contains("trel-hovercard"));
+    assert!(html.contains("trel-command"));
+    assert!(html.contains("trel-menu--context"));
+    assert!(html.contains("trel-refresh"));
+    assert!(html.contains("trel-appbar"));
+    assert!(html.contains("trel-navbar"));
+    assert!(html.contains("trel-navrail"));
+    assert!(html.contains("trel-navdrawer"));
+    assert!(html.contains("trel-scaffold"));
+    assert!(html.contains("trel-map"));
+    assert!(html.contains("trel-webview--fallback"));
+    assert!(html.contains(r#"<iframe src="https://example.com""#));
+    assert!(html.contains("trel-video--fallback"));
+    assert!(html.contains(r#"<video class="trel-video""#));
+    assert!(html.contains("trel-canvas"));
+    assert!(html.contains("trel-ring"));
+    assert!(html.contains("avatar-img"));
+    assert!(html.contains("avatar-status--online"));
+    assert!(html.contains("stack--virtual"));
+    assert!(html.contains("trel-scrollbar-real"));
+    assert!(html.contains("tip-bubble-body"));
+    assert!(!html.contains("javascript:alert"));
+}
+
+#[test]
+fn renders_dark_theme_rtl_and_language_options() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo").child(node(
+        "screen",
+        Role::Screen,
+        "Demo",
+    )));
+    let html = render_document(
+        &tree,
+        &RenderOptions {
+            theme: Some("dark".into()),
+            direction: Some("rtl".into()),
+            lang: Some("zh-CN".into()),
+            ..RenderOptions::default()
+        },
+    );
+    assert!(html.contains(r#"<html lang="zh-CN" dir="rtl">"#));
+    assert!(html.contains(r#"<body class="trel trel--dark">"#));
+    assert!(html.contains("body.trel--dark"));
+    assert!(html.contains("--bg-canvas: #0A0A0A"));
+}
+
+#[test]
+fn interactive_preview_embeds_token_meta_and_header() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+    let options = RenderOptions {
+        interactive: true,
+        preview_token: Some("secret-token".into()),
+        ..RenderOptions::default()
+    };
+    let html = render_document(&tree, &options);
+    assert!(html.contains("<meta name=\"trel-preview-token\" content=\"secret-token\">"));
+    assert!(html.contains("X-Trel-Preview-Token"));
+}
+
+#[test]
+fn escaping_handles_html_metacharacters() {
+    assert_eq!(
+        escape_html(r#"<script>alert("x" & 'y')</script>"#),
+        "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
+    );
+}
+
+#[test]
+fn renders_buttons_with_primary_secondary_and_disabled_states() {
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screens.Demo", Role::Screen, "Demo")
+                .child(node("screens.Demo/heading", Role::Heading, "Demo"))
+                .child(
+                    node("screens.Demo/toolbar", Role::Toolbar, "Demo toolbar")
+                        .child(
+                            node("screens.Demo/toolbar/new", Role::Button, "Create item")
+                                .action(Action::Click),
+                        )
+                        .child(
+                            node("screens.Demo/toolbar/delete", Role::Button, "Delete items")
+                                .action(Action::Click)
+                                .enabled(false),
+                        ),
+                ),
+        ),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains("class=\"btn btn--primary\""));
+    assert!(html.contains("Create item</button>"));
+    assert!(html.contains("class=\"btn btn--secondary\" type=\"button\" data-node=\"screens.Demo/toolbar/delete\" disabled"));
+    assert!(html.contains("<h1 class=\"display\">Demo</h1>"));
+    assert!(html.contains("--bg-canvas: #FFFFFF"));
+    assert!(html.contains("--accent-dot: #0070F3"));
+}
+
+#[test]
+fn renders_inputs_combobox_checkbox_and_dialog_error() {
+    let mut input = node("dialog.Form/title", Role::TextInput, "Title").value("");
+    input.state = NodeState {
+        required: true,
+        invalid: Some("title cannot be empty".into()),
+        ..NodeState::default()
+    };
+    let select = node("dialog.Form/priority", Role::Combobox, "Priority")
+        .value("High")
+        .description("Options: Low, Normal, High");
+    let mut checkbox = node("dialog.Form/done", Role::Checkbox, "Done");
+    checkbox.state.checked = Some(true);
+    let dialog = node("dialog.Form", Role::Dialog, "Create item").children(vec![
+        input,
+        select,
+        checkbox,
+        node("dialog.Form/primary", Role::Button, "Save").action(Action::Click),
+        node("dialog.Form/cancel", Role::Button, "Cancel").action(Action::Click),
+    ]);
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo").children(vec![
+        node("screens.Demo", Role::Screen, "Demo").child(node(
+            "screens.Demo/heading",
+            Role::Heading,
+            "Demo",
+        )),
+        dialog,
+    ]));
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains("class=\"input is-invalid\""));
+    assert!(html.contains("aria-invalid=\"true\""));
+    assert!(html.contains("title cannot be empty"));
+    assert!(html.contains("class=\"select\""));
+    assert!(html.contains("Options: Low, Normal, High"));
+    assert!(html.contains("class=\"checkbox is-checked\""));
+    assert!(html.contains("aria-modal=\"true\""));
+    assert!(html.contains("class=\"dialog-eyebrow\""));
+    // Dialog buttons: secondary (Cancel) comes before primary (Save).
+    let cancel_pos = html.find("Cancel</button>").unwrap();
+    let save_pos = html.find("Save</button>").unwrap();
+    assert!(cancel_pos < save_pos);
+}
+
+#[test]
+fn renders_icon_button_drawer_tooltip_scrollbar_and_empty_state() {
+    let add = node("gallery/add", Role::IconButton, "Create task")
+        .value("plus")
+        .description("primary lg")
+        .action(Action::Click)
+        .child(node("gallery/add/tip", Role::Tooltip, "Create task"));
+    let busy = node("gallery/refresh", Role::IconButton, "Refresh")
+        .value("refresh")
+        .busy(true);
+    let disabled = node("gallery/locked", Role::IconButton, "Locked")
+        .value("trash")
+        .enabled(false);
+
+    let drawer = node("drawer.Filters", Role::Drawer, "Filters & view").children(vec![
+        node("drawer.Filters/intro", Role::Text, "Refine the table."),
+        node("drawer.Filters/status", Role::Combobox, "Status")
+            .value("Open")
+            .description("Options: All, Open, Done"),
+        node("drawer.Filters/cancel", Role::Button, "Cancel").action(Action::Click),
+    ]);
+
+    let card = node("gallery/card", Role::Card, "More").children(vec![
+        node("gallery/row", Role::Row, "Row").children(vec![add, busy, disabled]),
+        node("gallery/tip-bottom", Role::Tooltip, "Click to dismiss").description("bottom"),
+        node("gallery/scroll-v", Role::Scrollbar, "Vertical scroll").value("0.5"),
+        node("gallery/scroll-h", Role::Scrollbar, "Horizontal scroll")
+            .description("horizontal")
+            .value("0.25"),
+        node("gallery/empty", Role::Empty, "No tasks yet")
+            .description("Create your first task.")
+            .child(node("gallery/empty/action", Role::Button, "Create task").action(Action::Click)),
+    ]);
+
+    let tree = SemanticTree::new(node("app", Role::Window, "Trel").children(vec![
+            node("screens.Demo", Role::Screen, "Demo")
+                .child(node("screens.Demo/heading", Role::Heading, "Demo"))
+                .child(card),
+            drawer,
+        ]));
+    let html = render_document(&tree, &RenderOptions::default());
+
+    // IconButton: variants, tooltip anchoring, busy spinner, disabled state.
+    assert!(html.contains("class=\"icon-btn icon-btn--primary icon-btn--lg\""));
+    assert!(html.contains("aria-label=\"Create task\""));
+    assert!(html.contains("aria-describedby=\"n-gallery-add-tip\""));
+    assert!(html.contains("class=\"tip-anchor\""));
+    assert!(html.contains(
+        "class=\"tip-bubble tip-bubble--top\" role=\"tooltip\" id=\"n-gallery-add-tip\""
+    ));
+    assert!(html.contains("aria-busy=\"true\""));
+    assert!(html.contains("class=\"icon-btn is-loading\""));
+    assert!(html.contains("data-node=\"gallery/locked\" title=\"Locked\" disabled"));
+    // Tooltip specimen.
+    assert!(html.contains("class=\"tip-specimen\""));
+    assert!(html.contains("tip-bubble--bottom tip-bubble--static"));
+    // Scrollbar: thumb position derived from value (36% thumb, offset = ratio * 64%).
+    assert!(html.contains("class=\"scrollbar scrollbar--v\""));
+    assert!(html.contains("aria-orientation=\"vertical\""));
+    assert!(html.contains("aria-valuenow=\"50\""));
+    assert!(html.contains("style=\"top:32%;\""));
+    assert!(html.contains("class=\"scrollbar scrollbar--h\""));
+    assert!(html.contains("style=\"left:16%;\""));
+    // Empty state with action child.
+    assert!(html.contains("class=\"empty-state\""));
+    assert!(html.contains("No tasks yet"));
+    assert!(html.contains("Create your first task."));
+    assert!(html.contains("class=\"empty-actions\""));
+    // Drawer overlay rendered at window level with scrim and labelled dialog.
+    assert!(html.contains("class=\"drawer-scrim\""));
+    assert!(html.contains("class=\"drawer-wrap\""));
+    assert!(html.contains(
+        "class=\"drawer\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Filters &amp; view\""
+    ));
+    assert!(html.contains("FILTERS"));
+    assert!(html.contains("Refine the table."));
+}
+
+#[test]
+fn interactive_mode_embeds_client_script_and_action_hooks() {
+    let mut toast = node("screens.Demo/toast", Role::Toast, "Deleted 1 task");
+    toast.role = Role::Toast;
+    let row = node("screens.Demo/table/row/1", Role::Row, "First item")
+        .child(
+            node("screens.Demo/table/row/1/title", Role::Cell, "Title")
+                .value("First")
+                .action(Action::SetText),
+        )
+        .child(
+            node(
+                "screens.Demo/table/row/1/priority",
+                Role::Combobox,
+                "Priority",
+            )
+            .value("High")
+            .description("Options: Low, Normal, High"),
+        );
+    let table = node("screens.Demo/table", Role::Table, "Demo").children(vec![
+        node(
+            "screens.Demo/table/header/title",
+            Role::ColumnHeader,
+            "Title",
+        )
+        .action(Action::Click),
+        node(
+            "screens.Demo/table/header/priority",
+            Role::ColumnHeader,
+            "Priority",
+        ),
+        row,
+    ]);
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screens.Demo", Role::Screen, "Demo")
+                .child(node("screens.Demo/heading", Role::Heading, "Demo"))
+                .child(
+                    node("screens.Demo/toolbar", Role::Toolbar, "Demo toolbar").child(
+                        node("screens.Demo/toolbar/new", Role::Button, "Create item")
+                            .action(Action::Click),
+                    ),
+                )
+                .child(table)
+                .child(toast),
+        ),
+    );
+
+    let interactive = RenderOptions {
+        interactive: true,
+        ..RenderOptions::default()
+    };
+    let html = render_document(&tree, &interactive);
+    assert!(html.contains("<body class=\"trel is-live\">"));
+    assert!(html.contains("<script>"));
+    assert!(html.contains("fetch('/action'"));
+    assert!(html.contains(".inline-edit"));
+    assert!(html.contains("data-options=\"Options: Low, Normal, High\""));
+    assert!(html.contains("data-value=\"First\""));
+    assert!(html.contains("class=\"toast\" role=\"status\" data-node=\"screens.Demo/toast\""));
+    assert!(html.contains("class=\"trel is-live\"") || html.contains("trel is-live"));
+
+    let static_html = render_document(&tree, &RenderOptions::default());
+    assert!(static_html.contains("<body class=\"trel\">"));
+    assert!(!static_html.contains("<script>"));
+    assert!(!static_html.contains("fetch('/action'"));
+}
+
+#[test]
+fn renders_extended_component_set_from_node_state() {
+    let mut textarea = node("gallery/desc", Role::Textarea, "Description").value("Hello");
+    textarea.state = NodeState {
+        invalid: Some("Too short".into()),
+        ..NodeState::default()
+    };
+    let card = node("gallery/card", Role::Card, "Components")
+        .description("wide")
+        .children(vec![
+            node("gallery/btn", Role::Button, "Create task")
+                .action(Action::Click)
+                .busy(true),
+            node("gallery/switch", Role::Switch, "Compact density").checked(true),
+            node("gallery/radio", Role::Radio, "Normal").checked(true),
+            textarea,
+            node("gallery/tag", Role::Tag, "All")
+                .selected(true)
+                .description("ink"),
+            node("gallery/progress", Role::Progress, "Build").value("64"),
+            node("gallery/progress2", Role::Progress, "Sync"),
+            node("gallery/spinner", Role::Spinner, "Loading").description("lg"),
+            node("gallery/skeleton", Role::Skeleton, "Title")
+                .description("title")
+                .value("46%"),
+            node("gallery/avatar", Role::Avatar, "Ada Lovelace"),
+            node("gallery/tabs", Role::TabList, "Sections").children(vec![
+                node("gallery/tab1", Role::Tab, "Overview").selected(true),
+                node("gallery/tab2", Role::Tab, "Billing").enabled(false),
+            ]),
+            node("gallery/banner", Role::Banner, "Syncing")
+                .description("inverse")
+                .busy(true)
+                .value("Timer effects run on the virtual clock."),
+        ]);
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Trel").child(
+            node("screens.Components", Role::Screen, "Components")
+                .child(node(
+                    "screens.Components/heading",
+                    Role::Heading,
+                    "Components",
+                ))
+                .child(card),
+        ),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains("<h1 class=\"display\">Components</h1>"));
+    assert!(html.contains("class=\"card card--wide\""));
+    assert!(html.contains("class=\"btn btn--primary is-loading\""));
+    assert!(html.contains("class=\"btn-spinner\""));
+    assert!(html.contains("aria-busy=\"true\""));
+    assert!(html.contains("class=\"switch is-on\""));
+    assert!(html.contains("role=\"switch\" aria-checked=\"true\""));
+    assert!(html.contains("class=\"radio is-checked\""));
+    assert!(html.contains("class=\"radio-dot\""));
+    assert!(html.contains("class=\"textarea is-invalid\""));
+    assert!(html.contains("Too short"));
+    assert!(html.contains("class=\"tag is-selected\""));
+    assert!(html.contains("aria-valuenow=\"64\""));
+    assert!(html.contains("style=\"width:64%\""));
+    assert!(html.contains("class=\"progress is-indeterminate\""));
+    assert!(html.contains("class=\"spinner spinner--lg\""));
+    assert!(html.contains("class=\"skeleton skeleton--title\""));
+    assert!(html.contains("style=\"width:46%\""));
+    assert!(html.contains("class=\"avatar\""));
+    assert!(html.contains(">AL</span>"));
+    assert!(html.contains("class=\"tabs\""));
+    assert!(html.contains("aria-selected=\"true\""));
+    assert!(html.contains("data-node=\"gallery/tab2\" disabled"));
+    assert!(html.contains("class=\"banner banner--inverse is-busy\""));
+    assert!(html.contains("banner-spinner"));
+}
+
+#[test]
+fn renders_table_rows_badges_and_empty_state() {
+    let header = |label: &str, sortable: bool| {
+        let mut h = node(
+            &format!("screens.Demo/table/header/{}", label.to_lowercase()),
+            Role::ColumnHeader,
+            label,
+        );
+        if sortable {
+            h = h
+                .action(Action::Click)
+                .source("/patterns/Demo/table/columns/1");
+        }
+        h
+    };
+    let row = node("screens.Demo/table/row/1", Role::Row, "First item")
+        .selected(true)
+        .origin(Origin::app_data("store:demo"))
+        .child({
+            let mut c = node("screens.Demo/table/row/1/done", Role::Checkbox, "Done");
+            c.state.checked = Some(true);
+            c.action(Action::Click)
+        })
+        .child(
+            node("screens.Demo/table/row/1/title", Role::Cell, "Title")
+                .value("First <item>")
+                .action(Action::SetText),
+        )
+        .child(
+            node(
+                "screens.Demo/table/row/1/priority",
+                Role::Combobox,
+                "Priority",
+            )
+            .value("High")
+            .action(Action::SetValue),
+        )
+        .child(
+            node("screens.Demo/table/row/1/due", Role::Cell, "Due")
+                .value("2026-12-25")
+                .action(Action::SetText),
+        )
+        .child(
+            node("screens.Demo/table/row/1/edit", Role::Button, "Edit item").action(Action::Click),
+        );
+    let table = node("screens.Demo/table", Role::Table, "Demo").children(vec![
+        header("Done", false),
+        {
+            let mut h = header("Title", true);
+            h.value = Some("asc".into());
+            h
+        },
+        header("Priority", true),
+        header("Due", false),
+        row,
+    ]);
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screens.Demo", Role::Screen, "Demo")
+                .child(node("screens.Demo/heading", Role::Heading, "Demo"))
+                .child(table),
+        ),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains("First &lt;item&gt;"));
+    assert!(!html.contains("First <item>"));
+    assert!(html.contains("class=\"row is-selected\""));
+    assert!(html.contains("class=\"badge\""));
+    assert!(html.contains("dot--ink"));
+    assert!(html.contains("class=\"checkbox is-checked\""));
+    assert!(html.contains("cell-mono\""));
+    assert!(html.contains("class=\"sort\""));
+    assert!(html.contains("class=\"is-active\""));
+    assert!(html.contains("1 row · 1 selected"));
+    // Extra header cell for the action column keeps header/body column counts aligned.
+    assert!(html.contains("<th scope=\"col\" class=\"col-action\" aria-hidden=\"true\"></th>"));
+
+    let empty = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screens.Demo", Role::Screen, "Demo")
+                .child(node("screens.Demo/heading", Role::Heading, "Demo"))
+                .child(
+                    node("screens.Demo/table", Role::Table, "Demo").children(vec![
+                        header("Title", false),
+                        node("screens.Demo/table/empty", Role::Status, "No items yet."),
+                    ]),
+                ),
+        ),
+    );
+    let html = render_document(&empty, &RenderOptions::default());
+    assert!(html.contains("class=\"empty-row\""));
+    assert!(html.contains("No items yet."));
+    assert!(html.contains("0 rows · 0 selected"));
+}
+
+#[test]
+fn schema_driven_description_parsing_keeps_render_output() {
+    let valid = node("grid", Role::Grid, "Grid").description("cols=3 gap=8");
+    let parsed = valid.parse_props();
+    assert!(parsed.is_valid());
+    assert_eq!(parsed.u32("cols"), Some(3));
+    assert_eq!(parsed.u32("gap"), Some(8));
+    assert_eq!(parsed.prop("cols").unwrap().value, "3");
+
+    let unknown = node("grid-extra", Role::Grid, "Grid").description("cols=3 gap=8 bogus=1 extra");
+    let diagnostics = unknown.validate_props();
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0].code(), "props/unknown-prop");
+    assert_eq!(diagnostics[1].code(), "props/unknown-token");
+
+    // Unknown tokens are ignored by the renderer exactly as before schema adoption.
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo")
+            .child(node("screen", Role::Screen, "Demo").children(vec![valid, unknown])),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert_eq!(
+        html.matches("grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;")
+            .count(),
+        2
+    );
+
+    let input = node("email", Role::TextInput, "Email")
+        .description("password maxlength=20 prefix=# Enter your email");
+    assert!(input.validate_props().is_empty());
+    let html = render_document(
+        &SemanticTree::new(
+            node("app", Role::Window, "Demo")
+                .child(node("screen", Role::Screen, "Demo").child(input)),
+        ),
+        &RenderOptions::default(),
+    );
+    assert!(html.contains(r#"type="password""#));
+    assert!(html.contains(r#"maxlength="20""#));
+    assert!(html.contains(r#"<span class="trel-affix">#</span>"#));
+    assert!(html.contains(r#"<span class="field-hint">Enter your email</span>"#));
+    assert!(html.contains(r#"placeholder="Enter your email""#));
+}
+
+#[test]
+fn typed_builders_render_and_validate_a_full_component_tree() {
+    let table = TableBuilder::new("tasks", "Tasks")
+        .sticky()
+        .dense()
+        .page_slice(1, 5)
+        .column(
+            ColumnHeaderBuilder::new("tasks/header/title", "Title")
+                .width(160)
+                .sortable(true)
+                .sort_direction(SortDirection::Asc),
+        )
+        .row(
+            RowBuilder::new("tasks/row/1", "Row 1")
+                .selected(true)
+                .depth(1)
+                .cell(
+                    CellBuilder::new("tasks/row/1/title", "Title")
+                        .value("Ship the component API")
+                        .editable(true),
+                ),
+        )
+        .empty("No tasks");
+
+    let dialog = DialogBuilder::new("dialog.Form", "Create task")
+        .text_input(
+            TextInputBuilder::new("dialog.Form/title", "Title")
+                .value("Ship")
+                .hint("Task title")
+                .max_length(80)
+                .required(true),
+        )
+        .textarea(TextareaBuilder::new("dialog.Form/notes", "Notes").hint("Details"))
+        .combobox(
+            ComboboxBuilder::new("dialog.Form/priority", "Priority")
+                .value("High")
+                .options(["Low", "Normal", "High"])
+                .on_select(),
+        )
+        .checkbox(
+            CheckboxBuilder::new("dialog.Form/done", "Done")
+                .checked(false)
+                .on_click(),
+        )
+        .switch(
+            SwitchBuilder::new("dialog.Form/notify", "Notify")
+                .checked(true)
+                .on_click(),
+        )
+        .cancel_button("Cancel")
+        .save_button("Save");
+
+    let table_tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screen", Role::Screen, "Demo")
+                .child(node("screen/heading", Role::Heading, "Demo"))
+                .child(table.build()),
+        ),
+    );
+    assert!(
+        validate_tree_props(&table_tree).is_empty(),
+        "unexpected table schema issues: {:?}",
+        validate_tree_props(&table_tree)
+    );
+    let table_html = render_document(&table_tree, &RenderOptions::default());
+    assert!(table_html.contains(r#"class="table table--sticky table--dense""#));
+    assert!(table_html.contains(r#"<col style="width:160px">"#));
+    assert!(table_html.contains("row--tree"));
+    assert!(table_html.contains("Ship the component API"));
+
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo").children(vec![
+        node("screen", Role::Screen, "Demo")
+            .child(node("screen/heading", Role::Heading, "Demo"))
+            .children(vec![
+                GridBuilder::new("grid", "Grid")
+                    .cols(2)
+                    .gap(12)
+                    .child(
+                        StackBuilder::new("stack", "Stack")
+                            .center()
+                            .child(
+                                ButtonBuilder::new("screen/toolbar/new", "Create task")
+                                    .small()
+                                    .on_click(),
+                            )
+                            .child(
+                                IconButtonBuilder::new("screen/search", "Search")
+                                    .icon("search")
+                                    .primary()
+                                    .on_click(),
+                            ),
+                    )
+                    .child(
+                        BadgeBuilder::new("badge", "New")
+                            .value("3")
+                            .accent()
+                            .build(),
+                    )
+                    .build(),
+                PaddingBuilder::new("pad", "Padded")
+                    .all(8)
+                    .child(
+                        RowBuilder::new("layout-row", "Row")
+                            .child(ButtonBuilder::new("row/cancel", "Cancel").on_click()),
+                    )
+                    .build(),
+                SwitchBuilder::new("screen/notify", "Notify")
+                    .checked(true)
+                    .copy("Email me")
+                    .on_click()
+                    .build(),
+                ToastBuilder::new("toast", "Saved")
+                    .dismissible()
+                    .action_button("toast/undo", "Undo")
+                    .build(),
+            ]),
+        dialog.build(),
+    ]));
+
+    let issues = validate_tree_props(&tree);
+    assert!(issues.is_empty(), "unexpected schema issues: {issues:?}");
+
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains(r#"class="btn btn--primary btn--sm""#));
+    assert!(html.contains(r#"class="icon-btn icon-btn--primary""#));
+    assert!(html.contains("grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;"));
+    assert!(html.contains("padding:8px 8px 8px 8px;"));
+    assert!(html.contains(r#"<div class="g-row">"#));
+    assert!(html.contains("trel-badge--accent"));
+    assert!(html.contains(r#"class="toast" role="status""#));
+    assert!(html.contains(r#"class="dialog" role="dialog""#));
+    assert!(html.contains(r#"maxlength="80""#));
+    assert!(html.contains(r#"class="switch is-on""#));
+    assert!(html.contains(r#"class="checkbox is-checked""#));
+    assert!(html.contains(r#"class="checkbox""#));
+    assert!(html.contains("Options: Low, Normal, High"));
+    assert!(html.contains(r#"class="select""#));
+    assert!(html.contains("Details"));
+}

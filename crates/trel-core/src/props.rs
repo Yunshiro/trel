@@ -1,0 +1,2535 @@
+//! Component property schemas, description-token parsing and validation.
+//!
+//! Every [`Role`] has a [`ComponentSchema`] describing:
+//!
+//! - the allowed `description` token syntax (`flag`, `key=value` or free text),
+//! - value constraints for tokens such as `cols=1..=12` or `pin=left|right`,
+//! - the meaning of the node's `value` field,
+//! - which [`StateField`]s and [`Action`]s the component uses,
+//! - its ARIA role mapping and accessibility notes.
+//!
+//! The schema layer is additive: existing `Node` constructors keep working, and the
+//! renderer may share the parser while callers opt into [`Node::validate_props`] or
+//! [`validate_tree_props`] for structured diagnostics.
+
+use crate::{Action, Node, NodeState, Role, SemanticTree};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// A `NodeState` field a component can honour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateField {
+    Enabled,
+    Focused,
+    Selected,
+    Checked,
+    Expanded,
+    Required,
+    ReadOnly,
+    Busy,
+    Invalid,
+}
+
+impl StateField {
+    pub const ALL: [StateField; 9] = [
+        StateField::Enabled,
+        StateField::Focused,
+        StateField::Selected,
+        StateField::Checked,
+        StateField::Expanded,
+        StateField::Required,
+        StateField::ReadOnly,
+        StateField::Busy,
+        StateField::Invalid,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StateField::Enabled => "enabled",
+            StateField::Focused => "focused",
+            StateField::Selected => "selected",
+            StateField::Checked => "checked",
+            StateField::Expanded => "expanded",
+            StateField::Required => "required",
+            StateField::ReadOnly => "read_only",
+            StateField::Busy => "busy",
+            StateField::Invalid => "invalid",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|field| field.as_str() == s)
+    }
+}
+
+/// How a component interprets its `description` string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DescriptionMode {
+    /// Copy is rendered text or a hint/placeholder; no tokens are parsed.
+    FreeText,
+    /// Only declared flags and `key=value` props are accepted.
+    Tokens,
+    /// Declared flags and props plus arbitrary free-form hint text.
+    Mixed,
+}
+
+/// A bare description token (a flag without a value), e.g. `small` or `vertical`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlagSpec {
+    pub name: &'static str,
+    pub doc: &'static str,
+}
+
+/// Constraint applied to a `key=value` description token.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ValueConstraint {
+    /// Unsigned integer inside the inclusive range.
+    Int { min: u32, max: u32 },
+    /// Finite number inside the inclusive range.
+    Number { min: f64, max: f64 },
+    /// One of a fixed set of string values.
+    Enum(&'static [&'static str]),
+    /// Non-empty literal text (for example `prefix=#`).
+    Text,
+    /// Calendar month in `YYYY-MM` form.
+    YearMonth,
+}
+
+impl ValueConstraint {
+    pub const fn int(min: u32, max: u32) -> Self {
+        ValueConstraint::Int { min, max }
+    }
+
+    pub const fn number(min: f64, max: f64) -> Self {
+        ValueConstraint::Number { min, max }
+    }
+
+    pub const fn one_of(values: &'static [&'static str]) -> Self {
+        ValueConstraint::Enum(values)
+    }
+
+    /// Validates a raw token value against this constraint.
+    pub fn validate(&self, raw: &str) -> Result<(), ConstraintFailure> {
+        match self {
+            ValueConstraint::Int { min, max } => {
+                let value = raw
+                    .parse::<u32>()
+                    .map_err(|_| ConstraintFailure::Malformed)?;
+                if value < *min || value > *max {
+                    return Err(ConstraintFailure::OutOfRange);
+                }
+            }
+            ValueConstraint::Number { min, max } => {
+                let value = raw
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .ok_or(ConstraintFailure::Malformed)?;
+                if value < *min || value > *max {
+                    return Err(ConstraintFailure::OutOfRange);
+                }
+            }
+            ValueConstraint::Enum(values) => {
+                if !values.contains(&raw) {
+                    return Err(ConstraintFailure::Malformed);
+                }
+            }
+            ValueConstraint::Text => {
+                if raw.is_empty() {
+                    return Err(ConstraintFailure::Malformed);
+                }
+            }
+            ValueConstraint::YearMonth => {
+                let (year, month) = raw.split_once('-').ok_or(ConstraintFailure::Malformed)?;
+                let year = year
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|year| (1..=9999).contains(year))
+                    .ok_or(ConstraintFailure::Malformed)?;
+                let month = month
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|month| (1..=12).contains(month))
+                    .ok_or(ConstraintFailure::Malformed)?;
+                let _ = (year, month);
+            }
+        }
+        Ok(())
+    }
+
+    /// Human-readable description of the accepted values.
+    pub fn describe(&self) -> String {
+        match self {
+            ValueConstraint::Int { min, max } => format!("integer in {min}..={max}"),
+            ValueConstraint::Number { min, max } => format!("number in {min}..={max}"),
+            ValueConstraint::Enum(values) => format!("one of {}", values.join("|")),
+            ValueConstraint::Text => "non-empty text".to_string(),
+            ValueConstraint::YearMonth => "calendar month (YYYY-MM)".to_string(),
+        }
+    }
+}
+
+impl fmt::Display for ValueConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.describe())
+    }
+}
+
+/// Why a raw token value did not satisfy its [`ValueConstraint`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstraintFailure {
+    /// Wrong syntax, unknown enum member or empty text.
+    Malformed,
+    /// Numeric value parsed but fell outside the allowed range.
+    OutOfRange,
+}
+
+/// A `key=value` description token declaration.
+#[derive(Clone, Copy, Debug)]
+pub struct PropSpec {
+    pub key: &'static str,
+    pub constraint: ValueConstraint,
+    pub doc: &'static str,
+}
+
+impl PropSpec {
+    pub const fn new(key: &'static str, constraint: ValueConstraint, doc: &'static str) -> Self {
+        Self {
+            key,
+            constraint,
+            doc,
+        }
+    }
+}
+
+/// Semantic kind of a node's `value` field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueKind {
+    None,
+    Text,
+    IconName,
+    Options,
+    Integer,
+    Number,
+    Percent,
+    Date,
+    Time,
+    CsvNumbers,
+    Color,
+    Markdown,
+    Code,
+    ImageSource,
+    FrameSource,
+    MediaSource,
+    CssLength,
+    Enum(&'static [&'static str]),
+}
+
+/// Documentation and validation metadata for a node's `value` field.
+#[derive(Clone, Copy, Debug)]
+pub struct ValueSpec {
+    pub kind: ValueKind,
+    pub meaning: &'static str,
+    /// Whether a non-empty value is required for a valid node.
+    pub required: bool,
+}
+
+/// Schema for a component's `description` token grammar.
+#[derive(Clone, Copy, Debug)]
+pub struct DescriptionSchema {
+    pub mode: DescriptionMode,
+    pub flags: &'static [FlagSpec],
+    pub props: &'static [PropSpec],
+}
+
+impl DescriptionSchema {
+    pub const fn free_text() -> Self {
+        Self {
+            mode: DescriptionMode::FreeText,
+            flags: &[],
+            props: &[],
+        }
+    }
+
+    pub const fn tokens(flags: &'static [FlagSpec], props: &'static [PropSpec]) -> Self {
+        Self {
+            mode: DescriptionMode::Tokens,
+            flags,
+            props,
+        }
+    }
+
+    pub const fn mixed(flags: &'static [FlagSpec], props: &'static [PropSpec]) -> Self {
+        Self {
+            mode: DescriptionMode::Mixed,
+            flags,
+            props,
+        }
+    }
+
+    /// Returns the declaration for a bare flag name.
+    pub fn flag(&self, name: &str) -> Option<&'static FlagSpec> {
+        self.flags.iter().find(|flag| flag.name == name)
+    }
+
+    /// Returns the declaration for a `key=value` property key.
+    pub fn prop(&self, key: &str) -> Option<&'static PropSpec> {
+        self.props.iter().find(|prop| prop.key == key)
+    }
+
+    /// Parses a description using this schema. The returned [`ParsedProps`] keeps raw
+    /// access to every token so render-style lookups stay backward compatible, while
+    /// [`ParsedProps::diagnostics`] reports schema violations.
+    pub fn parse<'a>(&self, role: Role, description: &'a str) -> ParsedProps<'a> {
+        parse_description(role, self, description)
+    }
+}
+
+/// Full descriptor for one semantic [`Role`].
+#[derive(Clone, Copy, Debug)]
+pub struct ComponentSchema {
+    pub role: Role,
+    pub summary: &'static str,
+    pub description: DescriptionSchema,
+    pub value: ValueSpec,
+    pub state: &'static [StateField],
+    pub actions: &'static [Action],
+    pub aria_role: &'static str,
+    pub aria_notes: &'static str,
+    /// Whether the accessible/visible label must be non-empty.
+    pub label_required: bool,
+}
+
+impl ComponentSchema {
+    pub fn flag(&self, name: &str) -> Option<&'static FlagSpec> {
+        self.description.flag(name)
+    }
+
+    pub fn prop(&self, key: &str) -> Option<&'static PropSpec> {
+        self.description.prop(key)
+    }
+
+    pub fn supports_state(&self, field: StateField) -> bool {
+        self.state.contains(&field)
+    }
+
+    pub fn supports_action(&self, action: Action) -> bool {
+        self.actions.contains(&action)
+    }
+
+    /// Parses a description string with this component's grammar.
+    pub fn parse<'a>(&self, description: Option<&'a str>) -> ParsedProps<'a> {
+        self.description
+            .parse(self.role, description.unwrap_or_default())
+    }
+
+    /// Validates only the description string, returning structured diagnostics.
+    pub fn validate_description(&self, description: Option<&str>) -> Vec<PropDiagnostic> {
+        self.parse(description).into_diagnostics()
+    }
+
+    /// Validates label, description tokens, value, state fields and actions of a node.
+    pub fn validate_node(&self, node: &Node) -> Vec<PropDiagnostic> {
+        validate_node_with_schema(self, node)
+    }
+}
+
+/// Parsed `key=value` token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParsedProp<'a> {
+    pub key: &'static str,
+    pub value: &'a str,
+}
+
+/// Result of parsing a `description` against a component schema.
+///
+/// Raw token accessors (`has_flag`, `get`, `u32`, `f64`) mirror the legacy renderer
+/// helpers so rendering behavior does not change when callers migrate to this type.
+#[derive(Clone, Debug)]
+pub struct ParsedProps<'a> {
+    pub role: Role,
+    pub description: &'a str,
+    /// Schema-declared flags present in the description.
+    pub flags: Vec<&'static str>,
+    /// Schema-declared `key=value` props with their raw values.
+    pub props: Vec<ParsedProp<'a>>,
+    /// Free-form text not consumed by flags or props (used by `Mixed` components).
+    pub free_text: String,
+    raw_tokens: Vec<&'a str>,
+    raw_pairs: Vec<(&'a str, &'a str)>,
+    diagnostics: Vec<PropDiagnostic>,
+}
+
+impl<'a> ParsedProps<'a> {
+    /// Whether a bare token equal to `name` appears in the description.
+    pub fn has_flag(&self, name: &str) -> bool {
+        self.raw_tokens.contains(&name)
+    }
+
+    /// First raw `key=value` value for `key`, regardless of schema classification.
+    pub fn get(&self, key: &str) -> Option<&'a str> {
+        self.raw_pairs
+            .iter()
+            .find_map(|(name, value)| (*name == key).then_some(*value))
+    }
+
+    /// Parses the first raw value for `key` as an unsigned integer.
+    pub fn u32(&self, key: &str) -> Option<u32> {
+        self.get(key).and_then(|value| value.parse::<u32>().ok())
+    }
+
+    /// Parses the first raw value for `key` as a finite number.
+    pub fn f64(&self, key: &str) -> Option<f64> {
+        self.get(key)
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+    }
+
+    /// Returns the declared prop if it was present and recognized by the schema.
+    pub fn prop(&self, key: &str) -> Option<ParsedProp<'a>> {
+        self.props.iter().copied().find(|prop| prop.key == key)
+    }
+
+    /// All raw whitespace-separated tokens.
+    pub fn raw_tokens(&self) -> &[&'a str] {
+        &self.raw_tokens
+    }
+
+    /// Validation diagnostics collected while parsing.
+    pub fn diagnostics(&self) -> &[PropDiagnostic] {
+        &self.diagnostics
+    }
+
+    /// Whether parsing produced no diagnostics.
+    pub fn is_valid(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+
+    /// Consumes the parsed values and returns only the diagnostics.
+    pub fn into_diagnostics(self) -> Vec<PropDiagnostic> {
+        self.diagnostics
+    }
+}
+
+/// Stable error code for a [`PropDiagnostic`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PropDiagnosticKind {
+    UnknownToken {
+        token: String,
+    },
+    UnknownProp {
+        key: String,
+    },
+    InvalidValue {
+        key: String,
+        value: String,
+        expected: String,
+    },
+    OutOfRange {
+        key: String,
+        value: String,
+        expected: String,
+    },
+    MissingField {
+        field: String,
+    },
+    UnsupportedState {
+        field: StateField,
+    },
+    UnsupportedAction {
+        action: Action,
+    },
+}
+
+impl PropDiagnosticKind {
+    pub fn code(&self) -> &'static str {
+        match self {
+            PropDiagnosticKind::UnknownToken { .. } => "props/unknown-token",
+            PropDiagnosticKind::UnknownProp { .. } => "props/unknown-prop",
+            PropDiagnosticKind::InvalidValue { .. } => "props/invalid-value",
+            PropDiagnosticKind::OutOfRange { .. } => "props/out-of-range",
+            PropDiagnosticKind::MissingField { .. } => "props/missing-field",
+            PropDiagnosticKind::UnsupportedState { .. } => "props/unsupported-state",
+            PropDiagnosticKind::UnsupportedAction { .. } => "props/unsupported-action",
+        }
+    }
+}
+
+/// Structured validation diagnostic for a semantic node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropDiagnostic {
+    pub role: Role,
+    pub kind: PropDiagnosticKind,
+    pub message: String,
+}
+
+impl PropDiagnostic {
+    pub fn code(&self) -> &'static str {
+        self.kind.code()
+    }
+}
+
+impl fmt::Display for PropDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {}", self.code(), self.message)
+    }
+}
+
+impl std::error::Error for PropDiagnostic {}
+
+/// A diagnostic attached to a node inside a tree validation pass.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropIssue {
+    pub node_id: String,
+    pub role: Role,
+    pub diagnostic: PropDiagnostic,
+}
+
+impl fmt::Display for PropIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.node_id, self.diagnostic)
+    }
+}
+
+/// Returns the schema descriptor for a role.
+pub fn schema(role: Role) -> &'static ComponentSchema {
+    let index = Role::ALL
+        .iter()
+        .position(|candidate| *candidate == role)
+        .unwrap_or(0);
+    &SCHEMAS[index]
+}
+
+/// All component schemas in [`Role::ALL`] order.
+pub fn all_schemas() -> &'static [ComponentSchema] {
+    &SCHEMAS
+}
+
+impl Role {
+    /// Returns this role's component schema.
+    pub fn schema(self) -> &'static ComponentSchema {
+        schema(self)
+    }
+
+    /// Validates a description string against this role's token schema.
+    pub fn validate_description(self, description: &str) -> Vec<PropDiagnostic> {
+        schema(self).validate_description(Some(description))
+    }
+}
+
+impl Node {
+    /// Parses this node's `description` with its role schema.
+    pub fn parse_props(&self) -> ParsedProps<'_> {
+        schema(self.role).parse(self.description.as_deref())
+    }
+
+    /// Validates this node's label, description tokens, value, state and actions.
+    pub fn validate_props(&self) -> Vec<PropDiagnostic> {
+        validate_node_props(self)
+    }
+}
+
+/// Parses a description with an explicit schema, collecting structured diagnostics.
+pub fn parse_description<'a>(
+    role: Role,
+    schema: &DescriptionSchema,
+    description: &'a str,
+) -> ParsedProps<'a> {
+    let mut parsed = ParsedProps {
+        role,
+        description,
+        flags: Vec::new(),
+        props: Vec::new(),
+        free_text: String::new(),
+        raw_tokens: Vec::new(),
+        raw_pairs: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    if schema.mode == DescriptionMode::FreeText {
+        parsed.raw_tokens = description.split_whitespace().collect();
+        parsed.raw_pairs = description
+            .split_whitespace()
+            .filter_map(|token| token.split_once('='))
+            .collect();
+        parsed.free_text = description.to_string();
+        return parsed;
+    }
+
+    let mut free_parts: Vec<&str> = Vec::new();
+    for token in description.split_whitespace() {
+        parsed.raw_tokens.push(token);
+        if let Some((key, value)) = token.split_once('=') {
+            parsed.raw_pairs.push((key, value));
+            match schema.prop(key) {
+                Some(spec) => {
+                    parsed.props.push(ParsedProp {
+                        key: spec.key,
+                        value,
+                    });
+                    match spec.constraint.validate(value) {
+                        Ok(()) => {}
+                        Err(ConstraintFailure::OutOfRange) => {
+                            parsed.diagnostics.push(PropDiagnostic {
+                                role,
+                                kind: PropDiagnosticKind::OutOfRange {
+                                    key: key.to_string(),
+                                    value: value.to_string(),
+                                    expected: spec.constraint.describe(),
+                                },
+                                message: format!(
+                                    "value `{value}` for `{key}` on {} is out of range: expected {}",
+                                    role.as_str(),
+                                    spec.constraint.describe()
+                                ),
+                            });
+                        }
+                        Err(ConstraintFailure::Malformed) => {
+                            parsed.diagnostics.push(PropDiagnostic {
+                                role,
+                                kind: PropDiagnosticKind::InvalidValue {
+                                    key: key.to_string(),
+                                    value: value.to_string(),
+                                    expected: spec.constraint.describe(),
+                                },
+                                message: format!(
+                                    "invalid value `{value}` for `{key}` on {}: expected {}",
+                                    role.as_str(),
+                                    spec.constraint.describe()
+                                ),
+                            });
+                        }
+                    }
+                }
+                None => {
+                    parsed.diagnostics.push(PropDiagnostic {
+                        role,
+                        kind: PropDiagnosticKind::UnknownProp {
+                            key: key.to_string(),
+                        },
+                        message: format!(
+                            "unknown description property `{key}` for {}",
+                            role.as_str()
+                        ),
+                    });
+                    if schema.mode == DescriptionMode::Mixed {
+                        free_parts.push(token);
+                    }
+                }
+            }
+        } else {
+            match schema.flag(token) {
+                Some(flag) => parsed.flags.push(flag.name),
+                None => match schema.mode {
+                    DescriptionMode::Tokens => parsed.diagnostics.push(PropDiagnostic {
+                        role,
+                        kind: PropDiagnosticKind::UnknownToken {
+                            token: token.to_string(),
+                        },
+                        message: format!(
+                            "unknown description token `{token}` for {}",
+                            role.as_str()
+                        ),
+                    }),
+                    DescriptionMode::Mixed => free_parts.push(token),
+                    DescriptionMode::FreeText => {}
+                },
+            }
+        }
+    }
+    if matches!(schema.mode, DescriptionMode::Mixed) {
+        parsed.free_text = free_parts.join(" ");
+    }
+    parsed
+}
+
+fn validate_node_with_schema(schema: &ComponentSchema, node: &Node) -> Vec<PropDiagnostic> {
+    let role = node.role;
+    let mut diagnostics = schema.validate_description(node.description.as_deref());
+
+    if schema.label_required && node.label.trim().is_empty() {
+        diagnostics.push(PropDiagnostic {
+            role,
+            kind: PropDiagnosticKind::MissingField {
+                field: "label".to_string(),
+            },
+            message: format!("missing required field `label` for {}", role.as_str()),
+        });
+    }
+    if schema.value.required
+        && node
+            .value
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .is_empty()
+    {
+        diagnostics.push(PropDiagnostic {
+            role,
+            kind: PropDiagnosticKind::MissingField {
+                field: "value".to_string(),
+            },
+            message: format!("missing required field `value` for {}", role.as_str()),
+        });
+    }
+    if let (ValueKind::Enum(allowed), Some(value)) = (schema.value.kind, node.value.as_deref()) {
+        if !allowed.contains(&value) {
+            let expected = format!("one of {}", allowed.join("|"));
+            diagnostics.push(PropDiagnostic {
+                role,
+                kind: PropDiagnosticKind::InvalidValue {
+                    key: "value".to_string(),
+                    value: value.to_string(),
+                    expected: expected.clone(),
+                },
+                message: format!(
+                    "invalid value `{value}` for `value` on {}: expected {expected}",
+                    role.as_str()
+                ),
+            });
+        }
+    }
+
+    for field in active_state_fields(&node.state) {
+        if !schema.supports_state(field) {
+            diagnostics.push(PropDiagnostic {
+                role,
+                kind: PropDiagnosticKind::UnsupportedState { field },
+                message: format!(
+                    "state field `{}` is not used by {}",
+                    field.as_str(),
+                    role.as_str()
+                ),
+            });
+        }
+    }
+    for action in &node.actions {
+        if !schema.supports_action(*action) {
+            diagnostics.push(PropDiagnostic {
+                role,
+                kind: PropDiagnosticKind::UnsupportedAction { action: *action },
+                message: format!("action `{action}` is not supported by {}", role.as_str()),
+            });
+        }
+    }
+    diagnostics
+}
+
+fn active_state_fields(state: &NodeState) -> Vec<StateField> {
+    let mut fields = Vec::new();
+    if !state.enabled {
+        fields.push(StateField::Enabled);
+    }
+    if state.focused {
+        fields.push(StateField::Focused);
+    }
+    if state.selected {
+        fields.push(StateField::Selected);
+    }
+    if state.checked.is_some() {
+        fields.push(StateField::Checked);
+    }
+    if state.expanded.is_some() {
+        fields.push(StateField::Expanded);
+    }
+    if state.required {
+        fields.push(StateField::Required);
+    }
+    if state.read_only {
+        fields.push(StateField::ReadOnly);
+    }
+    if state.busy {
+        fields.push(StateField::Busy);
+    }
+    if state.invalid.is_some() {
+        fields.push(StateField::Invalid);
+    }
+    fields
+}
+
+/// Validates a single node with its role schema.
+pub fn validate_node_props(node: &Node) -> Vec<PropDiagnostic> {
+    validate_node_with_schema(schema(node.role), node)
+}
+
+/// Validates every node in a semantic tree, in pre-order traversal order.
+pub fn validate_tree_props(tree: &SemanticTree) -> Vec<PropIssue> {
+    let mut issues = Vec::new();
+    for (node, _depth) in tree.root.flatten() {
+        for diagnostic in node.validate_props() {
+            issues.push(PropIssue {
+                node_id: node.id.clone(),
+                role: node.role,
+                diagnostic,
+            });
+        }
+    }
+    issues
+}
+
+/// Small schema-aware builder for `Node::description` strings.
+///
+/// It keeps declared flags and `key=value` props in insertion order and appends any
+/// free-form text after them. Typed component builders use it so token names and prop
+/// keys stay tied to the schema table.
+#[derive(Clone, Debug)]
+pub struct DescriptionBuilder {
+    role: Role,
+    tokens: Vec<String>,
+    free_text: Vec<String>,
+}
+
+impl DescriptionBuilder {
+    pub fn new(role: Role) -> Self {
+        Self {
+            role,
+            tokens: Vec::new(),
+            free_text: Vec::new(),
+        }
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// Adds a declared bare flag (no-op if already present).
+    pub fn flag(mut self, name: &'static str) -> Self {
+        let schema = self.role.schema();
+        assert!(
+            schema.flag(name).is_some(),
+            "flag `{name}` is not declared for {}",
+            self.role.as_str()
+        );
+        if !self.tokens.iter().any(|token| token == name) {
+            self.tokens.push(name.to_string());
+        }
+        self
+    }
+
+    /// Sets a declared `key=value` prop, replacing an earlier value for the same key.
+    ///
+    /// Value constraints are checked by validation; callers should prefer typed builder
+    /// methods which clamp or encode valid values.
+    pub fn prop(mut self, key: &'static str, value: impl Into<String>) -> Self {
+        let schema = self.role.schema();
+        assert!(
+            schema.prop(key).is_some(),
+            "prop `{key}` is not declared for {}",
+            self.role.as_str()
+        );
+        let prefix = format!("{key}=");
+        self.tokens.retain(|token| !token.starts_with(&prefix));
+        self.tokens.push(format!("{prefix}{}", value.into()));
+        self
+    }
+
+    /// Appends free-form text (used by `Mixed` and `FreeText` descriptions).
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        let text = text.into();
+        if !text.trim().is_empty() {
+            self.free_text.push(text);
+        }
+        self
+    }
+
+    /// Removes a previously added flag.
+    pub fn without_flag(mut self, name: &str) -> Self {
+        self.tokens.retain(|token| token != name);
+        self
+    }
+
+    /// Removes a previously added `key=value` prop.
+    pub fn without_prop(mut self, key: &str) -> Self {
+        let prefix = format!("{key}=");
+        self.tokens.retain(|token| !token.starts_with(&prefix));
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tokens.is_empty() && self.free_text.is_empty()
+    }
+
+    /// Joins flags, props and free text into a description string.
+    pub fn build(self) -> Option<String> {
+        let mut parts = self.tokens;
+        parts.extend(self.free_text);
+        let joined = parts.join(" ");
+        if joined.trim().is_empty() {
+            None
+        } else {
+            Some(joined)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared state/action slices used by the schema table.
+// ---------------------------------------------------------------------------
+
+const S_NONE: &[StateField] = &[];
+const S_ENABLED_FOCUSED: &[StateField] = &[StateField::Enabled, StateField::Focused];
+const S_BUTTON: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Selected,
+    StateField::Busy,
+];
+const S_CLICKABLE: &[StateField] = &[StateField::Enabled, StateField::Focused, StateField::Busy];
+const S_TOGGLE: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Checked,
+    StateField::Required,
+    StateField::Invalid,
+];
+const S_INPUT: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Required,
+    StateField::ReadOnly,
+    StateField::Invalid,
+];
+const S_INPUT_SIMPLE: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Required,
+    StateField::Invalid,
+];
+const S_SELECTABLE: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Selected,
+    StateField::Focused,
+];
+const S_ROW: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Selected,
+    StateField::Expanded,
+    StateField::Focused,
+];
+const S_EXPANDABLE: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Expanded,
+    StateField::Focused,
+];
+const S_EXPANDED: &[StateField] = &[StateField::Expanded];
+const S_FOCUSED: &[StateField] = &[StateField::Focused];
+const S_SELECTED: &[StateField] = &[StateField::Selected];
+const S_INVALID: &[StateField] = &[StateField::Invalid];
+const S_BUSY: &[StateField] = &[StateField::Busy];
+const S_MULTISELECT: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Expanded,
+    StateField::Required,
+    StateField::ReadOnly,
+    StateField::Invalid,
+];
+const S_SCROLLBAR: &[StateField] = &[];
+
+const A_NONE: &[Action] = &[];
+const A_CLICK_FOCUS_KEY: &[Action] = &[Action::Click, Action::Focus, Action::Key];
+const A_CLICK_FOCUS: &[Action] = &[Action::Click, Action::Focus];
+const A_CLICK_SELECT_FOCUS_KEY: &[Action] =
+    &[Action::Click, Action::Select, Action::Focus, Action::Key];
+const A_CLICK_SELECT_SELECTABLE: &[Action] =
+    &[Action::Click, Action::Select, Action::Focus, Action::Key];
+const A_SET_TEXT: &[Action] = &[Action::SetText, Action::Click, Action::Focus, Action::Key];
+const A_SET_VALUE: &[Action] = &[Action::SetValue, Action::Click, Action::Focus, Action::Key];
+const A_SET_VALUE_CLICK: &[Action] = &[Action::SetValue, Action::Click, Action::Focus, Action::Key];
+const A_SET_VALUE_SELECT: &[Action] = &[
+    Action::SetValue,
+    Action::Click,
+    Action::Select,
+    Action::Focus,
+    Action::Key,
+];
+const A_SET_VALUE_TEXT: &[Action] = &[
+    Action::SetValue,
+    Action::SetText,
+    Action::Click,
+    Action::Focus,
+    Action::Key,
+];
+const A_EDIT_CELL: &[Action] = &[
+    Action::SetText,
+    Action::SetValue,
+    Action::Click,
+    Action::Focus,
+    Action::Key,
+];
+const A_ROW: &[Action] = &[Action::Click, Action::Select, Action::Focus];
+const A_SCROLL: &[Action] = &[Action::ScrollIntoView, Action::Focus];
+const A_FOCUS: &[Action] = &[Action::Focus];
+const A_MENU: &[Action] = &[Action::Focus, Action::Key];
+const A_CHIP: &[Action] = &[
+    Action::Click,
+    Action::Select,
+    Action::SetValue,
+    Action::Focus,
+    Action::Key,
+];
+const A_UPLOAD: &[Action] = &[Action::Click, Action::Drag, Action::Focus, Action::Key];
+const A_SCROLLBAR: &[Action] = &[Action::Drag, Action::ScrollIntoView, Action::Focus];
+const A_MULTISELECT: &[Action] = &[
+    Action::Click,
+    Action::SetValue,
+    Action::Select,
+    Action::Focus,
+    Action::Key,
+];
+
+const PIN_VALUES: &[&str] = &["left", "right"];
+const SORT_VALUES: &[&str] = &["asc", "desc"];
+const ALIGNMENT_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        name: "top-left",
+        doc: "Align to the start of both axes.",
+    },
+    FlagSpec {
+        name: "top-right",
+        doc: "Align to the top and end.",
+    },
+    FlagSpec {
+        name: "bottom-left",
+        doc: "Align to the bottom and start.",
+    },
+    FlagSpec {
+        name: "bottom-right",
+        doc: "Align to the bottom and end.",
+    },
+    FlagSpec {
+        name: "center",
+        doc: "Center on both axes.",
+    },
+    FlagSpec {
+        name: "top",
+        doc: "Align to the top, centered horizontally.",
+    },
+    FlagSpec {
+        name: "bottom",
+        doc: "Align to the bottom, centered horizontally.",
+    },
+    FlagSpec {
+        name: "left",
+        doc: "Align left, centered vertically.",
+    },
+    FlagSpec {
+        name: "right",
+        doc: "Align right, centered vertically.",
+    },
+    FlagSpec {
+        name: "stretch",
+        doc: "Stretch across both axes.",
+    },
+];
+
+const ROLE_ALIGNMENT_FLAGS: &[FlagSpec] = ALIGNMENT_FLAGS;
+
+static SCHEMAS: [ComponentSchema; 94] = [
+    ComponentSchema {
+        role: Role::Window,
+        summary: "Top-level application window: brand label, screen, overlays and toasts.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the window label is the brand/page name.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "document",
+        aria_notes: "Window title is used for the page heading and preview top bar; body contains main content and overlay layers.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Screen,
+        summary: "Logical screen grouping a heading, toolbar, table and free-form body content.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; screen content comes from children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "region",
+        aria_notes: "No wrapper element; children are laid into the page stage or body fallback.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Toolbar,
+        summary: "Horizontal action bar grouping primary buttons on the left and filter comboboxes on the right.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; toolbar items come from children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "toolbar",
+        aria_notes: "Labelled with `aria-label` from the node label; buttons render left, comboboxes right.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Heading,
+        summary: "Page or group title.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the heading text is the label.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "heading",
+        aria_notes: "Screen headings render as the page `<h1>`; group headings render as `<h3>`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Text,
+        summary: "Plain body copy; an optional value is appended after the label.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Optional suffix appended to the label inside the paragraph.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "paragraph",
+        aria_notes: "Rendered as a plain `<p class=\"body-text\">` without an explicit ARIA role.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Button,
+        summary: "Text action button with primary/secondary emphasis, busy and disabled states.",
+        description: DescriptionSchema::mixed(
+            &[FlagSpec { name: "small", doc: "Compact button height." }],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the button caption is the label.", required: false },
+        state: S_BUTTON,
+        actions: A_CLICK_FOCUS_KEY,
+        aria_role: "button",
+        aria_notes: "Native `<button type=\"button\">`; `aria-busy` reflects busy. Primary emphasis is derived from an id ending in `/primary` or `/new` or a label starting with Save/Create/New, not from `description`. Free-form description text is rendered as menu meta when the button is a PopupMenu/CommandPalette child (for example `⌘E`), and `selected` is used when the button acts as a segmented/navigation item.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::IconButton,
+        summary: "Square icon-only button with emphasis, size variants and optional tooltip child.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "primary", doc: "Primary emphasis." },
+                FlagSpec { name: "ghost", doc: "Ghost (borderless) emphasis." },
+                FlagSpec { name: "sm", doc: "Small icon button and glyph." },
+                FlagSpec { name: "lg", doc: "Large icon button and glyph." },
+            ],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::IconName, meaning: "Icon name from the built-in line icon set; defaults to `plus`.", required: true },
+        state: S_CLICKABLE,
+        actions: A_CLICK_FOCUS_KEY,
+        aria_role: "button",
+        aria_notes: "`aria-label` is the node label; a Tooltip child replaces the native title with `aria-describedby`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::TextInput,
+        summary: "Single-line text input with hint text and optional password/clear/mono/counter features.",
+        description: DescriptionSchema::mixed(
+            &[
+                FlagSpec { name: "password", doc: "Render as a password input." },
+                FlagSpec { name: "clear", doc: "Show a clear button." },
+                FlagSpec { name: "mono", doc: "Use the monospace input style." },
+                FlagSpec { name: "counter", doc: "Show a character counter." },
+            ],
+            &[
+                PropSpec::new("maxlength", ValueConstraint::int(1, 1_000_000), "Maximum character length."),
+                PropSpec::new("prefix", ValueConstraint::Text, "Affix text before the input."),
+                PropSpec::new("suffix", ValueConstraint::Text, "Affix text after the input."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Current input text.", required: false },
+        state: S_INPUT,
+        actions: A_SET_TEXT,
+        aria_role: "textbox",
+        aria_notes: "Native `<input>` tied to its `<label for>`; `aria-invalid` and the error message come from `state.invalid`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Textarea,
+        summary: "Multi-line text input.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Current textarea content.", required: false },
+        state: S_INPUT,
+        actions: A_SET_TEXT,
+        aria_role: "textbox",
+        aria_notes: "Native `<textarea>` labelled by `<label for>`; free-text `description` is both hint and placeholder.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Combobox,
+        summary: "Option picker rendered as a dialog/toolbar select trigger or a table-cell badge.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Options, meaning: "Selected option text, or the badge text inside a table cell.", required: false },
+        state: S_INPUT,
+        actions: A_SET_VALUE_SELECT,
+        aria_role: "button",
+        aria_notes: "Dialog and toolbar triggers are buttons labelled by `aria-label`/`aria-labelledby` with options in `title`/`data-options`; table cells render a static badge.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Checkbox,
+        summary: "Checkbox toggle, with choice-row, dialog-field and table-cell forms.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the checkbox label is the label (table cells use it as accessible name).", required: false },
+        state: S_TOGGLE,
+        actions: A_CLICK_FOCUS_KEY,
+        aria_role: "checkbox",
+        aria_notes: "`role=\"checkbox\"` with `aria-checked`; table-cell variant uses `aria-label`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Radio,
+        summary: "Radio button choice row.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the radio label is the label.", required: false },
+        state: S_TOGGLE,
+        actions: A_CLICK_FOCUS_KEY,
+        aria_role: "radio",
+        aria_notes: "`role=\"radio\"` with `aria-checked`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Switch,
+        summary: "On/off switch row.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the switch label is the label.", required: false },
+        state: S_TOGGLE,
+        actions: A_CLICK_FOCUS_KEY,
+        aria_role: "switch",
+        aria_notes: "`role=\"switch\"` with `aria-checked`; dialog variant uses `role=\"checkbox\"`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Table,
+        summary: "Data table with column metadata, row selection, expansion, tree depth and pagination slicing.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "sticky", doc: "Sticky header styling." },
+                FlagSpec { name: "virtual", doc: "Virtualized table styling." },
+                FlagSpec { name: "dense", doc: "Compact row density." },
+                FlagSpec { name: "striped", doc: "Alternating row striping." },
+            ],
+            &[
+                PropSpec::new("page", ValueConstraint::int(1, 1_000_000), "1-based page number (requires `page-size`)."),
+                PropSpec::new("page-size", ValueConstraint::int(1, 500), "Rows per page; slices rows when present."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; columns and rows are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "grid",
+        aria_notes: "Rendered as `<table role=\"grid\">` with `<th scope=\"col\">` headers and native row/cell elements.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::ColumnHeader,
+        summary: "Table column header with width, pinning, visibility and sort direction.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "hidden", doc: "Hide the column from the table." }],
+            &[
+                PropSpec::new("w", ValueConstraint::int(32, 960), "Column width in pixels."),
+                PropSpec::new("pin", ValueConstraint::one_of(PIN_VALUES), "Pin the column to the left or right edge."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::Enum(SORT_VALUES), meaning: "Optional sort direction: `asc` or `desc` (requires the Click action to render as a sortable header).", required: false },
+        state: S_ENABLED_FOCUSED,
+        actions: A_CLICK_FOCUS_KEY,
+        aria_role: "columnheader",
+        aria_notes: "Native `<th scope=\"col\">`; sortable headers wrap a button with sort arrows.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Row,
+        summary: "Table row (also used as a horizontal layout row).",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[PropSpec::new("depth", ValueConstraint::int(0, 256), "Tree indentation depth for table rows.")],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; row cells/children carry values.", required: false },
+        state: S_ROW,
+        actions: A_ROW,
+        aria_role: "row",
+        aria_notes: "Table rows render as `<tr>`; layout rows render a horizontal flex row. Expanded rows add a detail row.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Cell,
+        summary: "Table data cell with text or monospace formatting and optional inline editing.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Cell text; empty cells render an em dash in monospace columns.", required: false },
+        state: S_FOCUSED,
+        actions: A_EDIT_CELL,
+        aria_role: "cell",
+        aria_notes: "Native `<td>`; editable cells expose `data-editable` and `data-value` hooks.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Tag,
+        summary: "Small label tag with an optional tone dot and selected state.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "ink", doc: "Ink-coloured status dot." },
+                FlagSpec { name: "slate", doc: "Slate-coloured status dot." },
+                FlagSpec { name: "low", doc: "Low-contrast status dot." },
+                FlagSpec { name: "live", doc: "Live (green) status dot." },
+            ],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the tag caption is the label.", required: false },
+        state: S_SELECTABLE,
+        actions: A_CLICK_SELECT_SELECTABLE,
+        aria_role: "none",
+        aria_notes: "Rendered as a span; selected tags add `aria-pressed=\"true\"`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Avatar,
+        summary: "User/entity avatar with initials fallback, image source, size and presence status.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "sm", doc: "Small avatar." },
+                FlagSpec { name: "md", doc: "Medium (default) avatar." },
+                FlagSpec { name: "lg", doc: "Large avatar." },
+                FlagSpec { name: "online", doc: "Online presence status." },
+                FlagSpec { name: "away", doc: "Away presence status." },
+                FlagSpec { name: "offline", doc: "Offline presence status." },
+            ],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::ImageSource, meaning: "Optional image URL through the safe image allowlist; otherwise initials derived from the label.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "img",
+        aria_notes: "`role=\"img\"` with `aria-label` and `title` set to the node label.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Progress,
+        summary: "Linear or circular progress indicator; missing value renders indeterminate.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "circular", doc: "Render as a circular ring." }],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::Percent, meaning: "Progress percentage 0..100 (trailing `%` accepted); absent means indeterminate.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "progressbar",
+        aria_notes: "`aria-valuenow/min/max` for determinate progress; `aria-valuetext=\"loading\"` when indeterminate.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Spinner,
+        summary: "Loading spinner in small, default or large size.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "sm", doc: "Small spinner." },
+                FlagSpec { name: "md", doc: "Medium (default) spinner." },
+                FlagSpec { name: "lg", doc: "Large spinner." },
+            ],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the label is the accessible name.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "progressbar",
+        aria_notes: "`role=\"progressbar\"` with `aria-label`; animation respects reduced motion.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Skeleton,
+        summary: "Loading placeholder line, title, circle, pill or block.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "line", doc: "Single text line (default)." },
+                FlagSpec { name: "title", doc: "Title-sized placeholder." },
+                FlagSpec { name: "circle", doc: "Circular placeholder." },
+                FlagSpec { name: "pill", doc: "Pill-shaped placeholder." },
+                FlagSpec { name: "block", doc: "Rectangular block placeholder." },
+            ],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::CssLength, meaning: "Optional CSS width for the placeholder, e.g. `46%` or `120px`.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Decorative placeholder hidden with `aria-hidden=\"true\"`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Scrollbar,
+        summary: "Custom scrollbar track/thumb, optionally wrapping real scroll content.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "horizontal", doc: "Horizontal orientation." }],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::Number, meaning: "Thumb position ratio in 0..1; parsed as a number and clamped.", required: false },
+        state: S_SCROLLBAR,
+        actions: A_SCROLLBAR,
+        aria_role: "scrollbar",
+        aria_notes: "`role=\"scrollbar\"`, `aria-orientation`, `aria-valuenow/min/max`; with children wraps a focusable scroll view.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Card,
+        summary: "Section card with a title and body children.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "wide", doc: "Span both columns in the page grid." }],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the card title is the label.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "region",
+        aria_notes: "Rendered as a `<section>` with an `<h3>` title; no explicit ARIA role.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Banner,
+        summary: "Inline status banner with title, body copy, optional navigation and busy state.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "inverse", doc: "Inverted colour treatment." }],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Optional body copy rendered under the title.", required: false },
+        state: S_BUSY,
+        actions: A_NONE,
+        aria_role: "status",
+        aria_notes: "`role=\"status\"`; busy swaps the marker for a spinner and adds `is-busy`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Tooltip,
+        summary: "Tooltip bubble; rendered inline inside an IconButton or as a static specimen.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "top", doc: "Place the bubble above (default)." },
+                FlagSpec { name: "bottom", doc: "Place the bubble below." },
+                FlagSpec { name: "left", doc: "Place the bubble to the left." },
+                FlagSpec { name: "right", doc: "Place the bubble to the right." },
+            ],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Optional rich body text shown under the title.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "tooltip",
+        aria_notes: "`role=\"tooltip\"` with a stable id; the parent control references it via `aria-describedby`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Dialog,
+        summary: "Modal dialog with form fields, actions and a title.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; fields and buttons are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "dialog",
+        aria_notes: "`role=\"dialog\"` with `aria-modal=\"true\"` and `aria-label` from the node label.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Drawer,
+        summary: "Side sheet overlay anchored right by default, left with the `left` token.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "left", doc: "Anchor the drawer to the left." }],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; drawer content is children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "dialog",
+        aria_notes: "Rendered as an `<aside class=\"drawer\" role=\"dialog\" aria-modal=\"true\" aria-label=...>` over a scrim.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Status,
+        summary: "Inline status row used as a table empty-state message.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the message is the label.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Inside a table with no rows, the label fills the empty-row message.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Empty,
+        summary: "Empty-state panel with title, supporting copy and optional action children.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the title is the label.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "status",
+        aria_notes: "`role=\"status\"`; description renders as supporting copy.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Toast,
+        summary: "Transient notification toast with optional action children.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the toast message is the label.", required: false },
+        state: S_FOCUSED,
+        actions: A_CLICK_FOCUS,
+        aria_role: "status",
+        aria_notes: "`role=\"status\"`; stacked toasts render in a `toast-stack` container.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::List,
+        summary: "Vertical list container with optional virtualization styling and max height.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "virtual", doc: "Apply the virtualized list style." }],
+            &[PropSpec::new("max-h", ValueConstraint::int(32, 4096), "Maximum height in pixels.")],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; items are children.", required: false },
+        state: S_NONE,
+        actions: A_SCROLL,
+        aria_role: "list",
+        aria_notes: "`role=\"list\"`; the label is used as `aria-label` when present.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::ListItem,
+        summary: "List item with optional title/description, swipe hint, tree children or breadcrumb/menu use.",
+        description: DescriptionSchema::mixed(
+            &[FlagSpec { name: "swipe", doc: "Apply the swipe-action item style." }],
+            &[PropSpec::new("gap", ValueConstraint::int(0, 96), "Gap token accepted in description; excluded from detail text.")],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the item title is the label and free description is detail copy.", required: false },
+        state: S_ROW,
+        actions: A_CLICK_SELECT_FOCUS_KEY,
+        aria_role: "listitem",
+        aria_notes: "`role=\"listitem\"`; inside TreeView children render as `role=\"treeitem\"` with `aria-expanded`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::TabList,
+        summary: "Container of tab buttons.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; tabs are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "tablist",
+        aria_notes: "`role=\"tablist\"` with `aria-label` from the node label.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Tab,
+        summary: "Selectable tab button.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the tab caption is the label.", required: false },
+        state: S_SELECTABLE,
+        actions: A_CLICK_SELECT_FOCUS_KEY,
+        aria_role: "tab",
+        aria_notes: "`role=\"tab\"` with `aria-selected`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Separator,
+        summary: "Horizontal rule or vertical separator.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "vertical", doc: "Render a vertical separator." }],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "separator",
+        aria_notes: "Horizontal uses `<hr role=\"separator\">`; vertical uses `aria-orientation=\"vertical\"`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Stack,
+        summary: "Vertical stack container aligning children within a grid cell.",
+        description: DescriptionSchema::tokens(ROLE_ALIGNMENT_FLAGS, &[]),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; children carry content.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "group",
+        aria_notes: "`role=\"group\"` with `aria-label` when the label is non-empty; alignment maps to CSS align/justify items.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Positioned,
+        summary: "Positioned child inside a Stack, using the same alignment tokens as Stack.",
+        description: DescriptionSchema::tokens(ROLE_ALIGNMENT_FLAGS, &[]),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; children carry content.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Rendered as a plain div with `align-self`/`justify-self` styles.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Grid,
+        summary: "Responsive column grid with configurable columns and gap.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[
+                PropSpec::new("cols", ValueConstraint::int(1, 12), "Column count; falls back to `value`, then 2."),
+                PropSpec::new("gap", ValueConstraint::int(0, 96), "Gap in pixels; defaults to 12."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::Integer, meaning: "Fallback column count when the `cols` token is absent.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "group",
+        aria_notes: "`role=\"group\"` with `aria-label` when the label is non-empty; lays children out on a CSS grid.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Wrap,
+        summary: "Wrapping flex row with gap and cross-axis alignment.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "start", doc: "Align items to the start." },
+                FlagSpec { name: "center", doc: "Center items (default)." },
+                FlagSpec { name: "end", doc: "Align items to the end." },
+            ],
+            &[PropSpec::new("gap", ValueConstraint::int(0, 96), "Gap in pixels; defaults to 12.")],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; children carry content.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "group",
+        aria_notes: "`role=\"group\"` with `aria-label` when the label is non-empty.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Padding,
+        summary: "Padding container with independent horizontal, vertical and per-side spacing.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[
+                PropSpec::new("p", ValueConstraint::int(0, 256), "Base padding for all sides (falls back to `value`, then 12)."),
+                PropSpec::new("px", ValueConstraint::int(0, 256), "Left/right padding; defaults to the base."),
+                PropSpec::new("py", ValueConstraint::int(0, 256), "Top/bottom padding; defaults to the base."),
+                PropSpec::new("pt", ValueConstraint::int(0, 256), "Top padding; defaults to `py`."),
+                PropSpec::new("pr", ValueConstraint::int(0, 256), "Right padding; defaults to `px`."),
+                PropSpec::new("pb", ValueConstraint::int(0, 256), "Bottom padding; defaults to `py`."),
+                PropSpec::new("pl", ValueConstraint::int(0, 256), "Left padding; defaults to `px`."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::Integer, meaning: "Fallback base padding in pixels when the `p` token is absent.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Rendered as a plain div with inline padding style.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Spacer,
+        summary: "Flexible spacer occupying remaining space in a row or stack.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Decorative `aria-hidden=\"true\"` div.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Scroll,
+        summary: "Scrollable viewport in vertical or horizontal orientation with max size bounds.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "horizontal", doc: "Scroll horizontally instead of vertically." }],
+            &[
+                PropSpec::new("max-h", ValueConstraint::int(32, 4096), "Maximum height in pixels for vertical scrolling."),
+                PropSpec::new("max-w", ValueConstraint::int(32, 4096), "Maximum width in pixels for horizontal scrolling."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::Integer, meaning: "Fallback max height/width in pixels when the matching token is absent.", required: false },
+        state: S_FOCUSED,
+        actions: A_SCROLL,
+        aria_role: "group",
+        aria_notes: "Focusable `role=\"group\"` with `tabindex=\"0\"` and `aria-label` when labelled.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Icon,
+        summary: "Standalone line icon with size and tone tokens.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "sm", doc: "Small icon." },
+                FlagSpec { name: "lg", doc: "Large icon." },
+                FlagSpec { name: "muted", doc: "Muted tone." },
+                FlagSpec { name: "accent", doc: "Accent tone." },
+            ],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::IconName, meaning: "Icon name from the built-in line icon set; defaults to `plus`.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "img",
+        aria_notes: "Labelled icons use `role=\"img\"` with `aria-label`; unlabelled icons are `aria-hidden=\"true\"`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Image,
+        summary: "Responsive image with safe-source allowlist and fallback placeholder.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "sm", doc: "Small default size (48x48)." },
+                FlagSpec { name: "md", doc: "Medium default size (120x80)." },
+                FlagSpec { name: "lg", doc: "Large default size (180x120)." },
+                FlagSpec { name: "rounded", doc: "Rounded corners." },
+                FlagSpec { name: "circle", doc: "Circular crop with equal width/height." },
+                FlagSpec { name: "contain", doc: "Preserve aspect ratio inside the box." },
+            ],
+            &[
+                PropSpec::new("w", ValueConstraint::int(16, 640), "Width in pixels."),
+                PropSpec::new("h", ValueConstraint::int(16, 640), "Height in pixels."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::ImageSource, meaning: "Image source through the safe image allowlist (http/https, relative paths, safe data:image/*); unsafe or missing URLs fall back to a placeholder.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "img",
+        aria_notes: "Image alt text is the node label; fallback placeholder uses `role=\"img\"` with the same label.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Badge,
+        summary: "Standalone count/label badge or dot marker wrapping children.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "dot", doc: "Render a dot-only marker." },
+                FlagSpec { name: "accent", doc: "Accent tone." },
+                FlagSpec { name: "muted", doc: "Muted tone." },
+            ],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Marker text/count; when absent a standalone badge falls back to the label and a wrapping badge uses a dot.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Rendered as spans; when wrapping children the label is exposed with `aria-label`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Slider,
+        summary: "Range slider with numeric bounds, step, suffix and live output.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[
+                PropSpec::new("min", ValueConstraint::number(-1.0e9, 1.0e9), "Minimum value; defaults to 0."),
+                PropSpec::new("max", ValueConstraint::number(-1.0e9, 1.0e9), "Maximum value; defaults to 100."),
+                PropSpec::new("step", ValueConstraint::number(0.000_001, 1.0e9), "Positive step; non-positive values fall back to 1."),
+                PropSpec::new("suffix", ValueConstraint::Text, "Text appended to the output value."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::Number, meaning: "Current numeric value, clamped to min..max.", required: false },
+        state: S_INPUT_SIMPLE,
+        actions: A_SET_VALUE,
+        aria_role: "slider",
+        aria_notes: "Native `<input type=\"range\">` tied to its label and paired with an output element.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::NumberInput,
+        summary: "Numeric input with optional bounds, step and prefix/suffix affixes.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[
+                PropSpec::new("min", ValueConstraint::number(-1.0e9, 1.0e9), "Minimum allowed value attribute."),
+                PropSpec::new("max", ValueConstraint::number(-1.0e9, 1.0e9), "Maximum allowed value attribute."),
+                PropSpec::new("step", ValueConstraint::number(0.000_001, 1.0e9), "Positive step attribute."),
+                PropSpec::new("prefix", ValueConstraint::Text, "Affix text before the input."),
+                PropSpec::new("suffix", ValueConstraint::Text, "Affix text after the input."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::Number, meaning: "Current numeric text value.", required: false },
+        state: S_INPUT,
+        actions: A_SET_VALUE_TEXT,
+        aria_role: "spinbutton",
+        aria_notes: "Native `<input type=\"number\">` tied to its label; `aria-invalid` from `state.invalid`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Search,
+        summary: "Search input with leading icon and optional result list in a listbox panel.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Current search query text.", required: false },
+        state: S_INPUT,
+        actions: A_SET_TEXT,
+        aria_role: "searchbox",
+        aria_notes: "Native `<input type=\"search\">`; child results render in a `role=\"listbox\"` panel.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::MultiSelect,
+        summary: "Multi-choice selector rendered as a checkbox list or a compact trigger summary.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; selected options are child nodes with checked state.", required: false },
+        state: S_MULTISELECT,
+        actions: A_MULTISELECT,
+        aria_role: "group",
+        aria_notes: "Closed state renders a trigger button with `aria-expanded=\"false\"` and selected count; open list is a labelled group.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::SegmentedButton,
+        summary: "Segmented control whose Button children act as single-select segments.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; selected state lives on child segments.", required: false },
+        state: S_NONE,
+        actions: A_CLICK_SELECT_FOCUS_KEY,
+        aria_role: "group",
+        aria_notes: "`role=\"group\"`; children expose `aria-pressed` from their selected state.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::DatePicker,
+        summary: "Calendar date picker with month navigation and selected-date footer.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[PropSpec::new("month", ValueConstraint::YearMonth, "Initial or fallback month (YYYY-MM) when no date value is set.")],
+        ),
+        value: ValueSpec { kind: ValueKind::Date, meaning: "Selected date in `YYYY-MM-DD` form.", required: false },
+        state: S_INPUT_SIMPLE,
+        actions: A_SET_VALUE_CLICK,
+        aria_role: "group",
+        aria_notes: "`role=\"group\"` with `aria-label`; day buttons use `aria-current=\"date\"` for the selection.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::TimePicker,
+        summary: "Time input with step granularity.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[PropSpec::new("step", ValueConstraint::int(1, 3600), "Step in seconds; defaults to 60.")],
+        ),
+        value: ValueSpec { kind: ValueKind::Time, meaning: "Time value in `HH:MM` form.", required: false },
+        state: S_INPUT_SIMPLE,
+        actions: A_SET_VALUE_TEXT,
+        aria_role: "textbox",
+        aria_notes: "Native `<input type=\"time\">` tied to its label.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::PopupMenu,
+        summary: "Anchored menu of button and static list-item entries; hidden when `expanded=false`.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; menu entries are children.", required: false },
+        state: S_EXPANDED,
+        actions: A_MENU,
+        aria_role: "menu",
+        aria_notes: "`role=\"menu\"` containing `role=\"menuitem\"` buttons; hidden when `state.expanded == Some(false)`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::BottomSheet,
+        summary: "Bottom modal sheet with title, subtitle and body children; hidden when `expanded=false`.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; sheet content is children.", required: false },
+        state: S_EXPANDED,
+        actions: A_NONE,
+        aria_role: "dialog",
+        aria_notes: "`role=\"dialog\"` with `aria-modal=\"true\"` over a scrim; description renders as subtitle.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::LoadingOverlay,
+        summary: "Loading overlay with spinner, title and optional detail copy.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the label defaults to `Loading`.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "status",
+        aria_notes: "`role=\"status\"` with `aria-live=\"polite\"`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::ConfirmDialog,
+        summary: "Confirmation alert dialog with message and action children; hidden when `expanded=false`.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the dialog title is the label and description is the message.", required: false },
+        state: S_EXPANDED,
+        actions: A_NONE,
+        aria_role: "alertdialog",
+        aria_notes: "`role=\"alertdialog\"` with `aria-modal=\"true\"`; label defaults to `Confirm`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Form,
+        summary: "Form container grouping field and action children.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; fields are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "form",
+        aria_notes: "`role=\"form\"` with `aria-label` when the label is non-empty.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::FormField,
+        summary: "Form field wrapper with label, hint and error message around a control child.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the control child carries the value.", required: false },
+        state: S_INVALID,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Field grouping div; `state.invalid` renders a `role=\"alert\"` error message.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Pagination,
+        summary: "Page navigation with previous/next and numbered page buttons.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[PropSpec::new("pages", ValueConstraint::int(1, 1_000_000), "Total page count; defaults to 1.")],
+        ),
+        value: ValueSpec { kind: ValueKind::Integer, meaning: "Current 1-based page number, clamped to 1..pages.", required: false },
+        state: S_ENABLED_FOCUSED,
+        actions: A_SET_VALUE_CLICK,
+        aria_role: "navigation",
+        aria_notes: "`<nav role=\"navigation\">` labelled from the label or `Pagination`; current page uses `aria-current=\"page\"`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::ExpansionTile,
+        summary: "Collapsible section with header button, subtitle and expanded body children.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the section title is the label and description is the subtitle.", required: false },
+        state: S_EXPANDABLE,
+        actions: A_CLICK_FOCUS_KEY,
+        aria_role: "group",
+        aria_notes: "Header button exposes `aria-expanded`; body children render only when `expanded == Some(true)`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Breadcrumb,
+        summary: "Breadcrumb navigation; the last child is the current page.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; crumbs are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "navigation",
+        aria_notes: "`<nav role=\"navigation\">`; the last crumb gets `aria-current=\"page\"`, clickable crumbs with Click become buttons.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::TreeView,
+        summary: "Hierarchical tree whose ListItem children render as tree items with expandable groups.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; tree nodes are children.", required: false },
+        state: S_NONE,
+        actions: A_SCROLL,
+        aria_role: "tree",
+        aria_notes: "Root is `role=\"tree\"`; nested ListItem children use `role=\"treeitem\"` and `aria-expanded` when they have children.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Stepper,
+        summary: "Ordered step list where the selected child marks the current step and earlier steps are done.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; steps are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "list",
+        aria_notes: "`<ol>` step list; child descriptions render as subtitles.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Chip,
+        summary: "Filter/choice/input/action chip with selected state and optional dismiss button.",
+        description: DescriptionSchema::tokens(
+            &[
+                FlagSpec { name: "filter", doc: "Filter chip variant." },
+                FlagSpec { name: "choice", doc: "Choice chip variant." },
+                FlagSpec { name: "input", doc: "Input chip that shows a dismiss button." },
+                FlagSpec { name: "action", doc: "Action chip variant." },
+                FlagSpec { name: "dismissible", doc: "Show a dismiss button on non-input chips." },
+            ],
+            &[],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the chip caption is the label.", required: false },
+        state: S_SELECTABLE,
+        actions: A_CHIP,
+        aria_role: "button",
+        aria_notes: "Interactive chips render as buttons with `aria-pressed`; static/dismissible chips render a span with a trailing remove button.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Upload,
+        summary: "File drop zone with title, helper copy and action children.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the title is the label and description is helper copy.", required: false },
+        state: S_ENABLED_FOCUSED,
+        actions: A_UPLOAD,
+        aria_role: "group",
+        aria_notes: "`role=\"group\"` with `aria-label`; description renders as helper copy.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::ColorPicker,
+        summary: "Native colour input with hex value display.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Color, meaning: "Hex colour (`#RGB` or `#RRGGBB`); defaults to `#171717` when invalid.", required: false },
+        state: S_INPUT_SIMPLE,
+        actions: A_SET_VALUE_CLICK,
+        aria_role: "none",
+        aria_notes: "Native `<input type=\"color\">` tied to its label.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Rating,
+        summary: "Star rating with configurable star count.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[PropSpec::new("max", ValueConstraint::int(1, 10), "Number of stars; defaults to 5.")],
+        ),
+        value: ValueSpec { kind: ValueKind::Number, meaning: "Current rating value in 0..=max.", required: false },
+        state: S_ENABLED_FOCUSED,
+        actions: A_SET_VALUE_CLICK,
+        aria_role: "group",
+        aria_notes: "`role=\"group\"`; each star button has an `aria-label` of the form `N of max`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::TagInput,
+        summary: "Comma-separated tag input with removable-looking tag items and placeholder.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Comma-separated tag list rendered as tag items.", required: false },
+        state: S_INPUT,
+        actions: A_SET_TEXT,
+        aria_role: "textbox",
+        aria_notes: "The editable field is a text input tied to its label; description is the placeholder.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::MaskedInput,
+        summary: "Text input with a mask placeholder and maxlength derived from the mask.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Current formatted value.", required: false },
+        state: S_INPUT_SIMPLE,
+        actions: A_SET_TEXT,
+        aria_role: "textbox",
+        aria_notes: "Text input tied to its label; description is the mask/placeholder (defaults to `XXXX-XXXX`).",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::OtpInput,
+        summary: "One-time-code input with configurable code length.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[PropSpec::new("length", ValueConstraint::int(4, 10), "Code length/maxlength; defaults to 6.")],
+        ),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Entered one-time code.", required: false },
+        state: S_INPUT_SIMPLE,
+        actions: A_SET_TEXT,
+        aria_role: "textbox",
+        aria_notes: "Text input with `autocomplete=\"one-time-code\"` and `aria-label` from the label.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Timeline,
+        summary: "Ordered timeline of activity entries.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; entries are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "list",
+        aria_notes: "`<ol class=\"trel-timeline\">` with `aria-label` when labelled.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Carousel,
+        summary: "Slide carousel with previous/next controls and dot indicators.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Integer, meaning: "Zero-based active slide index, clamped to the child count.", required: false },
+        state: S_ENABLED_FOCUSED,
+        actions: A_SET_VALUE_CLICK,
+        aria_role: "group",
+        aria_notes: "`role=\"group\"` with `aria-roledescription=\"carousel\"`; controls expose previous/next labels.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Calendar,
+        summary: "Calendar view sharing the DatePicker renderer.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[PropSpec::new("month", ValueConstraint::YearMonth, "Initial or fallback month (YYYY-MM) when no date value is set.")],
+        ),
+        value: ValueSpec { kind: ValueKind::Date, meaning: "Selected date in `YYYY-MM-DD` form.", required: false },
+        state: S_INPUT_SIMPLE,
+        actions: A_SET_VALUE_CLICK,
+        aria_role: "group",
+        aria_notes: "Identical markup to DatePicker: `role=\"group\"` calendar grid with `aria-current=\"date\"`.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Statistic,
+        summary: "Single statistic with label, value and delta/subtitle.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Displayed value; defaults to `-`.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Plain spans; description renders as the delta/subtitle.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::Chart,
+        summary: "Simple bar chart from comma-separated numeric values.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::CsvNumbers, meaning: "Comma-separated numeric series; heights are relative to the maximum.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "img",
+        aria_notes: "`role=\"img\"` with `aria-label` when labelled; bars expose titles with series index and value.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Heatmap,
+        summary: "Heatmap grid from comma-separated intensity levels and column count.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[PropSpec::new("cols", ValueConstraint::int(1, 52), "Grid column count; defaults to 7.")],
+        ),
+        value: ValueSpec { kind: ValueKind::CsvNumbers, meaning: "Comma-separated intensity levels rounded/clamped to 0..4.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "img",
+        aria_notes: "`role=\"img\"` with `aria-label` when labelled.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::CodeViewer,
+        summary: "Code block with optional diff line highlighting and language metadata.",
+        description: DescriptionSchema::tokens(
+            &[FlagSpec { name: "diff", doc: "Highlight `+`/`-` lines as additions/deletions." }],
+            &[PropSpec::new("lang", ValueConstraint::Text, "Language label written to `data-lang`.")],
+        ),
+        value: ValueSpec { kind: ValueKind::Code, meaning: "Code text; falls back to the label when absent.", required: false },
+        state: S_FOCUSED,
+        actions: A_FOCUS,
+        aria_role: "none",
+        aria_notes: "Focusable `<pre tabindex=\"0\">` with `aria-label` from the label or `Code`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::RichText,
+        summary: "Basic Markdown-rich text supporting headings, lists, quotes, code, emphasis and safe links.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Markdown, meaning: "Markdown source; falls back to the label when absent.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "All text and attributes are HTML-escaped; links pass the safe-link allowlist.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::TabPanel,
+        summary: "Tab content panel shown only when selected.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; panel body is children.", required: false },
+        state: S_SELECTED,
+        actions: A_NONE,
+        aria_role: "tabpanel",
+        aria_notes: "`role=\"tabpanel\"`; hidden unless `state.selected` is true.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Popover,
+        summary: "Anchored popover panel with title, body copy and children.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; title is the label and description is body copy.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "dialog",
+        aria_notes: "`role=\"dialog\"` with `aria-label` when labelled.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::HoverCard,
+        summary: "Hover card variant of Popover with rich preview content.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; title is the label and description is body copy.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "dialog",
+        aria_notes: "`role=\"dialog\"` styled as a hover card.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::CommandPalette,
+        summary: "Command palette with search input, placeholder and command buttons.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; commands are Button children.", required: false },
+        state: S_NONE,
+        actions: A_CLICK_FOCUS_KEY,
+        aria_role: "dialog",
+        aria_notes: "`role=\"dialog\"`; search input's `aria-label` defaults to `Command palette`; command list is a `role=\"menu\"`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::ContextMenu,
+        summary: "Context menu variant of PopupMenu adding context-menu styling.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; menu entries are children.", required: false },
+        state: S_EXPANDED,
+        actions: A_MENU,
+        aria_role: "menu",
+        aria_notes: "Same semantics as PopupMenu: `role=\"menu\"` with `role=\"menuitem\"` entries, hidden when `expanded=false`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::RefreshIndicator,
+        summary: "Small inline refreshing indicator with spinner and label.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the label defaults to `Refreshing…`.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "status",
+        aria_notes: "`role=\"status\"` with `aria-live=\"polite\"`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::AppBar,
+        summary: "Application top bar with title and action children.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the app bar title is the label.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "banner",
+        aria_notes: "`<header role=\"banner\">` with a title and grouped actions.",
+        label_required: true,
+    },
+    ComponentSchema {
+        role: Role::NavigationBar,
+        summary: "Horizontal navigation bar; children render as nav items.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; nav items are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "navigation",
+        aria_notes: "`<nav role=\"navigation\">`; selected child items get `aria-current=\"page\"`.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::NavigationRail,
+        summary: "Vertical navigation rail sharing NavigationBar item rendering.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; nav items are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "navigation",
+        aria_notes: "`<nav role=\"navigation\">` styled as a vertical rail.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::NavigationDrawer,
+        summary: "Navigation drawer with optional title and navigation items.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; nav items are children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "navigation",
+        aria_notes: "`<nav role=\"navigation\">` with an optional title element.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Scaffold,
+        summary: "Page scaffold container for app bar/body composition.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; scaffold content is children.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Plain wrapper div; semantics come from its children.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Map,
+        summary: "Map placeholder with location pin, label and formatted coordinates.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::Text, meaning: "Optional coordinate text shown beside the pin.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "img",
+        aria_notes: "`role=\"img\"` with `aria-label` when labelled; rendered as a stylized placeholder, not an interactive map.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::WebView,
+        summary: "Sandboxed embedded web view accepting only explicit http(s) URLs.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::FrameSource, meaning: "Frame URL; only explicit `http://` or `https://` URLs are allowed, otherwise a blocked fallback renders.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Sandboxed `<iframe>` with a title; unsafe or missing URLs render a labelled fallback.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Video,
+        summary: "Native video player with URL allowlist and fallback notice.",
+        description: DescriptionSchema::free_text(),
+        value: ValueSpec { kind: ValueKind::MediaSource, meaning: "Media URL (http/https, relative paths or safe `data:video`/`data:audio`); unsafe or missing URLs render a fallback.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "none",
+        aria_notes: "Native `<video controls>` with `aria-label`; fallback is a labelled placeholder with a note.",
+        label_required: false,
+    },
+    ComponentSchema {
+        role: Role::Canvas,
+        summary: "Canvas placeholder element with explicit width/height tokens.",
+        description: DescriptionSchema::tokens(
+            &[],
+            &[
+                PropSpec::new("w", ValueConstraint::int(16, 1920), "Canvas width in pixels; defaults to 240."),
+                PropSpec::new("h", ValueConstraint::int(16, 1080), "Canvas height in pixels; defaults to 140."),
+            ],
+        ),
+        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the label is the accessible name and fallback content.", required: false },
+        state: S_NONE,
+        actions: A_NONE,
+        aria_role: "img",
+        aria_notes: "`<canvas role=\"img\">` with `aria-label` and fallback text.",
+        label_required: false,
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Role;
+
+    #[test]
+    fn schema_table_matches_role_order_and_covers_all_roles() {
+        assert_eq!(SCHEMAS.len(), Role::ALL.len());
+        assert_eq!(all_schemas().len(), 94);
+        for (role, schema) in Role::ALL.iter().zip(all_schemas()) {
+            assert_eq!(*role, schema.role, "schema table out of order");
+            assert!(!schema.summary.is_empty());
+            assert!(!schema.aria_role.is_empty());
+            assert!(!schema.value.meaning.is_empty());
+            let looked_up = role.schema();
+            assert_eq!(looked_up.role, *role);
+            assert_eq!(std::ptr::addr_of!(*looked_up), std::ptr::addr_of!(*schema));
+        }
+    }
+
+    #[test]
+    fn enum_constraints_and_ranges_are_reported() {
+        assert_eq!(
+            ValueConstraint::one_of(&["left", "right"]).validate("left"),
+            Ok(())
+        );
+        assert_eq!(
+            ValueConstraint::one_of(&["left", "right"]).validate("center"),
+            Err(ConstraintFailure::Malformed)
+        );
+        assert_eq!(ValueConstraint::int(1, 12).validate("12"), Ok(()));
+        assert_eq!(
+            ValueConstraint::int(1, 12).validate("13"),
+            Err(ConstraintFailure::OutOfRange)
+        );
+        assert_eq!(
+            ValueConstraint::int(1, 12).validate("0"),
+            Err(ConstraintFailure::OutOfRange)
+        );
+        assert_eq!(
+            ValueConstraint::int(1, 12).validate("x"),
+            Err(ConstraintFailure::Malformed)
+        );
+        assert_eq!(ValueConstraint::number(0.0, 10.0).validate("2.5"), Ok(()));
+        assert_eq!(
+            ValueConstraint::number(0.0, 10.0).validate("NaN"),
+            Err(ConstraintFailure::Malformed)
+        );
+        assert_eq!(
+            ValueConstraint::number(0.0, 10.0).validate("-1"),
+            Err(ConstraintFailure::OutOfRange)
+        );
+        assert_eq!(ValueConstraint::YearMonth.validate("2026-12"), Ok(()));
+        assert_eq!(
+            ValueConstraint::YearMonth.validate("2026-13"),
+            Err(ConstraintFailure::Malformed)
+        );
+        assert_eq!(
+            ValueConstraint::YearMonth.validate("Dec 2026"),
+            Err(ConstraintFailure::Malformed)
+        );
+        assert_eq!(
+            ValueConstraint::Text.validate(""),
+            Err(ConstraintFailure::Malformed)
+        );
+    }
+
+    #[test]
+    fn grid_parse_extracts_flags_props_and_diagnostics() {
+        let schema = Role::Grid.schema();
+        let parsed = schema.parse(Some("cols=3 gap=8"));
+        assert!(parsed.is_valid());
+        assert_eq!(parsed.u32("cols"), Some(3));
+        assert_eq!(parsed.u32("gap"), Some(8));
+        assert!(!parsed.has_flag("cols"));
+        assert_eq!(parsed.prop("cols").unwrap().value, "3");
+
+        let parsed = schema.parse(Some("cols=99 gap=x extra=1 unknown"));
+        let kinds: Vec<_> = parsed.diagnostics().iter().map(|d| d.code()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "props/out-of-range",
+                "props/invalid-value",
+                "props/unknown-prop",
+                "props/unknown-token"
+            ]
+        );
+        assert_eq!(parsed.u32("cols"), Some(99));
+        assert_eq!(parsed.get("extra"), Some("1"));
+        assert!(matches!(
+            parsed.diagnostics()[0].kind,
+            PropDiagnosticKind::OutOfRange { .. }
+        ));
+    }
+
+    #[test]
+    fn mixed_description_routes_unknown_bare_words_to_free_text() {
+        let schema = Role::TextInput.schema();
+        let parsed = schema.parse(Some("password maxlength=20 prefix=# Enter your email"));
+        assert!(parsed.is_valid());
+        assert_eq!(parsed.flags, vec!["password"]);
+        assert_eq!(parsed.prop("maxlength").unwrap().value, "20");
+        assert_eq!(parsed.free_text, "Enter your email");
+        let node = Node::new("f", Role::TextInput, "Email")
+            .description("password maxlength=20 prefix=# Enter your email");
+        assert!(node.validate_props().is_empty());
+
+        let bad = schema.parse(Some("maxlenght=20 hint"));
+        assert_eq!(bad.diagnostics().len(), 1);
+        assert_eq!(bad.diagnostics()[0].code(), "props/unknown-prop");
+        assert_eq!(bad.free_text, "maxlenght=20 hint");
+    }
+
+    #[test]
+    fn free_text_roles_do_not_flag_tokens() {
+        let parsed = Role::Textarea.schema().parse(Some("Note=anything; a=b c"));
+        assert!(parsed.is_valid());
+        assert_eq!(parsed.free_text, "Note=anything; a=b c");
+    }
+
+    #[test]
+    fn node_validation_covers_label_value_state_and_action() {
+        let missing_label = Node::new("b", Role::Button, "");
+        let diags = missing_label.validate_props();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code(), "props/missing-field");
+        assert!(matches!(
+            &diags[0].kind,
+            PropDiagnosticKind::MissingField { field } if field == "label"
+        ));
+
+        let no_icon = Node::new("icon", Role::IconButton, "Search");
+        let diags = no_icon.validate_props();
+        assert_eq!(diags.len(), 1);
+        assert!(matches!(
+            &diags[0].kind,
+            PropDiagnosticKind::MissingField { field } if field == "value"
+        ));
+
+        let mut bad = Node::new("b", Role::Button, "Save")
+            .description("small")
+            .action(Action::Click)
+            .checked(true)
+            .busy(true);
+        bad.actions.push(Action::Drag);
+        let diags = bad.validate_props();
+        let codes: Vec<_> = diags.iter().map(|d| d.code()).collect();
+        assert!(codes.contains(&"props/unsupported-state"));
+        assert!(codes.contains(&"props/unsupported-action"));
+
+        let dup = Node::new("h", Role::ColumnHeader, "Due").value("sideways");
+        let diags = dup.validate_props();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code(), "props/invalid-value");
+    }
+
+    #[test]
+    fn tree_validation_collects_issues_in_preorder() {
+        let tree = SemanticTree::new(
+            Node::new("app", Role::Window, "Demo")
+                .child(Node::new("grid", Role::Grid, "Go").description("bogus")),
+        );
+        let issues = validate_tree_props(&tree);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].node_id, "grid");
+        assert_eq!(issues[0].diagnostic.code(), "props/unknown-token");
+        assert!(issues[0].to_string().contains("grid"));
+    }
+
+    #[test]
+    fn diagnostics_serialize_with_stable_codes() {
+        let diag = Role::Grid
+            .schema()
+            .parse(Some("cols=42"))
+            .into_diagnostics()
+            .into_iter()
+            .next()
+            .unwrap();
+        let value = serde_json::to_value(&diag).unwrap();
+        assert_eq!(value["role"], "grid");
+        assert_eq!(value["kind"]["kind"], "out_of_range");
+        assert_eq!(value["kind"]["key"], "cols");
+        assert_eq!(diag.code(), "props/out-of-range");
+        assert!(diag.to_string().starts_with("[props/out-of-range]"));
+    }
+
+    #[test]
+    fn key_roles_expose_tokens_state_actions_and_aria() {
+        let button = Role::Button.schema();
+        assert!(button.flag("small").is_some());
+        assert!(button.supports_state(StateField::Busy));
+        assert!(button.supports_action(Action::Click));
+        assert_eq!(button.aria_role, "button");
+
+        let input = Role::TextInput.schema();
+        assert_eq!(input.description.mode, DescriptionMode::Mixed);
+        assert_eq!(
+            input.prop("maxlength").unwrap().constraint,
+            ValueConstraint::int(1, 1_000_000)
+        );
+        assert!(input.supports_state(StateField::ReadOnly));
+        assert_eq!(input.value.kind, ValueKind::Text);
+
+        let table = Role::Table.schema();
+        assert_eq!(
+            table.prop("page-size").unwrap().constraint,
+            ValueConstraint::int(1, 500)
+        );
+        assert_eq!(table.aria_role, "grid");
+
+        let combo = Role::Combobox.schema();
+        assert!(combo.supports_action(Action::SetValue));
+        assert_eq!(combo.value.kind, ValueKind::Options);
+
+        let cell = Role::Cell.schema();
+        assert!(cell.supports_action(Action::SetText));
+
+        let toast = Role::Toast.schema();
+        assert!(toast.supports_action(Action::Click));
+        assert_eq!(toast.aria_role, "status");
+
+        let badge = Role::Badge.schema();
+        assert!(badge.flag("dot").is_some());
+        assert!(badge.flag("accent").is_some());
+
+        let grid = Role::Grid.schema();
+        assert_eq!(
+            grid.prop("cols").unwrap().constraint,
+            ValueConstraint::int(1, 12)
+        );
+        assert_eq!(grid.value.kind, ValueKind::Integer);
+
+        let padding = Role::Padding.schema();
+        assert!(padding.prop("p").is_some());
+        assert!(padding.prop("pl").is_some());
+    }
+
+    #[test]
+    fn state_field_round_trips() {
+        for field in StateField::ALL {
+            assert_eq!(StateField::parse(field.as_str()), Some(field));
+        }
+        assert_eq!(StateField::parse("unknown"), None);
+    }
+}

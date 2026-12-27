@@ -13,8 +13,21 @@ pub use trel_runtime as runtime;
 pub use trel_test::TestApp;
 pub use trel_theme as theme;
 
-/// Everything generated code and hand-written hooks need.
+/// Component schemas, description parsing and node validation.
+pub mod props {
+    pub use trel_core::props::*;
+}
+
+/// Typed component builders backed by the component schemas.
+pub mod components {
+    pub use trel_core::builders::*;
+}
+
+/// Everything generated code and hand-written hooks need, including typed component
+/// builders and prop-schema validation helpers.
 pub mod prelude {
+    pub use trel_core::builders::*;
+    pub use trel_core::props::*;
     pub use trel_runtime::*;
 }
 

@@ -2,20 +2,24 @@
 //! `const` context where practical and has no OS or GPU dependency.
 
 pub mod action;
+pub mod builders;
 pub mod effect;
 pub mod error;
 pub mod id;
 pub mod intent;
 pub mod outcome;
 pub mod params;
+pub mod props;
 pub mod semantic;
 
 pub use action::Action;
+pub use builders::*;
 pub use effect::{Effect, HostEvent, NotifyLevel};
 pub use error::UserError;
 pub use id::{Actor, Date, Uuid};
 pub use intent::{Confirm, IntentSpec, Risk};
 pub use outcome::TransitionOutcome;
+pub use props::*;
 pub use semantic::{Node, NodeState, Origin, Role, SemanticTree, Source, Trust};
 
 /// Sort direction shared by generated table states.

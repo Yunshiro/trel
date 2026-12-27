@@ -114,6 +114,51 @@ fn main() {
 
 `cargo run` 后打开 `demo.html` 就是一个自包含页面。需要会话、状态机、测试宏或交互式预览时，使用 `trel new` 生成的项目，或直接克隆仓库跑示例。
 
+#### 组件 schema、校验与类型化构建器
+
+全部 94 个 `Role` 都有结构化组件描述符（`trel_core::props::schema(role)` / `Role::schema()`），声明允许的 `description` token 与取值范围、`value` 含义、可用 `NodeState` 字段、可交互 `Action`、ARIA 角色与映射说明。校验 API 返回结构化诊断：
+
+```rust
+use trel::prelude::*;
+
+let bad = Node::new("grid", Role::Grid, "Grid").description("cols=99 bogus=1");
+for diagnostic in bad.validate_props() {
+    println!("{}: {}", diagnostic.code(), diagnostic.message);
+}
+// props/out-of-range: value `99` for `cols` on grid is out of range: expected integer in 1..=12
+// props/unknown-prop: unknown description property `bogus` for grid
+
+let tree = SemanticTree::new(Node::new("app", Role::Window, "Demo"));
+let issues = trel::props::validate_tree_props(&tree); // 逐节点收集 issue
+```
+
+常用组件提供 schema 驱动的类型化构建器（`trel::components::*`，同时通过 `trel::prelude::*` 导出），方法名与 schema token 对应，数值自动收敛到合法范围，`try_build()` 运行完整校验：
+
+```rust
+use trel::prelude::*;
+
+let table = TableBuilder::new("tasks", "Tasks")
+    .sticky()
+    .dense()
+    .page_slice(1, 10)
+    .column(ColumnHeaderBuilder::new("tasks/header/title", "Title").width(180).sortable(true))
+    .row(
+        RowBuilder::new("tasks/row/1", "Row 1")
+            .cell(CellBuilder::new("tasks/row/1/title", "Title").value("Ship").editable(true)),
+    )
+    .build();
+
+let dialog = DialogBuilder::new("dialog.Task", "Create task")
+    .text_input(TextInputBuilder::new("dialog.Task/title", "Title").required(true))
+    .switch(SwitchBuilder::new("dialog.Task/notify", "Notify").checked(true))
+    .cancel_button("Cancel")
+    .save_button("Save")
+    .try_build()
+    .expect("valid dialog props");
+```
+
+已内置构建器：`ButtonBuilder`、`IconButtonBuilder`、`TextInputBuilder`、`TextareaBuilder`、`CheckboxBuilder`、`RadioBuilder`、`SwitchBuilder`、`ComboboxBuilder`、`TableBuilder`、`ColumnHeaderBuilder`、`RowBuilder`、`CellBuilder`、`DialogBuilder`、`ToastBuilder`、`BadgeBuilder`、`StackBuilder`、`PositionedBuilder`、`GridBuilder`、`WrapBuilder`、`PaddingBuilder`。
+
 ### 5. 克隆仓库跑示例
 
 ```bash
@@ -162,8 +207,8 @@ cd examples/tasks
 
 | crate | 职责 |
 |---|---|
-| `trel` | 门面 crate：`trel::prelude::*`、`trel::render_html`、`trel::theme`、`trel::test`、`trel::proto`、`#[trel::test]` |
-| `trel-core` | `Uuid`、`Date`、`Action`、`Node`/`Role`/`NodeState`/`Origin` 语义树、`IntentSpec`、`Effect`、`TransitionOutcome`、`UserError` |
+| `trel` | 门面 crate：`trel::prelude::*`、`trel::render_html`、`trel::theme`、`trel::test`、`trel::proto`、`trel::components`、`trel::props`、`#[trel::test]` |
+| `trel-core` | `Uuid`、`Date`、`Action`、`Node`/`Role`/`NodeState`/`Origin` 语义树、`IntentSpec`、`Effect`、`TransitionOutcome`、`UserError`、94 角色组件 schema/校验与类型化构建器 |
 | `trel-theme` | Geist Light 设计 token 与 `:root` CSS 变量 |
 | `trel-render-html` | 语义树 → 自包含 HTML/CSS 渲染器（含交互脚本与组件画廊示例） |
 | `trel-spec` | `app.toml` 事实模型、校验诊断（`TREL-SPEC-*`）、`trel explain` 规则表 |

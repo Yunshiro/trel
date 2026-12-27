@@ -19,6 +19,23 @@ All notable changes to this project are documented in this file.
   and `TREL-SPEC-0014` (non-`memory` `app.store`).
 - `route` is now exported in the generated `capabilities.json` manifest.
 - `CHANGELOG.md`.
+- Component prop schema layer in `trel-core`: `props::schema(role)` / `Role::schema()`
+  describes all 94 roles (description token grammar and constraints, `value` meaning,
+  usable `NodeState` fields, `Action` list, ARIA mapping); `ParsedProps`,
+  `Node::validate_props`, `Role::validate_description`, `validate_tree_props` and
+  structured `PropDiagnostic` codes (`props/unknown-token`, `props/unknown-prop`,
+  `props/invalid-value`, `props/out-of-range`, `props/missing-field`,
+  `props/unsupported-state`, `props/unsupported-action`).
+- Schema-aware typed component builders in `trel-core::builders`, re-exported via
+  `trel::components` and `trel::prelude`: `ButtonBuilder`, `IconButtonBuilder`,
+  `TextInputBuilder`, `TextareaBuilder`, `CheckboxBuilder`, `RadioBuilder`,
+  `SwitchBuilder`, `ComboboxBuilder`, `TableBuilder`, `ColumnHeaderBuilder`,
+  `RowBuilder`, `CellBuilder`, `DialogBuilder`, `ToastBuilder`, `BadgeBuilder`,
+  `StackBuilder`, `PositionedBuilder`, `GridBuilder`, `WrapBuilder`, `PaddingBuilder`
+  (each implements `Into<Node>` and exposes `build()` / `try_build()`).
+- `trel-render-html` split into focused modules (`components/{controls,inputs,overlays,table,layout,display,media,navigation,mod}.rs`,
+  `util`, `icons`, `markdown`, `css`, `js`, `tests`) and migrated description-token
+  parsing to `ParsedProps` from `trel-core` with byte-identical rendered output.
 - Batch 1 components (10 roles): `stack`, `positioned`, `grid`, `wrap`, `padding`,
   `spacer`, `scroll`, `icon`, `image` (safe protocol allowlist), `badge`, plus
   vertical `separator` and an expanded built-in icon set.
