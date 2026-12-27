@@ -127,7 +127,7 @@ fn main() {
 
 #### 组件 schema、校验与类型化构建器
 
-全部 94 个 `Role` 都有结构化组件描述符（`trel_core::props::schema(role)` / `Role::schema()`），声明允许的 `description` token 与取值范围、`value` 含义与格式约束、可用 `NodeState` 字段（`enabled` 为所有角色通用的子树禁用状态）、可交互 `Action`、ARIA 角色与映射说明。`ComponentSchema`、`FlagSpec`、`PropSpec`、`ValueSpec` 等描述类型均可 `serde` 序列化，CLI 也可直接按角色查询：
+全部 94 个 `Role` 都有结构化组件描述符（`trel_core::props::schema(role)` / `Role::schema()`），声明允许的 `description` token 与取值范围、`value` 含义与格式/语义范围约束（如 Progress `0..=100`、Scrollbar `0..=1`、Pagination `1..=pages`、Grid 回退列数 `1..=12`、Padding `0..=256`、Scroll `32..=4096`、Rating `0..=max`、Slider 与 NumberInput 按 `min`/`max`、Carousel 按子节点索引）、可用 `NodeState` 字段（`enabled` 为所有角色通用的子树禁用状态）、可交互 `Action`、ARIA 角色与映射说明。`ComponentSchema`、`FlagSpec`、`PropSpec`、`ValueSpec` 等描述类型均可 `serde` 序列化，CLI 也可直接按角色查询：
 
 ```bash
 trel catalog schemas            # 全部 94 个角色的完整 schema
@@ -136,7 +136,7 @@ trel catalog grid               # 非 topic 角色可直接用角色名
 trel catalog button --json      # 全局 JSON 模式下可管道处理
 ```
 
-渲染器与校验共用 `ParsedProps` / schema 解析；校验 API 返回结构化诊断：
+渲染器与校验共用 `ParsedProps` / schema 解析。`Node::parse_props` 只解析并诊断 `description` 语法；`Node::validate_props` / `SemanticTree::validate_props` / `validate_tree_props`（以及 `strict_props` 严格渲染）还会校验 label、description 约束、`value` 的格式与角色语义范围、状态与动作，并返回结构化诊断：
 
 ```rust
 use trel::prelude::*;
@@ -147,6 +147,12 @@ for diagnostic in bad.validate_props() {
 }
 // props/out-of-range: value `99` for `cols` on grid is out of range: expected integer in 1..=12
 // props/unknown-prop: unknown description property `bogus` for grid
+
+let bad_value = Node::new("progress", Role::Progress, "Build").value("101");
+for diagnostic in bad_value.validate_props() {
+    println!("{}: {}", diagnostic.code(), diagnostic.message);
+}
+// props/out-of-range: value `101` for `value` on progress is out of range: expected percentage 0..=100
 
 let tree = SemanticTree::new(Node::new("app", Role::Window, "Demo"));
 let issues = trel::props::validate_tree_props(&tree); // 逐节点收集 issue

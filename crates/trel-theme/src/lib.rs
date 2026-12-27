@@ -19,8 +19,8 @@
 //!   a whitelisted component selector (`[dark.component.<key>]` for dark mode).
 //!   Keys and properties are validated against [`COMPONENT_TARGETS`] and
 //!   [`COMPONENT_PROPERTIES`], and values reject resource-loading CSS functions,
-//!   remote/protocol-relative URLs, markup, comments and declaration-breaking
-//!   characters.
+//!   remote/protocol-relative URLs, markup, comments, unbalanced quotes/brackets
+//!   and declaration-breaking characters.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -885,6 +885,31 @@ fn is_hex_color(value: &str) -> bool {
     matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Rejects values whose quotes or brackets never close; they would otherwise let a
+/// single custom value swallow declarations inside the generated stylesheet.
+fn has_balanced_delimiters(value: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut stack: Vec<char> = Vec::new();
+    for ch in value.chars() {
+        match quote {
+            Some(open) => {
+                if ch == open {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '(' => stack.push('('),
+                '[' => stack.push('['),
+                ')' if stack.pop() != Some('(') => return false,
+                ']' if stack.pop() != Some('[') => return false,
+                _ => {}
+            },
+        }
+    }
+    quote.is_none() && stack.is_empty()
+}
+
 /// Rejects values that could break out of a CSS declaration or load remote/local resources.
 fn is_safe_css_value(value: &str) -> bool {
     if value.trim().is_empty() {
@@ -894,6 +919,9 @@ fn is_safe_css_value(value: &str) -> bool {
         .chars()
         .any(|ch| ch.is_control() || matches!(ch, ';' | '{' | '}' | '<' | '>' | '\\'))
     {
+        return false;
+    }
+    if !has_balanced_delimiters(value) {
         return false;
     }
     let lower = value.to_ascii_lowercase();
@@ -1793,6 +1821,12 @@ border_color = 12
             "image-set(\"data:image/png;base64,AAAA\" 1x)",
             "\\75 rl(https://evil.example/x)",
             "image-set/*x*/(\"local.png\" 1x)",
+            "\"unterminated",
+            "'unterminated",
+            "rgba(0, 0, 0, 1",
+            "red)",
+            "calc(1px]",
+            "\"mismatched'",
         ];
         for value in blocked {
             assert!(

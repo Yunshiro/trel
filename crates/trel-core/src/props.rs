@@ -11,8 +11,11 @@
 //! The schema layer is additive: existing `Node` constructors keep working, the HTML
 //! renderer shares the parser, and callers can opt into [`Node::validate_props`],
 //! [`SemanticTree::validate_props`] or [`validate_tree_props`] for structured
-//! diagnostics. Schema descriptors implement `serde::Serialize` for external tooling
-//! such as `trel catalog schema:<role>`.
+//! diagnostics. Description parsing (`parse_props`) only checks token grammar;
+//! numeric `value` semantic bounds (for example Progress `0..=100`, Scrollbar
+//! `0..=1`, Grid `1..=12` or Slider `min..=max`) are checked by node validation and
+//! strict rendering. Schema descriptors implement `serde::Serialize` for external
+//! tooling such as `trel catalog schema:<role>`.
 
 use crate::{Action, Date, Node, NodeState, Role, SemanticTree};
 use serde::{Deserialize, Serialize};
@@ -658,7 +661,8 @@ pub fn parse_description<'a>(
 
 fn validate_node_with_schema(schema: &ComponentSchema, node: &Node) -> Vec<PropDiagnostic> {
     let role = node.role;
-    let mut diagnostics = schema.validate_description(node.description.as_deref());
+    let parsed = schema.parse(node.description.as_deref());
+    let mut diagnostics = parsed.diagnostics().to_vec();
 
     if schema.label_required && node.label.trim().is_empty() {
         diagnostics.push(PropDiagnostic {
@@ -686,26 +690,37 @@ fn validate_node_with_schema(schema: &ComponentSchema, node: &Node) -> Vec<PropD
         });
     }
     if let Some(value) = node.value.as_deref() {
-        if let Err((failure, expected)) = validate_value_kind(schema.value.kind, value) {
-            let kind = match failure {
-                ConstraintFailure::OutOfRange => PropDiagnosticKind::OutOfRange {
-                    key: "value".to_string(),
-                    value: value.to_string(),
-                    expected: expected.clone(),
-                },
-                ConstraintFailure::Malformed => PropDiagnosticKind::InvalidValue {
-                    key: "value".to_string(),
-                    value: value.to_string(),
-                    expected: expected.clone(),
-                },
+        let outcome = validate_value_kind(schema.value.kind, value)
+            .and_then(|()| validate_value_semantics(schema, node, &parsed, value));
+        if let Err((failure, expected)) = outcome {
+            let (kind, message) = match failure {
+                ConstraintFailure::OutOfRange => (
+                    PropDiagnosticKind::OutOfRange {
+                        key: "value".to_string(),
+                        value: value.to_string(),
+                        expected: expected.clone(),
+                    },
+                    format!(
+                        "value `{value}` for `value` on {} is out of range: expected {expected}",
+                        role.as_str()
+                    ),
+                ),
+                ConstraintFailure::Malformed => (
+                    PropDiagnosticKind::InvalidValue {
+                        key: "value".to_string(),
+                        value: value.to_string(),
+                        expected: expected.clone(),
+                    },
+                    format!(
+                        "invalid value `{value}` for `value` on {}: expected {expected}",
+                        role.as_str()
+                    ),
+                ),
             };
             diagnostics.push(PropDiagnostic {
                 role,
                 kind,
-                message: format!(
-                    "invalid value `{value}` for `value` on {}: expected {expected}",
-                    role.as_str()
-                ),
+                message,
             });
         }
     }
@@ -804,6 +819,121 @@ fn validate_value_kind(kind: ValueKind, raw: &str) -> Result<(), (ConstraintFail
         }
         _ => Ok(()),
     }
+}
+
+/// Numeric bounds implied by a role's `value` semantics.
+#[derive(Clone, Copy, Debug)]
+enum NumericValueRange {
+    Integer { min: i64, max: i64 },
+    Number { min: f64, max: f64 },
+}
+
+impl NumericValueRange {
+    fn describe(self) -> String {
+        match self {
+            NumericValueRange::Integer { min, max } => format!("integer in {min}..={max}"),
+            NumericValueRange::Number { min, max } => format!("number in {min}..={max}"),
+        }
+    }
+}
+
+/// Parses a declared numeric `description` prop only when it satisfies its own schema
+/// constraint, so invalid tokens never widen or narrow the effective value range.
+fn valid_number_prop(schema: &ComponentSchema, parsed: &ParsedProps<'_>, key: &str) -> Option<f64> {
+    let spec = schema.prop(key)?;
+    let prop = parsed.prop(key)?;
+    spec.constraint.validate(prop.value).ok()?;
+    prop.value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+fn valid_u32_prop(schema: &ComponentSchema, parsed: &ParsedProps<'_>, key: &str) -> Option<u32> {
+    let spec = schema.prop(key)?;
+    let prop = parsed.prop(key)?;
+    spec.constraint.validate(prop.value).ok()?;
+    prop.value.trim().parse::<u32>().ok()
+}
+
+/// Semantic bounds for roles whose `value` is an integer or number. Roles with `min`,
+/// `max`, `pages` or slide children derive their upper/lower bounds from the parsed
+/// description props or node structure, mirroring the renderer's effective fallbacks.
+fn numeric_value_range(
+    schema: &ComponentSchema,
+    node: &Node,
+    parsed: &ParsedProps<'_>,
+) -> Option<NumericValueRange> {
+    match schema.role {
+        Role::Grid => Some(NumericValueRange::Integer { min: 1, max: 12 }),
+        Role::Padding => Some(NumericValueRange::Integer { min: 0, max: 256 }),
+        Role::Scroll => Some(NumericValueRange::Integer { min: 32, max: 4096 }),
+        Role::Pagination => {
+            let pages = valid_u32_prop(schema, parsed, "pages").unwrap_or(1);
+            Some(NumericValueRange::Integer {
+                min: 1,
+                max: i64::from(pages),
+            })
+        }
+        Role::Carousel => {
+            let max = i64::try_from(node.children.len().saturating_sub(1)).unwrap_or(i64::MAX);
+            Some(NumericValueRange::Integer { min: 0, max })
+        }
+        Role::Scrollbar => Some(NumericValueRange::Number { min: 0.0, max: 1.0 }),
+        Role::Rating => {
+            let max = f64::from(valid_u32_prop(schema, parsed, "max").unwrap_or(5));
+            Some(NumericValueRange::Number { min: 0.0, max })
+        }
+        Role::Slider => {
+            let min = valid_number_prop(schema, parsed, "min").unwrap_or(0.0);
+            let mut max = valid_number_prop(schema, parsed, "max").unwrap_or(100.0);
+            if max <= min {
+                max = min + 1.0;
+            }
+            Some(NumericValueRange::Number { min, max })
+        }
+        Role::NumberInput => {
+            let min = valid_number_prop(schema, parsed, "min").unwrap_or(-1.0e9);
+            let max = valid_number_prop(schema, parsed, "max").unwrap_or(1.0e9);
+            (min <= max).then_some(NumericValueRange::Number { min, max })
+        }
+        _ => None,
+    }
+}
+
+/// Checks role-specific numeric bounds after [`validate_value_kind`] has verified the
+/// format. `Percent` already carries its `0..=100` check in the kind validator.
+fn validate_value_semantics(
+    schema: &ComponentSchema,
+    node: &Node,
+    parsed: &ParsedProps<'_>,
+    raw: &str,
+) -> Result<(), (ConstraintFailure, String)> {
+    if !matches!(schema.value.kind, ValueKind::Integer | ValueKind::Number) {
+        return Ok(());
+    }
+    let Some(range) = numeric_value_range(schema, node, parsed) else {
+        return Ok(());
+    };
+    let expected = range.describe();
+    match range {
+        NumericValueRange::Integer { min, max } => {
+            if let Ok(value) = raw.trim().parse::<i64>() {
+                if value < min || value > max {
+                    return Err((ConstraintFailure::OutOfRange, expected));
+                }
+            }
+        }
+        NumericValueRange::Number { min, max } => {
+            if let Ok(value) = raw.trim().parse::<f64>() {
+                if value.is_finite() && (value < min || value > max) {
+                    return Err((ConstraintFailure::OutOfRange, expected));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_time(raw: &str) -> bool {

@@ -1596,6 +1596,62 @@ fn strict_props_reports_structured_diagnostics_without_changing_default_renderin
 }
 
 #[test]
+fn strict_props_rejects_semantic_out_of_range_values() {
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screen", Role::Screen, "Demo")
+                .child(node("grid", Role::Grid, "Grid").value("20"))
+                .child(node("scroll", Role::Scrollbar, "Scroll").value("1.5")),
+        ),
+    );
+    // Default mode stays tolerant and clamps the grid fallback columns to 12.
+    let default_html = render_document(&tree, &RenderOptions::default());
+    assert!(default_html.contains("repeat(12,minmax(0,1fr))"));
+    assert!(!default_html.contains("data-trel-prop-diagnostics"));
+
+    let issues = render_document_checked(&tree, &RenderOptions::default()).unwrap_err();
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0].node_id, "grid");
+    assert_eq!(issues[0].diagnostic.code(), "props/out-of-range");
+    assert!(issues[0].diagnostic.message.contains("1..=12"));
+    assert_eq!(issues[1].node_id, "scroll");
+    assert_eq!(issues[1].diagnostic.code(), "props/out-of-range");
+    assert!(issues[1].diagnostic.message.contains("0..=1"));
+
+    let strict_html = render_document(
+        &tree,
+        &RenderOptions {
+            strict_props: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(strict_html.contains("data-trel-prop-diagnostics=\"true\""));
+    assert!(strict_html.contains("data-code=\"props/out-of-range\""));
+    assert!(strict_html.contains("1..=12"));
+    assert!(strict_html.contains("0..=1"));
+    assert!(!strict_html.contains("repeat(12,minmax(0,1fr))"));
+
+    // In-range numeric boundaries pass checked and strict rendering.
+    let valid = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screen", Role::Screen, "Demo")
+                .child(node("grid", Role::Grid, "Grid").value("12"))
+                .child(node("scroll", Role::Scrollbar, "Scroll").value("1")),
+        ),
+    );
+    assert!(render_document_checked(&valid, &RenderOptions::default()).is_ok());
+    let strict_valid = render_document(
+        &valid,
+        &RenderOptions {
+            strict_props: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(!strict_valid.contains("data-trel-prop-diagnostics"));
+    assert!(strict_valid.contains("repeat(12,minmax(0,1fr))"));
+}
+
+#[test]
 fn renderer_token_parsing_matches_schema_flags_and_mixed_free_text() {
     let tree = SemanticTree::new(node("app", Role::Window, "Demo").child(
         node("screen", Role::Screen, "Demo").children(vec![

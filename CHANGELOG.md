@@ -68,6 +68,12 @@ All notable changes to this project are documented in this file.
   Stack/Positioned, CodeViewer, Table headers, input affixes and dates); all role
   schemas accept the generic `enabled` state, and value kinds validate integer,
   number, percentage, date, time, color and CSV numeric formats.
+- Semantic numeric `value` range validation for component schemas: `validate_props`,
+  `validate_node_props`, `validate_tree_props` and strict rendering now report
+  `props/out-of-range` with expected bounds for Progress (`0..=100`), Scrollbar
+  (`0..=1`), Pagination (`1..=pages`), Grid (`1..=12`), Padding (`0..=256`),
+  Scroll (`32..=4096`), Rating (`0..=max`), Slider and NumberInput (`min..=max`)
+  and Carousel (`0..=slides`), while `parse_props` remains description-only.
 - Serializable component schemas (`ComponentSchema`, `DescriptionSchema`,
   `FlagSpec`, `PropSpec`, `ValueSpec`, `ValueKind`, `ValueConstraint`) and CLI
   catalog queries: `trel catalog schemas` (all 94), `trel catalog schema:<role>`
@@ -306,6 +312,11 @@ All notable changes to this project are documented in this file.
   any case or whitespace variant across tokens, `[css]`/`[dark.css]` and
   `[component.*]`/`[dark.component.*]`, preventing previews from fetching remote
   resources.
+- Theme extension values now require balanced quotes and `()`/`[]` delimiters, so
+  a value such as an unterminated string cannot swallow following declarations in
+  generated CSS; `[css]`/`[dark.css]`/`[component.*]`/`[dark.component.*]`/
+  `[dark.*]` fuzzing validates every emitted CSS API for injection and delimiter
+  safety.
 - Renderer built-in stylesheet gaps, paddings and margins now resolve through
   the `--space-*` theme scale instead of hardcoded pixels; optional `space.xxs`
   (2px), `space.2xl` (32px) and `space.3xl` (48px) steps were added with built-in

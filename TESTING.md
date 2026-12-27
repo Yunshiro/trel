@@ -25,9 +25,9 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | 范围 | 位置 | 关注点 |
 |---|---|---|
 | 单元测试 | 各 crate `src/` 内 `#[cfg(test)]` | 解析、布局/渲染片段、运行时策略、脚手架模板 |
-| 角色 schema 与构建器 | `crates/trel-core/tests/schema_consistency.rs` | 94 个 `Role` schema 完整性、token 约束边界、诊断、`validate_tree_props`、全部 typed builders |
+| 角色 schema 与构建器 | `crates/trel-core/tests/schema_consistency.rs` | 94 个 `Role` schema 完整性、token 约束边界、数值 `value` 语义范围边界（Progress/Scrollbar/Pagination/Grid/Padding/Scroll/Rating/Slider/NumberInput/Carousel）、`parse_props`/`validate_props` 诊断、`validate_tree_props`、全部 typed builders |
 | 标识符/参数边界与模糊 | `crates/trel-core/tests/id_boundaries.rs` | `Uuid`/`Date` 严格解析、固定种子随机输入不 panic、`params` 任意 JSON |
-| 主题解析模糊 | `crates/trel-theme/tests/theme_fuzz.rs` | 随机/畸形 TOML 与结构化 token 文档不 panic；被接受的主题 CSS 不得注入声明 |
+| 主题解析模糊 | `crates/trel-theme/tests/theme_fuzz.rs` | 随机/畸形 TOML 与结构化 token/扩展段（`[css]`/`[dark.css]`/`[component.*]`/`[dark.component.*]`/`[dark.*]`）文档不 panic；接受主题的全部输出 API（`:root`/暗色/媒体查询/scoped/组件 CSS）不得注入声明、未闭合引号括号或资源加载函数；失败结果诊断非空；另含合法扩展段输出与分隔符回归测试 |
 | 规格解析模糊 | `crates/trel-spec/tests/spec_fuzz.rs` | `parse_str` 随机/变异 TOML 不 panic、诊断结构完整、`FieldType`/theme 路径边界 |
 | 运行时状态机不变量 | `crates/trel-runtime/tests/runtime_invariants.rs` | 随机操作序列下 rev 单调、日志/快照上限、state hash 可复现、失败操作不可观测、undo/timer/taint 恢复、权限+taint 组合、`observe` 与 `tree_diff` 一致、同脚本重放一致 |
 | 解析器/校验器模糊 | `crates/trel-runtime/tests/parser_fuzz.rs` | 状态查询词法/解析、JSON Schema `validate_with_defaults` 随机输入不 panic 与边界/默认值 |

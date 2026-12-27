@@ -706,3 +706,295 @@ fn every_typed_builder_produces_schema_valid_nodes() {
     let try_errors = ButtonBuilder::new("bad", "").try_build().unwrap_err();
     assert_eq!(try_errors, errors);
 }
+
+fn numeric_node(role: Role, value: &str, description: Option<&str>) -> Node {
+    let mut node = Node::new("numeric", role, "Label").value(value);
+    if let Some(description) = description {
+        node = node.description(description);
+    }
+    node
+}
+
+fn assert_value_in_range(role: Role, value: &str, description: Option<&str>) {
+    let node = numeric_node(role, value, description);
+    let diagnostics = node.validate_props();
+    assert!(
+        diagnostics.is_empty(),
+        "{role:?} value `{value}` (description {description:?}) should validate, got {diagnostics:?}"
+    );
+}
+
+fn assert_value_out_of_range(
+    role: Role,
+    value: &str,
+    description: Option<&str>,
+    expected_fragment: &str,
+) {
+    let node = numeric_node(role, value, description);
+    let diagnostics = node.validate_props();
+    let diagnostic = diagnostics
+        .iter()
+        .find(|diagnostic| {
+            matches!(
+                &diagnostic.kind,
+                PropDiagnosticKind::OutOfRange { key, .. } if key == "value"
+            )
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "{role:?} value `{value}` (description {description:?}) should be out of range, got {diagnostics:?}"
+            )
+        });
+    assert_eq!(diagnostic.role, role);
+    assert_eq!(diagnostic.code(), "props/out-of-range");
+    match &diagnostic.kind {
+        PropDiagnosticKind::OutOfRange {
+            key,
+            value: reported,
+            expected,
+        } => {
+            assert_eq!(key, "value");
+            assert_eq!(reported, value);
+            assert!(
+                expected.contains(expected_fragment),
+                "{role:?} expected `{expected}` to contain `{expected_fragment}`"
+            );
+        }
+        other => panic!("unexpected diagnostic kind: {other:?}"),
+    }
+    assert!(diagnostic.message.contains("out of range"));
+    assert!(
+        diagnostic.message.contains(expected_fragment),
+        "{role:?} message `{}` should mention `{expected_fragment}`",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn semantic_value_ranges_cover_every_numeric_role() {
+    // Every integer/number value role rejects a large value that its kind formats
+    // fine, proving no numeric role relies on format-only validation.
+    let mut checked = Vec::new();
+    for component in all_schemas() {
+        let role = component.role;
+        match component.value.kind {
+            ValueKind::Integer => {
+                assert_value_out_of_range(role, "999999999999", None, "..=");
+                checked.push(role);
+            }
+            ValueKind::Number => {
+                assert_value_out_of_range(role, "999999999999.5", None, "..=");
+                checked.push(role);
+            }
+            ValueKind::Percent => {
+                assert_value_out_of_range(role, "101", None, "0..=100");
+                checked.push(role);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(checked.len(), 10);
+}
+
+#[test]
+fn numeric_value_boundaries_are_accepted_and_outliers_rejected() {
+    // Progress (`Percent`): 0..=100 with optional trailing `%`.
+    for value in ["0", "0%", "42.5", "100", "100%"] {
+        assert_value_in_range(Role::Progress, value, None);
+    }
+    for value in ["-1", "101", "100.01", "101%"] {
+        assert_value_out_of_range(Role::Progress, value, None, "0..=100");
+    }
+
+    // Scrollbar: thumb position ratio 0..=1.
+    for value in ["0", "0.0", "0.5", "1", "1.0", "1.00"] {
+        assert_value_in_range(Role::Scrollbar, value, None);
+    }
+    for value in ["-0.1", "-1", "1.0001", "1.1", "2"] {
+        assert_value_out_of_range(Role::Scrollbar, value, None, "0..=1");
+    }
+
+    // Pagination: 1-based page number bounded by `pages` (defaults to 1).
+    assert_value_in_range(Role::Pagination, "1", None);
+    assert_value_out_of_range(Role::Pagination, "0", None, "1..=1");
+    assert_value_out_of_range(Role::Pagination, "2", None, "1..=1");
+    for value in ["1", "5"] {
+        assert_value_in_range(Role::Pagination, value, Some("pages=5"));
+    }
+    for value in ["0", "6"] {
+        assert_value_out_of_range(Role::Pagination, value, Some("pages=5"), "1..=5");
+    }
+
+    // Grid: fallback column count 1..=12.
+    for value in ["1", "12"] {
+        assert_value_in_range(Role::Grid, value, None);
+    }
+    for value in ["-1", "0", "13"] {
+        assert_value_out_of_range(Role::Grid, value, None, "1..=12");
+    }
+
+    // Padding: fallback base padding 0..=256 px.
+    for value in ["0", "256"] {
+        assert_value_in_range(Role::Padding, value, None);
+    }
+    for value in ["-1", "257"] {
+        assert_value_out_of_range(Role::Padding, value, None, "0..=256");
+    }
+
+    // Scroll: fallback max size 32..=4096 px.
+    for value in ["32", "4096"] {
+        assert_value_in_range(Role::Scroll, value, None);
+    }
+    for value in ["-1", "31", "4097"] {
+        assert_value_out_of_range(Role::Scroll, value, None, "32..=4096");
+    }
+
+    // Rating: 0..=max (default max 5).
+    for value in ["0", "4.5", "5"] {
+        assert_value_in_range(Role::Rating, value, None);
+    }
+    for value in ["-0.1", "5.5", "6"] {
+        assert_value_out_of_range(Role::Rating, value, None, "0..=5");
+    }
+    assert_value_in_range(Role::Rating, "10", Some("max=10"));
+    assert_value_out_of_range(Role::Rating, "10.1", Some("max=10"), "0..=10");
+    assert_value_in_range(Role::Rating, "3", Some("max=3"));
+    assert_value_out_of_range(Role::Rating, "4", Some("max=3"), "0..=3");
+
+    // Slider: value in min..=max (defaults 0..=100; max <= min falls back to min + 1).
+    for value in ["0", "0.5", "50", "100"] {
+        assert_value_in_range(Role::Slider, value, None);
+    }
+    for value in ["-0.1", "100.1"] {
+        assert_value_out_of_range(Role::Slider, value, None, "0..=100");
+    }
+    for value in ["-10", "40", "110"] {
+        assert_value_in_range(Role::Slider, value, Some("min=-10 max=110"));
+    }
+    for value in ["-10.1", "110.1"] {
+        assert_value_out_of_range(Role::Slider, value, Some("min=-10 max=110"), "-10..=110");
+    }
+    for value in ["10", "11"] {
+        assert_value_in_range(Role::Slider, value, Some("min=10 max=5"));
+    }
+    assert_value_out_of_range(Role::Slider, "12", Some("min=10 max=5"), "10..=11");
+
+    // NumberInput: finite number inside min..=max (defaults -1e9..=1e9).
+    for value in ["-1000000000", "0", "3.5", "1000000000"] {
+        assert_value_in_range(Role::NumberInput, value, None);
+    }
+    for value in ["-1000000000.1", "1000000000.1"] {
+        assert_value_out_of_range(Role::NumberInput, value, None, "-1000000000..=1000000000");
+    }
+    for value in ["1", "100"] {
+        assert_value_in_range(Role::NumberInput, value, Some("min=1 max=100"));
+    }
+    for value in ["0", "101"] {
+        assert_value_out_of_range(Role::NumberInput, value, Some("min=1 max=100"), "1..=100");
+    }
+    assert_value_in_range(Role::NumberInput, "5", Some("min=5"));
+    assert_value_out_of_range(Role::NumberInput, "4", Some("min=5"), "5..=1000000000");
+    assert_value_in_range(Role::NumberInput, "0", Some("max=5"));
+    assert_value_out_of_range(Role::NumberInput, "6", Some("max=5"), "-1000000000..=5");
+
+    // Carousel: zero-based active slide index bounded by child count.
+    assert_value_in_range(Role::Carousel, "0", None);
+    for value in ["-1", "1"] {
+        assert_value_out_of_range(Role::Carousel, value, None, "0..=0");
+    }
+    let carousel = |value: &str| {
+        Node::new("carousel", Role::Carousel, "Slides")
+            .value(value)
+            .children(vec![
+                Node::new("slide-1", Role::Text, "One"),
+                Node::new("slide-2", Role::Text, "Two"),
+                Node::new("slide-3", Role::Text, "Three"),
+            ])
+    };
+    for value in ["0", "2"] {
+        let diagnostics = carousel(value).validate_props();
+        assert!(
+            diagnostics.is_empty(),
+            "carousel `{value}`: {diagnostics:?}"
+        );
+    }
+    for value in ["-1", "3"] {
+        let diagnostics = carousel(value).validate_props();
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code() == "props/out-of-range")
+            .unwrap_or_else(|| {
+                panic!("carousel `{value}` should be out of range: {diagnostics:?}")
+            });
+        assert!(diagnostic.message.contains("0..=2"));
+    }
+
+    // Format errors remain `props/invalid-value` rather than becoming out-of-range.
+    for (role, value, expected) in [
+        (Role::Grid, "1.5", "integer"),
+        (Role::Slider, "NaN", "finite number"),
+        (Role::Rating, "inf", "finite number"),
+        (Role::Scrollbar, "abc", "finite number"),
+        (Role::Carousel, "1.5", "integer"),
+    ] {
+        let diagnostics = numeric_node(role, value, None).validate_props();
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code() == "props/invalid-value")
+            .unwrap_or_else(|| panic!("{role:?} `{value}` should be invalid: {diagnostics:?}"));
+        match &diagnostic.kind {
+            PropDiagnosticKind::InvalidValue {
+                key,
+                expected: actual,
+                ..
+            } => {
+                assert_eq!(key, "value");
+                assert!(actual.contains(expected));
+            }
+            other => panic!("unexpected diagnostic kind: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn parse_props_stays_description_only_while_validate_props_checks_value_ranges() {
+    let node = Node::new("grid", Role::Grid, "Grid")
+        .description("cols=3")
+        .value("99");
+    let parsed = node.parse_props();
+    assert!(parsed.is_valid());
+    assert_eq!(parsed.u32("cols"), Some(3));
+
+    let diagnostics = node.validate_props();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code(), "props/out-of-range");
+    assert!(matches!(
+        &diagnostics[0].kind,
+        PropDiagnosticKind::OutOfRange { key, value, expected }
+            if key == "value" && value == "99" && expected.contains("1..=12")
+    ));
+    assert!(diagnostics[0].message.contains("integer in 1..=12"));
+}
+
+#[test]
+fn validate_tree_props_reports_out_of_range_semantic_values() {
+    let tree = SemanticTree::new(
+        Node::new("app", Role::Window, "Demo")
+            .child(Node::new("grid", Role::Grid, "Grid").value("13"))
+            .child(Node::new("scroll", Role::Scrollbar, "Scroll").value("1.5")),
+    );
+    let issues = validate_tree_props(&tree);
+    let summary: Vec<(&str, &str)> = issues
+        .iter()
+        .map(|issue| (issue.node_id.as_str(), issue.diagnostic.code()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("grid", "props/out-of-range"),
+            ("scroll", "props/out-of-range")
+        ]
+    );
+    assert!(issues[0].diagnostic.message.contains("1..=12"));
+    assert!(issues[1].diagnostic.message.contains("0..=1"));
+}
