@@ -85,6 +85,13 @@ pub fn field_schema(g: &Gen, ty: &FieldType) -> Value {
     }
 }
 
+fn with_capability(spec: IntentSpec, capability: &Option<String>) -> IntentSpec {
+    match capability {
+        Some(capability) => spec.capability(capability.clone()),
+        None => spec,
+    }
+}
+
 /// Builds the capability manifest for the generated app. Order: declared intents in spec
 /// order, then built-in pattern intents (toggle, set_filter, sort, select).
 pub fn capabilities(g: &Gen) -> Vec<IntentSpec> {
@@ -121,15 +128,18 @@ pub fn capabilities(g: &Gen) -> Vec<IntentSpec> {
             "additionalProperties": false,
         });
         out.push(
-            IntentSpec::new(
-                format!("{snake}_create"),
-                decl.title.clone(),
-                format!("{} in the {} list.", decl.title, screen.name),
+            with_capability(
+                IntentSpec::new(
+                    format!("{snake}_create"),
+                    decl.title.clone(),
+                    format!("{} in the {} list.", decl.title, screen.name),
+                )
+                .schema(schema)
+                .risk(decl.risk)
+                .confirm(decl.confirm)
+                .undoable(decl.undoable),
+                &decl.capability,
             )
-            .schema(schema)
-            .risk(decl.risk)
-            .confirm(decl.confirm)
-            .undoable(decl.undoable)
             .maps_to(maps("create")),
         );
     }
@@ -150,18 +160,21 @@ pub fn capabilities(g: &Gen) -> Vec<IntentSpec> {
             "additionalProperties": false,
         });
         out.push(
-            IntentSpec::new(
-                format!("{snake}_edit"),
-                decl.title.clone(),
-                format!(
-                    "Edit fields of an existing {}. Omitted fields keep their current value.",
-                    g.noun()
-                ),
+            with_capability(
+                IntentSpec::new(
+                    format!("{snake}_edit"),
+                    decl.title.clone(),
+                    format!(
+                        "Edit fields of an existing {}. Omitted fields keep their current value.",
+                        g.noun()
+                    ),
+                )
+                .schema(schema)
+                .risk(decl.risk)
+                .confirm(decl.confirm)
+                .undoable(decl.undoable),
+                &decl.capability,
             )
-            .schema(schema)
-            .risk(decl.risk)
-            .confirm(decl.confirm)
-            .undoable(decl.undoable)
             .maps_to(maps("edit")),
         );
     }
@@ -180,36 +193,42 @@ pub fn capabilities(g: &Gen) -> Vec<IntentSpec> {
 
     if let Some(decl) = g.complete {
         out.push(
-            IntentSpec::new(
-                format!("{snake}_complete"),
-                decl.title.clone(),
-                format!(
-                    "Mark the selected {} (or explicit ids) as done.",
-                    g.plural()
-                ),
+            with_capability(
+                IntentSpec::new(
+                    format!("{snake}_complete"),
+                    decl.title.clone(),
+                    format!(
+                        "Mark the selected {} (or explicit ids) as done.",
+                        g.plural()
+                    ),
+                )
+                .schema(ids_schema.clone())
+                .risk(decl.risk)
+                .confirm(decl.confirm)
+                .undoable(decl.undoable),
+                &decl.capability,
             )
-            .schema(ids_schema.clone())
-            .risk(decl.risk)
-            .confirm(decl.confirm)
-            .undoable(decl.undoable)
             .maps_to(maps("complete")),
         );
     }
 
     if let Some(decl) = g.delete {
         out.push(
-            IntentSpec::new(
-                format!("{snake}_delete"),
-                decl.title.clone(),
-                format!(
-                    "Delete the selected {} (or explicit ids). Undoable with `trel undo`.",
-                    g.plural()
-                ),
+            with_capability(
+                IntentSpec::new(
+                    format!("{snake}_delete"),
+                    decl.title.clone(),
+                    format!(
+                        "Delete the selected {} (or explicit ids). Undoable with `trel undo`.",
+                        g.plural()
+                    ),
+                )
+                .schema(ids_schema)
+                .risk(decl.risk)
+                .confirm(decl.confirm)
+                .undoable(decl.undoable),
+                &decl.capability,
             )
-            .schema(ids_schema)
-            .risk(decl.risk)
-            .confirm(decl.confirm)
-            .undoable(decl.undoable)
             .maps_to(maps("delete")),
         );
     }

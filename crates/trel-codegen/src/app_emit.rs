@@ -848,6 +848,9 @@ fn capabilities_fn(g: &Gen) -> String {
                 confirm,
                 cap.undoable
             );
+            if let Some(capability) = &cap.capability {
+                line.push_str(&format!("\n            .capability({})", rs_str(capability)));
+            }
             if let Some(maps_to) = &cap.maps_to {
                 line.push_str(&format!("\n            .maps_to({})", rs_str(maps_to)));
             }

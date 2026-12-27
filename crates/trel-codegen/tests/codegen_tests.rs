@@ -121,6 +121,25 @@ fn manifest_lists_capabilities_in_stable_order_with_schemas() {
 }
 
 #[test]
+fn intent_capability_override_flows_to_manifest_and_generated_code() {
+    let source = tasks_spec().replace(
+        "[patterns.Tasks.intents.delete]\ntitle    = \"Delete tasks\"\nrisk     = \"destructive\"\nconfirm  = \"always\"\nundoable = true",
+        "[patterns.Tasks.intents.delete]\ntitle    = \"Delete tasks\"\nrisk     = \"destructive\"\nconfirm  = \"always\"\nundoable = true\ncapability = \"tasks.manage\"",
+    );
+    let spec = parse_str(&source, "app.toml").unwrap();
+    let generated = generate(&spec, "tasks_app").unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_str(&generated.files["src/generated/capabilities.json"]).unwrap();
+    let intents = manifest["intents"].as_array().unwrap();
+    assert_eq!(intents[3]["name"], "tasks_delete");
+    assert_eq!(intents[3]["capability"], "tasks.manage");
+    assert!(intents[0].get("capability").is_none());
+
+    let app = &generated.files["src/generated/app.rs"];
+    assert!(app.contains(".capability(\"tasks.manage\")"));
+}
+
+#[test]
 fn generated_code_is_readable_rust_with_expected_symbols() {
     let generated = generate(&example(), "tasks_app").unwrap();
     let types = &generated.files["src/generated/types.rs"];

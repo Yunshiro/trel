@@ -350,6 +350,9 @@ pub struct IntentDecl {
     pub risk: Risk,
     pub confirm: Confirm,
     pub undoable: bool,
+    /// Optional capability override; when absent the runtime requires the intent name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handler: Option<String>,
 }

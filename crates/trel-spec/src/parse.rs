@@ -18,7 +18,14 @@ const TABLE_KEYS: &[&str] = &[
     "inline_edit",
 ];
 const DIALOG_KEYS: &[&str] = &["pattern", "records", "fields", "open_from"];
-const INTENT_KEYS: &[&str] = &["title", "risk", "confirm", "undoable", "handler"];
+const INTENT_KEYS: &[&str] = &[
+    "title",
+    "risk",
+    "confirm",
+    "undoable",
+    "capability",
+    "handler",
+];
 const MVP_INTENTS: &[&str] = &["create", "edit", "complete", "delete"];
 const MVP_BULK: &[&str] = &["complete", "delete"];
 
@@ -1065,6 +1072,20 @@ impl Cx {
                                 );
                             }
                         }
+                        let capability =
+                            self.opt_str(decl_tbl, "capability", &ip).and_then(|value| {
+                                if value.trim().is_empty() {
+                                    self.err_expected(
+                                        "TREL-SPEC-0010",
+                                        &join(&ip, "capability"),
+                                        "intent `capability` must not be empty",
+                                        "a non-empty capability name",
+                                    );
+                                    None
+                                } else {
+                                    Some(value)
+                                }
+                            });
                         let handler = self.opt_str(decl_tbl, "handler", &ip);
                         if let Some(path) = &handler {
                             if !is_path(path) {
@@ -1092,6 +1113,7 @@ impl Cx {
                                 risk,
                                 confirm,
                                 undoable,
+                                capability,
                                 handler,
                             },
                         ));

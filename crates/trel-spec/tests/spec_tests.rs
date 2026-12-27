@@ -83,6 +83,46 @@ fn unknown_column_reports_the_documented_diagnostic() {
 }
 
 #[test]
+fn intent_capability_override_is_parsed_and_validated() {
+    let spec = tasks_spec();
+    let parsed = parse_str(&spec, "app.toml").unwrap();
+    assert_eq!(parsed.intent("Tasks", "delete").unwrap().capability, None);
+    // An unset optional capability is skipped when serializing the spec (so existing
+    // spec fingerprints stay unchanged).
+    assert!(!serde_json::to_string(&parsed)
+        .unwrap()
+        .contains("\"capability\""));
+
+    let override_spec = spec.replace(
+        "[patterns.Tasks.intents.delete]\ntitle    = \"Delete tasks\"\nrisk     = \"destructive\"\nconfirm  = \"always\"\nundoable = true",
+        "[patterns.Tasks.intents.delete]\ntitle    = \"Delete tasks\"\nrisk     = \"destructive\"\nconfirm  = \"always\"\nundoable = true\ncapability = \"tasks.manage\"",
+    );
+    let parsed = parse_str(&override_spec, "app.toml").unwrap();
+    assert_eq!(
+        parsed
+            .intent("Tasks", "delete")
+            .unwrap()
+            .capability
+            .as_deref(),
+        Some("tasks.manage")
+    );
+    assert!(serde_json::to_string(&parsed)
+        .unwrap()
+        .contains("\"capability\":\"tasks.manage\""));
+
+    let empty_spec = spec.replace(
+        "[patterns.Tasks.intents.delete]\ntitle    = \"Delete tasks\"\nrisk     = \"destructive\"\nconfirm  = \"always\"\nundoable = true",
+        "[patterns.Tasks.intents.delete]\ntitle    = \"Delete tasks\"\nrisk     = \"destructive\"\nconfirm  = \"always\"\nundoable = true\ncapability = \"  \"",
+    );
+    let diags = parse_str(&empty_spec, "app.toml").unwrap_err();
+    let diag = diags
+        .iter()
+        .find(|d| d.code == "TREL-SPEC-0010" && d.location.pointer.ends_with("/capability"))
+        .expect("empty capability must be diagnosed");
+    assert!(diag.message.contains("capability"));
+}
+
+#[test]
 fn destructive_intent_cannot_skip_confirmation() {
     let spec = tasks_spec().replace(
         "[patterns.Tasks.intents.delete]\ntitle    = \"Delete tasks\"\nrisk     = \"destructive\"\nconfirm  = \"always\"",

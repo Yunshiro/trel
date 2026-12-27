@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Runtime principal enforcement: `Session::launch_with_principal` /
+  `set_principal` configure the caller principal (existing `launch`/`launch_as`
+  keep the admin default), `run_transition` passes the real principal to `Ctx`,
+  and `invoke` rejects missing grants with structured `forbidden` errors.
+  `IntentSpec` gained an optional serde-compatible `capability` override
+  (defaulting to the intent name), configurable via `app.toml` `capability` and
+  emitted in generated capabilities/code.
+- Real `confirm = "when_tainted"` semantics: `Session::mark_tainted`,
+  `clear_taint`, `is_tainted`, `taint_sources`, `invoke_with_trust`, and
+  `user_content` / `agent_output` semantic-node origins taint a session;
+  unconfirmed tainted calls fail with `confirm/required` details
+  (`confirm: "when_tainted"`, `taint_sources`), explicit taint is restored by
+  undo, and `never`/`always` policies are unchanged.
+- Scale/performance tests for the runtime (`runtime_perf.rs`, including an
+  ignored benchmark-style test) and runtime hot-path optimizations: shared
+  `Arc` semantic-tree snapshots (no tree clones per transition or undo),
+  direct field-by-field node diffing without per-node JSON signatures, and
+  allocation-free streaming state hashing/token estimation while preserving
+  exact hashes and diff output.
 - Workspace-wide CI: formatting, clippy, tests on Linux/macOS/Windows, MSRV
   check (Rust 1.85), example-app gate and `trel new` scaffold end-to-end check.
 - crates.io metadata (descriptions, keywords, categories, repository) and

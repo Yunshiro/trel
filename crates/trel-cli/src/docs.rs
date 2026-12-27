@@ -63,9 +63,16 @@ const RUNTIME_RULES: &[(&str, &str, &str, &str, &str)] = &[
     (
         "confirm/required",
         "Confirmation required",
-        "The intent declares `confirm = \"always\"` (or `when_tainted`) and was invoked without explicit confirmation.",
+        "The intent declares `confirm = \"always\"`, or `confirm = \"when_tainted\"` while the session or call input is tainted, and was invoked without explicit confirmation.",
         "Re-run with `trel invoke <intent> '<json>' --confirm`, or pass `confirmed: true` over RPC / `TestApp::invoke_confirmed`.",
         "trel invoke tasks_delete '{\"ids\":[\"<uuid>\"]}' --confirm",
+    ),
+    (
+        "forbidden",
+        "Capability not granted",
+        "The session principal does not hold the capability required by the intent (explicit `IntentSpec.capability` or the intent name).",
+        "Start the session with a principal that holds the capability (`Session::launch_with_principal` / `Session::set_principal`).",
+        "Principal::new(\"editor\", [\"tasks_create\"])",
     ),
     (
         "not-found",
@@ -296,7 +303,7 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "intents",
         "Prefer intents over semantic actions",
         "intent capability invoke risk confirm undoable prefer",
-        "Layer 1 (default): `trel invoke <intent> '<json>'`. Inputs are validated against the JSON Schema from the capability manifest before the state machine runs. Intents with `confirm = \"always\"` return `confirm/required` until the caller passes `trel invoke ... --confirm` (or RPC `confirmed: true`, or `TestApp::invoke_confirmed`). Layer 2 (fallback): `trel act <node> <action> [arg]` on a semantic node,e.g. buttons inside a ConfirmDialog. Snapshot tests (screenshots) are out of scope for the headless MVP.",
+        "Layer 1 (default): `trel invoke <intent> '<json>'`. Inputs are validated against the JSON Schema from the capability manifest before the state machine runs. The session principal must hold the intent's required capability (default: the intent name) or the call fails with `forbidden`. Intents with `confirm = \"always\"` return `confirm/required` until the caller passes `trel invoke ... --confirm` (or RPC `confirmed: true`, or `TestApp::invoke_confirmed`); `confirm = \"when_tainted\"` only asks for confirmation when untrusted content is present. Layer 2 (fallback): `trel act <node> <action> [arg]` on a semantic node,e.g. buttons inside a ConfirmDialog. Snapshot tests (screenshots) are out of scope for the headless MVP.",
     ),
     (
         "expect",
@@ -338,7 +345,13 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "origin",
         "Provenance on semantic nodes",
         "origin trust chrome app_data user_content agent_output provenance source",
-        "Every semantic node carries `origin { trust, source, author }`. Static labels and controls are `chrome`; record-backed values such as table cells are `app_data` with source `store:<collection>`. Use `user_content` / `agent_output` constructors in custom components for untrusted text.",
+        "Every semantic node carries `origin { trust, source, author }`. Static labels and controls are `chrome`; record-backed values such as table cells are `app_data` with source `store:<collection>`. Use `user_content` / `agent_output` constructors in custom components for untrusted text; nodes with either trust taint the session for `confirm = \"when_tainted\"` policies.",
+    ),
+    (
+        "permissions",
+        "Principals, capabilities and taint",
+        "permission principal capability forbidden invoke confirm when_tainted taint trust",
+        "A `Session` runs with a `Principal` (`Session::launch`/`launch_as` default to admin; use `Session::launch_with_principal` or `Session::set_principal` for restricted callers). Every intent requires `IntentSpec::required_capability()`: its optional `capability` override (also settable in `app.toml`/`IntentSpec::capability`) or the intent name itself. Missing grants fail with code `forbidden` before confirmation, with `capability`, `intent` and `principal` in details. Taint comes from `Session::mark_tainted`, untrusted input passed via `Session::invoke_with_trust` (`user_content`/`agent_output`), or semantic-tree nodes whose origin trust is `user_content`/`agent_output`; `confirm = \"when_tainted\"` rejects unconfirmed calls with `confirm/required` (details `confirm: \"when_tainted\"`, `tainted: true`, `taint_sources`) and passes once confirmed. Explicit taint is restored by undo.",
     ),
     (
         "forbidden",

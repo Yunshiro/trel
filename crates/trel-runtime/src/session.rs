@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 use trel_core::{
-    Action, Actor, Effect, HostEvent, IntentSpec, Node, Role, SemanticTree, UserError,
+    Action, Actor, Confirm, Effect, HostEvent, IntentSpec, Node, Role, SemanticTree, Trust,
+    UserError,
 };
 
 #[derive(Clone, Debug)]
@@ -180,6 +182,7 @@ struct UndoFrame {
     label: String,
     snapshot: Value,
     timers: BinaryHeap<TimerEntry>,
+    taint: Vec<String>,
 }
 
 /// Maximum number of recent revisions retained for `observe --since` and `tree_at`.
@@ -193,6 +196,8 @@ pub struct Session<A: App> {
     seed: u64,
     rng: Rng,
     actor: Actor,
+    principal: Principal,
+    taint: Vec<String>,
     app: A,
     rev: u64,
     clock_ms: u64,
@@ -202,8 +207,8 @@ pub struct Session<A: App> {
     next_timer_order: u64,
     undo_stack: Vec<UndoFrame>,
     capabilities: Vec<IntentSpec>,
-    snapshots: Vec<(u64, SemanticTree)>,
-    last_tree: SemanticTree,
+    snapshots: Vec<(u64, Arc<SemanticTree>)>,
+    last_tree: Arc<SemanticTree>,
     state_hash: String,
 }
 
@@ -213,23 +218,37 @@ impl<A: App> Session<A> {
     }
 
     pub fn launch_as(seed: u64, actor: Actor, init: impl FnOnce(&mut Ctx<'_>) -> A) -> Self {
+        Self::launch_with_principal(seed, actor, Principal::admin(), init)
+    }
+
+    /// Launches a session with an explicit caller principal. The principal is visible to
+    /// `app.init` via `Ctx::principal()` and is used for capability enforcement on every
+    /// transition.
+    pub fn launch_with_principal(
+        seed: u64,
+        actor: Actor,
+        principal: Principal,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Self {
         let mut rng = Rng::new(seed);
         let app = {
             let mut ctx = Ctx {
                 rng: &mut rng,
                 now_ms: 0,
                 actor: actor.clone(),
-                principal: Principal::admin(),
+                principal: principal.clone(),
             };
             init(&mut ctx)
         };
-        let tree = app.view();
+        let tree = Arc::new(app.view());
         let state_hash = hash_state(&app.state());
         let capabilities = app.capabilities();
         Self {
             seed,
             rng,
             actor,
+            principal,
+            taint: Vec::new(),
             app,
             rev: 0,
             clock_ms: 0,
@@ -239,7 +258,7 @@ impl<A: App> Session<A> {
             next_timer_order: 1,
             undo_stack: Vec::new(),
             capabilities,
-            snapshots: vec![(0, tree.clone())],
+            snapshots: vec![(0, Arc::clone(&tree))],
             last_tree: tree,
             state_hash,
         }
@@ -265,8 +284,56 @@ impl<A: App> Session<A> {
         &self.app
     }
 
+    pub fn principal(&self) -> &Principal {
+        &self.principal
+    }
+
+    pub fn set_principal(&mut self, principal: Principal) {
+        self.principal = principal;
+    }
+
+    /// Records that untrusted content from `source` entered the session. Sources are
+    /// deduplicated and kept in insertion order for deterministic `confirm/required` details.
+    pub fn mark_tainted(&mut self, source: impl Into<String>) {
+        let source = source.into();
+        if !self.taint.contains(&source) {
+            self.taint.push(source);
+        }
+    }
+
+    /// Clears explicit taint sources. Untrusted nodes in the current semantic tree still
+    /// taint the session.
+    pub fn clear_taint(&mut self) {
+        self.taint.clear();
+    }
+
+    /// Explicit taint sources recorded with [`Session::mark_tainted`].
+    pub fn taint_sources(&self) -> &[String] {
+        &self.taint
+    }
+
+    /// Whether the session currently carries untrusted content: either an explicit taint
+    /// source or a semantic-tree node with `Trust::UserContent` / `Trust::AgentOutput`.
+    pub fn is_tainted(&self) -> bool {
+        !self.taint.is_empty() || first_untrusted_node(&self.last_tree).is_some()
+    }
+
+    fn taint_reasons(&self, input_trust: Trust) -> Vec<String> {
+        let mut reasons = self.taint.clone();
+        if is_tainted_trust(input_trust) {
+            push_unique(&mut reasons, format!("input:{}", input_trust.as_str()));
+        }
+        if let Some(node) = first_untrusted_node(&self.last_tree) {
+            push_unique(
+                &mut reasons,
+                format!("node:{}:{}", node.id, node.origin.trust.as_str()),
+            );
+        }
+        reasons
+    }
+
     pub fn tree(&self) -> &SemanticTree {
-        &self.last_tree
+        self.last_tree.as_ref()
     }
 
     pub fn tree_json(&self) -> Value {
@@ -297,7 +364,7 @@ impl<A: App> Session<A> {
         self.actor = actor;
     }
 
-    fn record_snapshot(&mut self, rev: u64, tree: SemanticTree) {
+    fn record_snapshot(&mut self, rev: u64, tree: Arc<SemanticTree>) {
         self.snapshots.push((rev, tree));
         if self.snapshots.len() > MAX_SNAPSHOT_HISTORY {
             let excess = self.snapshots.len() - MAX_SNAPSHOT_HISTORY;
@@ -322,7 +389,6 @@ impl<A: App> Session<A> {
     where
         F: FnOnce(&mut A, &mut Ctx<'_>) -> Result<trel_core::TransitionOutcome, UserError>,
     {
-        let prev_tree = self.last_tree.clone();
         let prev_snapshot = self.app.snapshot();
         let prev_rng = self.rng.clone();
         let prev_timers = self.timers.clone();
@@ -332,7 +398,7 @@ impl<A: App> Session<A> {
                 rng: &mut self.rng,
                 now_ms: self.clock_ms,
                 actor: self.actor.clone(),
-                principal: Principal::admin(),
+                principal: self.principal.clone(),
             };
             f(&mut self.app, &mut ctx)
         };
@@ -376,6 +442,7 @@ impl<A: App> Session<A> {
                 label: command.label(),
                 snapshot: prev_snapshot,
                 timers: prev_timers,
+                taint: self.taint.clone(),
             });
             if self.undo_stack.len() > 64 {
                 self.undo_stack.remove(0);
@@ -383,9 +450,9 @@ impl<A: App> Session<A> {
         }
 
         self.rev += 1;
-        let new_tree = self.app.view();
-        let delta = merge_delta(tree_diff(&prev_tree, &new_tree), outcome.delta);
-        self.last_tree = new_tree.clone();
+        let new_tree = Arc::new(self.app.view());
+        let delta = merge_delta(tree_diff(&self.last_tree, &new_tree), outcome.delta);
+        self.last_tree = Arc::clone(&new_tree);
         self.record_snapshot(self.rev, new_tree);
         self.state_hash = hash_state(&self.app.state());
         self.record_log(LogEntry {
@@ -408,12 +475,15 @@ impl<A: App> Session<A> {
         })
     }
 
-    /// Invoke a capability by name. Input is validated (and defaulted) against the intent's
-    /// JSON schema before the transition runs. Intents whose manifest declares
-    /// `confirm = "always"` (or `when_tainted`) are rejected with `confirm/required` until the
-    /// caller passes `confirmed = true` via [`Session::invoke_confirmed`].
+    /// Invoke a capability by name. The caller's principal must hold the capability
+    /// required by the intent (`IntentSpec::capability`, defaulting to the intent name);
+    /// otherwise a `forbidden` error is returned. Input is validated (and defaulted)
+    /// against the intent's JSON schema before the transition runs. Intents whose manifest
+    /// declares `confirm = "always"`, or `when_tainted` while the session is tainted, are
+    /// rejected with `confirm/required` until the caller passes `confirmed = true` via
+    /// [`Session::invoke_confirmed`].
     pub fn invoke(&mut self, intent: &str, input: Value) -> Result<OpReport, UserError> {
-        self.invoke_confirmed(intent, input, false)
+        self.invoke_inner(intent, input, Trust::AppData, false)
     }
 
     /// Like [`Session::invoke`], but marks the call as explicitly confirmed by the caller.
@@ -421,6 +491,29 @@ impl<A: App> Session<A> {
         &mut self,
         intent: &str,
         input: Value,
+        confirmed: bool,
+    ) -> Result<OpReport, UserError> {
+        self.invoke_inner(intent, input, Trust::AppData, confirmed)
+    }
+
+    /// Like [`Session::invoke_confirmed`], with the trust level of the caller-supplied
+    /// input. Inputs with `Trust::UserContent` or `Trust::AgentOutput` count as taint for
+    /// `confirm = "when_tainted"` intents during this call only.
+    pub fn invoke_with_trust(
+        &mut self,
+        intent: &str,
+        input: Value,
+        trust: Trust,
+        confirmed: bool,
+    ) -> Result<OpReport, UserError> {
+        self.invoke_inner(intent, input, trust, confirmed)
+    }
+
+    fn invoke_inner(
+        &mut self,
+        intent: &str,
+        input: Value,
+        trust: Trust,
         confirmed: bool,
     ) -> Result<OpReport, UserError> {
         let spec = self
@@ -433,7 +526,32 @@ impl<A: App> Session<A> {
                     self.capabilities.iter().map(|c| c.name.clone()).collect();
                 UserError::unknown_intent(intent).with_details(json!({ "available": available }))
             })?;
-        if spec.confirm != trel_core::Confirm::Never && !confirmed {
+        let capability = spec.required_capability();
+        if !self.principal.has(capability) {
+            return Err(UserError::forbidden(format!(
+                "principal `{}` lacks capability `{capability}` required by intent `{intent}`",
+                self.principal.id()
+            ))
+            .with_details(json!({
+                "intent": intent,
+                "capability": capability,
+                "principal": self.principal.id(),
+            })));
+        }
+        let needs_confirm = match spec.confirm {
+            Confirm::Never => false,
+            Confirm::Always => true,
+            // Only policy-relevant calls pay for scanning the semantic tree for taint.
+            Confirm::WhenTainted => self.is_tainted() || is_tainted_trust(trust),
+        };
+        if needs_confirm && !confirmed {
+            let mut details = Map::new();
+            details.insert("intent".into(), json!(intent));
+            details.insert("confirm".into(), json!(spec.confirm.as_str()));
+            if spec.confirm == Confirm::WhenTainted {
+                details.insert("tainted".into(), Value::Bool(true));
+                details.insert("taint_sources".into(), json!(self.taint_reasons(trust)));
+            }
             return Err(UserError::new(
                 "confirm/required",
                 format!(
@@ -441,10 +559,7 @@ impl<A: App> Session<A> {
                     spec.confirm.as_str()
                 ),
             )
-            .with_details(json!({
-                "intent": intent,
-                "confirm": spec.confirm.as_str(),
-            })));
+            .with_details(Value::Object(details)));
         }
         let mut input = if input.is_null() { json!({}) } else { input };
         validate_with_defaults(&spec.input_schema, &mut input)?;
@@ -535,13 +650,13 @@ impl<A: App> Session<A> {
         let Some(frame) = self.undo_stack.pop() else {
             return Err(UserError::new("undo/empty", "nothing to undo"));
         };
-        let prev_tree = self.last_tree.clone();
         self.app.restore(frame.snapshot)?;
         self.timers = frame.timers;
+        self.taint = frame.taint;
         self.rev += 1;
-        let new_tree = self.app.view();
-        let delta = merge_delta(tree_diff(&prev_tree, &new_tree), None);
-        self.last_tree = new_tree.clone();
+        let new_tree = Arc::new(self.app.view());
+        let delta = merge_delta(tree_diff(&self.last_tree, &new_tree), None);
+        self.last_tree = Arc::clone(&new_tree);
         self.record_snapshot(self.rev, new_tree);
         self.state_hash = hash_state(&self.app.state());
         let result = json!({ "undone": frame.label });
@@ -585,7 +700,7 @@ impl<A: App> Session<A> {
                 .snapshots
                 .iter()
                 .find(|(rev, _)| *rev == since)
-                .map(|(_, tree)| tree)
+                .map(|(_, tree)| tree.as_ref())
                 .ok_or_else(|| {
                     UserError::invalid(format!(
                         "snapshot for rev {since} is no longer retained (history keeps at most {MAX_SNAPSHOT_HISTORY} revisions)"
@@ -594,9 +709,9 @@ impl<A: App> Session<A> {
             return Ok(observe_json(tree_diff(snapshot, &self.last_tree), self.rev));
         }
         let prev = if self.snapshots.len() >= 2 {
-            &self.snapshots[self.snapshots.len() - 2].1
+            self.snapshots[self.snapshots.len() - 2].1.as_ref()
         } else {
-            &self.snapshots[0].1
+            self.snapshots[0].1.as_ref()
         };
         Ok(observe_json(tree_diff(prev, &self.last_tree), self.rev))
     }
@@ -777,7 +892,27 @@ impl<A: App> Session<A> {
         self.snapshots
             .iter()
             .find(|(r, _)| *r == rev)
-            .map(|(_, t)| t)
+            .map(|(_, t)| t.as_ref())
+    }
+}
+
+fn is_tainted_trust(trust: Trust) -> bool {
+    matches!(trust, Trust::UserContent | Trust::AgentOutput)
+}
+
+fn first_untrusted_node(tree: &SemanticTree) -> Option<&Node> {
+    fn walk(node: &Node) -> Option<&Node> {
+        if is_tainted_trust(node.origin.trust) {
+            return Some(node);
+        }
+        node.children.iter().find_map(walk)
+    }
+    walk(&tree.root)
+}
+
+fn push_unique(items: &mut Vec<String>, value: String) {
+    if !items.contains(&value) {
+        items.push(value);
     }
 }
 

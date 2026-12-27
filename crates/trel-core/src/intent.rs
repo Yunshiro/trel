@@ -70,6 +70,10 @@ pub struct IntentSpec {
     pub risk: Risk,
     pub confirm: Confirm,
     pub undoable: bool,
+    /// Capability a principal must hold to invoke this intent. When omitted the
+    /// intent's own `name` is the required capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maps_to: Option<String>,
 }
@@ -88,6 +92,7 @@ impl IntentSpec {
             risk: Risk::Read,
             confirm: Confirm::Never,
             undoable: false,
+            capability: None,
             maps_to: None,
         }
     }
@@ -112,8 +117,19 @@ impl IntentSpec {
         self
     }
 
+    pub fn capability(mut self, capability: impl Into<String>) -> Self {
+        self.capability = Some(capability.into());
+        self
+    }
+
     pub fn maps_to(mut self, maps_to: impl Into<String>) -> Self {
         self.maps_to = Some(maps_to.into());
         self
+    }
+
+    /// Capability required to invoke this intent: an explicit override when present,
+    /// otherwise the intent name itself.
+    pub fn required_capability(&self) -> &str {
+        self.capability.as_deref().unwrap_or(&self.name)
     }
 }
