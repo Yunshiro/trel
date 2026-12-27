@@ -1044,61 +1044,61 @@ fn typed_builders_render_and_validate_a_full_component_tree() {
     assert!(html.contains("Details"));
 }
 
-    #[test]
-    fn interactive_client_morphs_dom_and_preserves_focus_selection_scroll_and_inputs() {
-        let tree = SemanticTree::new(
-            node("app", Role::Window, "Demo").child(
-                node("screens.Demo", Role::Screen, "Demo")
-                    .child(
-                        node("title", Role::TextInput, "Title")
-                            .value("Draft")
-                            .action(Action::SetText),
-                    )
-                    .child(node("notes", Role::Textarea, "Notes").value("Line one")),
-            ),
-        );
-        let live = render_document(
-            &tree,
-            &RenderOptions {
-                interactive: true,
-                ..RenderOptions::default()
-            },
-        );
-        // Incremental DOM morphing replaces the old full-body innerHTML swap.
-        assert!(live.contains("new DOMParser().parseFromString(html, 'text/html')"));
-        assert!(live.contains("function morphChildren(fromParent, toParent)"));
-        assert!(live.contains("function morphNode(from, to)"));
-        assert!(live.contains("function syncControlState(from, to)"));
-        assert!(live.contains("function syncAttributes(from, to)"));
-        assert!(live.contains("function keyOf(node)"));
-        assert!(live.contains("document.body.className = doc.body.className"));
-        assert!(!live.contains("document.body.innerHTML"));
-        // Focus, caret/selection, scroll, dirty inputs and open native elements survive updates.
-        assert!(live.contains("function captureFocus()"));
-        assert!(live.contains("function captureScroll()"));
-        assert!(live.contains("function restoreScroll(snapshot)"));
-        assert!(live.contains("const pending = new Map();"));
-        assert!(live.contains("selectionStart"));
-        assert!(live.contains("selectionEnd"));
-        assert!(live.contains("setSelectionRange(start, end"));
-        assert!(live.contains("window.scrollTo(snapshot.x, snapshot.y)"));
-        assert!(live.contains("el.scrollTop = item.top"));
-        assert!(live.contains("el.scrollLeft = item.left"));
-        assert!(live.contains("from.checked = to.hasAttribute('checked')"));
-        assert!(live.contains("const skipValue = !!(nodeKey && pending.has(nodeKey));"));
-        assert!(live.contains("entry.committed"));
-        assert!(live.contains("data-trel-finished"));
-        // Structured error bar styling and semantics are part of the rendered document.
-        assert!(live.contains(".live-error-code"));
-        assert!(live.contains(".live-error-message"));
+#[test]
+fn interactive_client_morphs_dom_and_preserves_focus_selection_scroll_and_inputs() {
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screens.Demo", Role::Screen, "Demo")
+                .child(
+                    node("title", Role::TextInput, "Title")
+                        .value("Draft")
+                        .action(Action::SetText),
+                )
+                .child(node("notes", Role::Textarea, "Notes").value("Line one")),
+        ),
+    );
+    let live = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            ..RenderOptions::default()
+        },
+    );
+    // Incremental DOM morphing replaces the old full-body innerHTML swap.
+    assert!(live.contains("new DOMParser().parseFromString(html, 'text/html')"));
+    assert!(live.contains("function morphChildren(fromParent, toParent)"));
+    assert!(live.contains("function morphNode(from, to)"));
+    assert!(live.contains("function syncControlState(from, to)"));
+    assert!(live.contains("function syncAttributes(from, to)"));
+    assert!(live.contains("function keyOf(node)"));
+    assert!(live.contains("document.body.className = doc.body.className"));
+    assert!(!live.contains("document.body.innerHTML"));
+    // Focus, caret/selection, scroll, dirty inputs and open native elements survive updates.
+    assert!(live.contains("function captureFocus()"));
+    assert!(live.contains("function captureScroll()"));
+    assert!(live.contains("function restoreScroll(snapshot)"));
+    assert!(live.contains("const pending = new Map();"));
+    assert!(live.contains("selectionStart"));
+    assert!(live.contains("selectionEnd"));
+    assert!(live.contains("setSelectionRange(start, end"));
+    assert!(live.contains("window.scrollTo(snapshot.x, snapshot.y)"));
+    assert!(live.contains("el.scrollTop = item.top"));
+    assert!(live.contains("el.scrollLeft = item.left"));
+    assert!(live.contains("from.checked = to.hasAttribute('checked')"));
+    assert!(live.contains("const skipValue = !!(nodeKey && pending.has(nodeKey));"));
+    assert!(live.contains("entry.committed"));
+    assert!(live.contains("data-trel-finished"));
+    // Structured error bar styling and semantics are part of the rendered document.
+    assert!(live.contains(".live-error-code"));
+    assert!(live.contains(".live-error-message"));
 
-        let static_html = render_document(&tree, &RenderOptions::default());
-        assert!(!static_html.contains("function morphChildren"));
-    }
+    let static_html = render_document(&tree, &RenderOptions::default());
+    assert!(!static_html.contains("function morphChildren"));
+}
 
-    #[test]
-    fn interactive_client_manages_modal_focus_trap_background_and_restore() {
-        let tree = SemanticTree::new(node("app", Role::Window, "Demo").children(vec![
+#[test]
+fn interactive_client_manages_modal_focus_trap_background_and_restore() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo").children(vec![
                 node("screen", Role::Screen, "Demo")
                     .child(node("open", Role::Button, "New").action(Action::Click)),
                 node("dialog.Form", Role::Dialog, "Create item").children(vec![
@@ -1107,195 +1107,195 @@ fn typed_builders_render_and_validate_a_full_component_tree() {
                     node("dialog.Form/primary", Role::Button, "Save").action(Action::Click),
                 ]),
             ]));
-        let live = render_document(
-            &tree,
-            &RenderOptions {
-                interactive: true,
-                ..RenderOptions::default()
-            },
-        );
-        // Modal detection is driven by ARIA roles/modal state, with class fallbacks.
-        assert!(live.contains(r#"'[role="dialog"][aria-modal="true"]'"#));
-        assert!(live.contains(r#"'[role="alertdialog"][aria-modal="true"]'"#));
-        assert!(live.contains(r#".trel-command[role="dialog"]"#));
-        assert!(live.contains("function activeModal()"));
-        assert!(live.contains("function modalKey(modal)"));
-        // Background elements become inert and aria-hidden, then are restored.
-        assert!(live.contains("function syncModalBackground(modal)"));
-        assert!(live.contains("el.setAttribute('inert', '')"));
-        assert!(live.contains("el.setAttribute('aria-hidden', 'true')"));
-        assert!(live.contains("el.removeAttribute('inert')"));
-        assert!(live.contains("el.removeAttribute('aria-hidden')"));
-        assert!(live.contains("backgroundState"));
-        // Initial focus, Tab trap, Esc close and focus restoration to the opener.
-        assert!(live.contains("function focusInitial(modal)"));
-        assert!(live.contains("function rememberTrigger(target)"));
-        assert!(live.contains("function restoreTriggerFocus()"));
-        assert!(live.contains("function trapFocus(event, modal)"));
-        assert!(live.contains("function findCloseControl(modal)"));
-        assert!(live.contains("function applyModalState(options)"));
-        assert!(live.contains("modal.contains(active)"));
-        assert!(live.contains("event.shiftKey"));
-        assert!(live.contains("data-node$=\"/cancel\""));
-        assert!(live.contains("document.addEventListener('focusin'"));
-        // Server-rendered modals keep root ARIA markup used by the client.
-        assert!(live.contains(r#"role="dialog" aria-modal="true" aria-label="Create item""#));
-    }
+    let live = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            ..RenderOptions::default()
+        },
+    );
+    // Modal detection is driven by ARIA roles/modal state, with class fallbacks.
+    assert!(live.contains(r#"'[role="dialog"][aria-modal="true"]'"#));
+    assert!(live.contains(r#"'[role="alertdialog"][aria-modal="true"]'"#));
+    assert!(live.contains(r#".trel-command[role="dialog"]"#));
+    assert!(live.contains("function activeModal()"));
+    assert!(live.contains("function modalKey(modal)"));
+    // Background elements become inert and aria-hidden, then are restored.
+    assert!(live.contains("function syncModalBackground(modal)"));
+    assert!(live.contains("el.setAttribute('inert', '')"));
+    assert!(live.contains("el.setAttribute('aria-hidden', 'true')"));
+    assert!(live.contains("el.removeAttribute('inert')"));
+    assert!(live.contains("el.removeAttribute('aria-hidden')"));
+    assert!(live.contains("backgroundState"));
+    // Initial focus, Tab trap, Esc close and focus restoration to the opener.
+    assert!(live.contains("function focusInitial(modal)"));
+    assert!(live.contains("function rememberTrigger(target)"));
+    assert!(live.contains("function restoreTriggerFocus()"));
+    assert!(live.contains("function trapFocus(event, modal)"));
+    assert!(live.contains("function findCloseControl(modal)"));
+    assert!(live.contains("function applyModalState(options)"));
+    assert!(live.contains("modal.contains(active)"));
+    assert!(live.contains("event.shiftKey"));
+    assert!(live.contains("data-node$=\"/cancel\""));
+    assert!(live.contains("document.addEventListener('focusin'"));
+    // Server-rendered modals keep root ARIA markup used by the client.
+    assert!(live.contains(r#"role="dialog" aria-modal="true" aria-label="Create item""#));
+}
 
-    #[test]
-    fn interactive_client_handles_calendar_rating_carousel_and_generic_keyboard_actions() {
-        let tree = SemanticTree::new(
-            node("app", Role::Window, "Demo").child(
-                node("screen", Role::Screen, "Demo")
-                    .child(node("date", Role::DatePicker, "Due date").value("2026-12-25"))
-                    .child(node("rating", Role::Rating, "Rating").value("3"))
-                    .child(
-                        node("carousel", Role::Carousel, "Slides")
-                            .value("1")
-                            .children(vec![
-                                node("slide1", Role::Text, "Slide 1"),
-                                node("slide2", Role::Text, "Slide 2"),
-                            ]),
-                    ),
-            ),
-        );
-        let live = render_document(
-            &tree,
-            &RenderOptions {
-                interactive: true,
-                ..RenderOptions::default()
-            },
-        );
-        // DatePicker day grid is a real button grid with set-value semantics.
-        assert!(live.contains(
+#[test]
+fn interactive_client_handles_calendar_rating_carousel_and_generic_keyboard_actions() {
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screen", Role::Screen, "Demo")
+                .child(node("date", Role::DatePicker, "Due date").value("2026-12-25"))
+                .child(node("rating", Role::Rating, "Rating").value("3"))
+                .child(
+                    node("carousel", Role::Carousel, "Slides")
+                        .value("1")
+                        .children(vec![
+                            node("slide1", Role::Text, "Slide 1"),
+                            node("slide2", Role::Text, "Slide 2"),
+                        ]),
+                ),
+        ),
+    );
+    let live = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            ..RenderOptions::default()
+        },
+    );
+    // DatePicker day grid is a real button grid with set-value semantics.
+    assert!(live.contains(
             r#"class="trel-cal-day is-selected" type="button" data-node="date" data-trel-action="set-value" data-trel-arg="2026-12-25" aria-label="2026-12-25" aria-current="date""#
         ));
-        // Rating stars and carousel controls expose set-value with the owning node and arg.
-        assert!(live.contains(
+    // Rating stars and carousel controls expose set-value with the owning node and arg.
+    assert!(live.contains(
             r#"class="trel-star is-active" type="button" data-node="rating" data-trel-action="set-value" data-trel-arg="3" aria-label="3 of 5""#
         ));
-        assert!(live.contains(
+    assert!(live.contains(
             r#"class="trel-carousel-nav" type="button" data-node="carousel" data-trel-action="set-value""#
         ));
-        assert!(live.contains(
+    assert!(live.contains(
             r#"class="trel-carousel-dot is-active" type="button" data-node="carousel" data-trel-action="set-value" data-trel-arg="1""#
         ));
-        // Keyboard handlers cover date grid arrows/Enter/Escape, rating, carousel and generic activation.
-        assert!(live.contains("function handleDatePickerKeys(event, target)"));
-        assert!(live.contains("target.matches('.trel-cal-day, .trel-cal-nav')"));
-        assert!(live.contains("event.key === 'ArrowLeft'"));
-        assert!(live.contains("event.key === 'ArrowRight'"));
-        assert!(live.contains("event.key === 'ArrowUp'"));
-        assert!(live.contains("event.key === 'ArrowDown'"));
-        assert!(live.contains("event.key === 'PageUp'"));
-        assert!(live.contains("event.key === 'PageDown'"));
-        assert!(live.contains("event.key === 'Home'"));
-        assert!(live.contains("event.key === 'End'"));
-        assert!(live.contains("event.key === 'Escape'"));
-        assert!(live.contains("function handleRatingKeys(event, target)"));
-        assert!(live.contains("stars[nextIndex].click()"));
-        assert!(live.contains("function handleCarouselKeys(event, target)"));
-        assert!(live.contains("nav.click()"));
-        assert!(live.contains("function activateControl(target, event)"));
-        assert!(live.contains("function isClickableControl(target)"));
-        // Native buttons not previously covered by the click delegate now activate too.
-        assert!(live.contains(".th-btn"));
-        assert!(live.contains(".trel-crumb"));
-        assert!(live.contains(".tab, .trel-nav-item"));
-        assert!(live.contains("target.matches('[data-trel-action]')"));
-        assert!(live.contains("target.getAttribute('role') === 'button'"));
-        assert!(live.contains("target.matches('button, input, textarea, select, a[href]')"));
-    }
+    // Keyboard handlers cover date grid arrows/Enter/Escape, rating, carousel and generic activation.
+    assert!(live.contains("function handleDatePickerKeys(event, target)"));
+    assert!(live.contains("target.matches('.trel-cal-day, .trel-cal-nav')"));
+    assert!(live.contains("event.key === 'ArrowLeft'"));
+    assert!(live.contains("event.key === 'ArrowRight'"));
+    assert!(live.contains("event.key === 'ArrowUp'"));
+    assert!(live.contains("event.key === 'ArrowDown'"));
+    assert!(live.contains("event.key === 'PageUp'"));
+    assert!(live.contains("event.key === 'PageDown'"));
+    assert!(live.contains("event.key === 'Home'"));
+    assert!(live.contains("event.key === 'End'"));
+    assert!(live.contains("event.key === 'Escape'"));
+    assert!(live.contains("function handleRatingKeys(event, target)"));
+    assert!(live.contains("stars[nextIndex].click()"));
+    assert!(live.contains("function handleCarouselKeys(event, target)"));
+    assert!(live.contains("nav.click()"));
+    assert!(live.contains("function activateControl(target, event)"));
+    assert!(live.contains("function isClickableControl(target)"));
+    // Native buttons not previously covered by the click delegate now activate too.
+    assert!(live.contains(".th-btn"));
+    assert!(live.contains(".trel-crumb"));
+    assert!(live.contains(".tab, .trel-nav-item"));
+    assert!(live.contains("target.matches('[data-trel-action]')"));
+    assert!(live.contains("target.getAttribute('role') === 'button'"));
+    assert!(live.contains("target.matches('button, input, textarea, select, a[href]')"));
+}
 
-    #[test]
-    fn interactive_client_reports_structured_errors_and_guards_stale_responses() {
-        let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
-        let live = render_document(
-            &tree,
-            &RenderOptions {
-                interactive: true,
-                preview_token: Some("secret-token".into()),
-                ..RenderOptions::default()
-            },
-        );
-        assert!(live.contains("async function postAction(node, action, arg)"));
-        assert!(live.contains("async function reloadPage()"));
-        assert!(live.contains("function fetchWithTimeout(url, options)"));
-        assert!(live.contains("new AbortController()"));
-        assert!(live.contains("error.name === 'AbortError'"));
-        assert!(live.contains("const okStatus = typeof response.ok === 'boolean'"));
-        assert!(live.contains("await response.text()"));
-        assert!(live.contains("JSON.parse(text)"));
-        assert!(live.contains("function errorFromPayload(data, response, status)"));
-        assert!(live.contains("code: 'preview/http-' + status"));
-        assert!(live.contains("code: 'preview/invalid-response'"));
-        assert!(live.contains("code: 'preview/network'"));
-        assert!(live.contains("code: 'preview/timeout'"));
-        assert!(live.contains("code: 'preview/no-html'"));
-        assert!(live.contains("if (seq < appliedSeq) return false;"));
-        assert!(live.contains("const seq = ++requestSeq;"));
-        assert!(live.contains("const queue = [];"));
-        assert!(live.contains("box.setAttribute('role', 'alert')"));
-        assert!(live.contains("box.setAttribute('aria-live', 'assertive')"));
-        assert!(live.contains("box.setAttribute('data-error-code', code)"));
-        assert!(live.contains("codeEl.className = 'live-error-code'"));
-        assert!(live.contains("messageEl.className = 'live-error-message'"));
-        assert!(live.contains("async function drain()"));
-        assert!(live.contains("showError({ code: 'preview/client'"));
-    }
+#[test]
+fn interactive_client_reports_structured_errors_and_guards_stale_responses() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+    let live = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            preview_token: Some("secret-token".into()),
+            ..RenderOptions::default()
+        },
+    );
+    assert!(live.contains("async function postAction(node, action, arg)"));
+    assert!(live.contains("async function reloadPage()"));
+    assert!(live.contains("function fetchWithTimeout(url, options)"));
+    assert!(live.contains("new AbortController()"));
+    assert!(live.contains("error.name === 'AbortError'"));
+    assert!(live.contains("const okStatus = typeof response.ok === 'boolean'"));
+    assert!(live.contains("await response.text()"));
+    assert!(live.contains("JSON.parse(text)"));
+    assert!(live.contains("function errorFromPayload(data, response, status)"));
+    assert!(live.contains("code: 'preview/http-' + status"));
+    assert!(live.contains("code: 'preview/invalid-response'"));
+    assert!(live.contains("code: 'preview/network'"));
+    assert!(live.contains("code: 'preview/timeout'"));
+    assert!(live.contains("code: 'preview/no-html'"));
+    assert!(live.contains("if (seq < appliedSeq) return false;"));
+    assert!(live.contains("const seq = ++requestSeq;"));
+    assert!(live.contains("const queue = [];"));
+    assert!(live.contains("box.setAttribute('role', 'alert')"));
+    assert!(live.contains("box.setAttribute('aria-live', 'assertive')"));
+    assert!(live.contains("box.setAttribute('data-error-code', code)"));
+    assert!(live.contains("codeEl.className = 'live-error-code'"));
+    assert!(live.contains("messageEl.className = 'live-error-message'"));
+    assert!(live.contains("async function drain()"));
+    assert!(live.contains("showError({ code: 'preview/client'"));
+}
 
-    #[test]
-    fn preview_is_self_contained_without_external_font_links() {
-        let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
-        let html = render_document(&tree, &RenderOptions::default());
-        assert!(!html.contains("fonts.googleapis.com"));
-        assert!(!html.contains("fonts.gstatic.com"));
-        assert!(!html.contains("<link rel=\"preconnect\""));
-        assert!(html.contains("--font-body: 'Geist'"));
-        // Opting in restores the remote stylesheet links for callers that want them.
-        let linked = render_document(
-            &tree,
-            &RenderOptions {
-                external_fonts: true,
-                ..RenderOptions::default()
-            },
-        );
-        assert!(linked.contains("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"));
-        assert!(linked.contains("https://fonts.googleapis.com/css2?family=Geist"));
-    }
+#[test]
+fn preview_is_self_contained_without_external_font_links() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(!html.contains("fonts.googleapis.com"));
+    assert!(!html.contains("fonts.gstatic.com"));
+    assert!(!html.contains("<link rel=\"preconnect\""));
+    assert!(html.contains("--font-body: 'Geist'"));
+    // Opting in restores the remote stylesheet links for callers that want them.
+    let linked = render_document(
+        &tree,
+        &RenderOptions {
+            external_fonts: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(linked.contains("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"));
+    assert!(linked.contains("https://fonts.googleapis.com/css2?family=Geist"));
+}
 
-    #[test]
-    fn custom_theme_tokens_and_extra_css_are_emitted() {
-        let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
-        let custom = trel_theme::Theme::overrides_from_toml(
-            r##"
+#[test]
+fn custom_theme_tokens_and_extra_css_are_emitted() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+    let custom = trel_theme::Theme::overrides_from_toml(
+        r##"
 [color]
 canvas = "#101010"
 accent_dot = "#FF5500"
 [font]
 display = "Georgia, serif"
 "##,
-        )
-        .unwrap();
-        let html = render_document(
-            &tree,
-            &RenderOptions {
-                theme_tokens: Some(custom),
-                extra_css: ".custom-rule { color: red; }\n</style><script>alert(1)</script>".into(),
-                ..RenderOptions::default()
-            },
-        );
-        assert!(html.contains("--bg-canvas: #101010;"));
-        assert!(html.contains("--accent-dot: #FF5500;"));
-        assert!(html.contains("--font-display: Georgia, serif;"));
-        assert!(html.contains("--bg-subtle: #FAFAFA;"));
-        // Dark variables still override the light set when body.trel--dark is active.
-        assert!(html.contains("body.trel--dark"));
-        assert!(html.contains("--bg-canvas: #0A0A0A;"));
-        // Extra CSS lands after the base stylesheet, with `</style>` neutralized.
-        assert!(html.contains(".custom-rule { color: red; }"));
-        assert!(html.contains("<\\/style><script>alert(1)<\\/script>"));
-        assert_eq!(html.matches("</style>").count(), 1);
-        assert!(!html.contains("</style><script>"));
-        assert!(html.find(".custom-rule").unwrap() > html.find(".page {").unwrap());
-    }
+    )
+    .unwrap();
+    let html = render_document(
+        &tree,
+        &RenderOptions {
+            theme_tokens: Some(custom),
+            extra_css: ".custom-rule { color: red; }\n</style><script>alert(1)</script>".into(),
+            ..RenderOptions::default()
+        },
+    );
+    assert!(html.contains("--bg-canvas: #101010;"));
+    assert!(html.contains("--accent-dot: #FF5500;"));
+    assert!(html.contains("--font-display: Georgia, serif;"));
+    assert!(html.contains("--bg-subtle: #FAFAFA;"));
+    // Dark variables still override the light set when body.trel--dark is active.
+    assert!(html.contains("body.trel--dark"));
+    assert!(html.contains("--bg-canvas: #0A0A0A;"));
+    // Extra CSS lands after the base stylesheet, with `</style>` neutralized.
+    assert!(html.contains(".custom-rule { color: red; }"));
+    assert!(html.contains("<\\/style><script>alert(1)<\\/script>"));
+    assert_eq!(html.matches("</style>").count(), 1);
+    assert!(!html.contains("</style><script>"));
+    assert!(html.find(".custom-rule").unwrap() > html.find(".page {").unwrap());
+}
