@@ -89,9 +89,14 @@ All notable changes to this project are documented in this file.
   page scroll, keep background `inert`/`aria-hidden` consistent across morphs, and native
   `<details>`/`<dialog>`/popover open state survives updates; toasts expose
   `aria-live="polite"` and repeated client errors reuse one live region without duplicate
-  announcements. Queued value commits coalesce per node/action, stale responses cannot
-  clobber newer edits, unchanged subtrees skip morph work, and explicit `data-trel-key`
-  keys are honored. `Content-Type` validation for `POST /action` now requires the exact
+  announcements. Queued value commits coalesce per node/action and send the latest
+  argument, pending controls keep `value`/`committed`/`seq` ownership so stale responses
+  cannot roll back newer text/range edits while the latest response accepts server
+  normalizations, Upload child controls dispatch through normal activation instead of
+  opening the picker, Rating roving tabindex keeps the current value star, and
+  CommandPalette Escape clears/refilters its query (while Esc in Dialog/Drawer/Confirm
+  still clicks a close/cancel control). Unchanged subtrees skip morph work, and explicit
+  `data-trel-key` keys are honored. `Content-Type` validation for `POST /action` now requires the exact
   `application/json` media type (parameters allowed) and its pure validation helpers are
   covered by cross-platform unit tests.
 - Runtime principal enforcement: `Session::launch_with_principal` /
@@ -121,8 +126,11 @@ All notable changes to this project are documented in this file.
   deterministic hashes and replay, undo/timer/taint restoration, permission
   combinations), cross-platform CLI e2e (`new`/`gen`/`check --no-cargo`/
   `explain`/`catalog`/`docs`, drift codes and CRLF normalization), all-platform
-  preview security pure-function tests, and a stable semantic structure digest
-  for key HTML preview components. Added `TESTING.md` (Chinese contributor
+  preview security pure-function tests, a stable semantic structure digest
+  for key HTML preview components, and a zero-dependency Node behavioral
+  harness for the embedded client script (`crates/trel-render-html/tests/js_harness.js`
+  invoked by `tests/interactive_js.rs` when `node` is available and skipped
+  with a message otherwise). Added `TESTING.md` (Chinese contributor
   guide), `cargo test --workspace --locked --all-targets` and a
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` gate to
   `scripts/check.sh` and CI.

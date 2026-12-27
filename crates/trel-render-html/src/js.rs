@@ -44,7 +44,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   let backgroundState = new Map();
 
   function enqueue(task) {
-    queue.push(task);
+    queue.push({ run: task, coalesceKey: null });
     if (!busy) drain();
   }
 
@@ -54,13 +54,17 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     for (let i = queue.length - 1; i >= 0; i -= 1) {
       const queued = queue[i];
       if (queued && queued.coalesceKey === key) {
-        queued.run = () => postAction(node, action, arg);
+        queued.arg = arg;
         return;
       }
     }
-    const task = () => postAction(node, action, arg);
-    task.coalesceKey = key;
-    queue.push(task);
+    const item = {
+      coalesceKey: key,
+      arg: arg,
+      run: null
+    };
+    item.run = () => postAction(node, action, item.arg);
+    queue.push(item);
     if (!busy) drain();
   }
 
@@ -70,7 +74,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       while (queue.length) {
         const task = queue.shift();
         try {
-          await task();
+          await task.run();
         } catch (error) {
           showError({ code: 'preview/client', message: String((error && error.message) || error) });
         }
@@ -79,6 +83,27 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       busy = false;
       if (queue.length) drain();
     }
+  }
+
+  // Pending control metadata: value is the local edit, committed marks a change/commit,
+  // and seq identifies the request that actually sent this exact value (0 when unsent).
+  function setPendingValue(node, value, committed) {
+    if (!node) return null;
+    const text = String(value === undefined || value === null ? '' : value);
+    const existing = pending.get(node);
+    if (!existing) {
+      const entry = { value: text, committed: !!committed, seq: 0 };
+      pending.set(node, entry);
+      return entry;
+    }
+    if (String(existing.value) !== text) {
+      existing.value = text;
+      existing.committed = !!committed;
+      existing.seq = 0;
+    } else if (committed) {
+      existing.committed = true;
+    }
+    return existing;
   }
 
   function clearError() {
@@ -224,7 +249,16 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     const payload = { node, action };
     if (arg !== undefined && arg !== null) payload.arg = String(arg);
     const seq = ++requestSeq;
-    if (pending.has(node)) pending.get(node).seq = seq;
+    const pendingEntry = pending.get(node);
+    if (
+      pendingEntry &&
+      arg !== undefined &&
+      arg !== null &&
+      String(pendingEntry.value) === String(arg)
+    ) {
+      pendingEntry.seq = seq;
+      pendingEntry.committed = true;
+    }
     let response;
     try {
       response = await fetchWithTimeout('/action', {
@@ -332,6 +366,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       return false;
     }
     clearError();
+    applyingSeq = seq;
     try {
       if (!morph(text)) {
         showError({ code: 'preview/invalid-response', message: 'The preview server returned an empty document. The page state was kept.' });
@@ -342,6 +377,8 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     } catch (error) {
       showError({ code: 'preview/render', message: 'Could not apply the reloaded preview: ' + String((error && error.message) || error) });
       return false;
+    } finally {
+      applyingSeq = 0;
     }
   }
 
@@ -809,6 +846,40 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     }
   }
 
+  function syncSliderOut(from, value) {
+    if (!from || from.tagName !== 'INPUT') return;
+    if ((from.getAttribute('type') || '').toLowerCase() !== 'range') return;
+    const key = from.getAttribute('data-node');
+    if (!key) return;
+    const out = document.querySelector('[data-slider-out="' + escapeSelector(key) + '"]');
+    if (out) out.textContent = String(value) + (from.getAttribute('data-suffix') || '');
+  }
+
+  function syncSliderOutputs() {
+    for (const input of Array.from(document.querySelectorAll('input[type="range"][data-node]'))) {
+      syncSliderOut(input, input.value);
+    }
+  }
+
+  function syncPendingControl(from, desired) {
+    const key = from.getAttribute('data-node');
+    if (!key || !pending.has(key)) return false;
+    const entry = pending.get(key);
+    // A response owns the local value only when this exact value was sent by that request.
+    const owned = !!applyingSeq && entry.seq === applyingSeq;
+    const stale = !!applyingSeq && !owned;
+    if (!stale && (owned || entry.committed || String(entry.value) === String(desired))) {
+      pending.delete(key);
+      restoreControlValue(from, desired, true);
+      syncSliderOut(from, desired);
+    } else {
+      // Preserve an in-progress edit or a newer queued/unsent value over a stale response.
+      restoreControlValue(from, entry.value, true);
+      syncSliderOut(from, entry.value);
+    }
+    return true;
+  }
+
   function syncControlState(from, to) {
     if (!from || from.nodeType !== 1) return;
     const tag = from.tagName;
@@ -820,35 +891,15 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       }
       const desired = desiredValue(to);
       const key = from.getAttribute('data-node');
-      if (isPendingControl(from) && key && pending.has(key)) {
-        const entry = pending.get(key);
-        const stale = !!(entry.seq && applyingSeq && entry.seq !== applyingSeq);
-        if (!stale && (entry.committed || String(entry.value) === String(desired))) {
-          pending.delete(key);
-          restoreControlValue(from, desired, true);
-        } else {
-          // Preserve an in-progress edit even if the server echoed an older value.
-          restoreControlValue(from, entry.value, true);
-        }
-        return;
-      }
+      if (isPendingControl(from) && key && syncPendingControl(from, desired)) return;
       restoreControlValue(from, desired, false);
+      syncSliderOut(from, desired);
       return;
     }
     if (tag === 'TEXTAREA') {
       const desired = desiredValue(to);
       const key = from.getAttribute('data-node');
-      if (key && pending.has(key)) {
-        const entry = pending.get(key);
-        const stale = !!(entry.seq && applyingSeq && entry.seq !== applyingSeq);
-        if (!stale && (entry.committed || String(entry.value) === String(desired))) {
-          pending.delete(key);
-          restoreControlValue(from, desired, true);
-        } else {
-          restoreControlValue(from, entry.value, true);
-        }
-        return;
-      }
+      if (key && syncPendingControl(from, desired)) return;
       restoreControlValue(from, desired, false);
       return;
     }
@@ -1008,6 +1059,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     if (doc.body.className !== document.body.className) document.body.className = doc.body.className;
     morphChildren(document.body, doc.body);
     restoreNativeState(nativeSnap);
+    syncSliderOutputs();
     initInteractiveState();
     applyModalState({ beforeKey, focusSnap });
     restoreScroll(scrollSnap);
@@ -1096,6 +1148,8 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     if (explicitAction) {
       if (event) event.preventDefault();
       rememberTrigger(target);
+      // An explicit control action on the same node (for example Clear) supersedes dirty edits.
+      if (pending.has(node)) pending.delete(node);
       enqueue(() => postAction(node, explicitAction, target.getAttribute('data-trel-arg')));
       return true;
     }
@@ -1336,13 +1390,22 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     }
     if (event.key === 'Escape') {
       event.preventDefault();
-      input.value = '';
-      const commandNode = input.getAttribute('data-node');
-      if (commandNode) pending.set(commandNode, { value: '', committed: false });
-      filterCommands(command, null);
+      resetCommandPalette(command);
       return true;
     }
     return false;
+  }
+
+  function resetCommandPalette(command) {
+    if (!command) return false;
+    const input = command.querySelector('.trel-command-input');
+    if (!input) return false;
+    input.value = '';
+    const commandNode = input.getAttribute('data-node');
+    if (commandNode) setPendingValue(commandNode, '', false);
+    filterCommands(command, null);
+    if (document.activeElement !== input) focusElement(input, null);
+    return true;
   }
 
   // ---- Tag input, masked input and OTP helpers -------------------------------
@@ -1690,8 +1753,9 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       const items = Array.from(group.querySelectorAll('.trel-star:not(:disabled)'));
       if (!items.length) return;
       const focused = items.find((item) => item === document.activeElement);
+      const tabbable = items.find((item) => item.getAttribute('tabindex') === '0');
       const active = items.find((item) => item.classList.contains('is-active'));
-      setRoving(items, focused || active || items.find((item) => item.getAttribute('tabindex') === '0') || items[0]);
+      setRoving(items, focused || tabbable || active || items[0]);
     });
     const radioGroups = new Map();
     document.querySelectorAll('.radio:not(:disabled), [role="radio"]:not(:disabled)').forEach((radio) => {
@@ -1741,9 +1805,17 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       if (raw.closest('[data-trel-upload-input]')) return;
       const upload = raw.closest('[data-trel-upload]');
       if (upload && upload.getAttribute('data-trel-action')) {
-        event.preventDefault();
-        openUploadPicker(upload);
-        return;
+        // Descendant interactive controls inside Upload keep their own activation flow;
+        // only the Upload surface itself (or non-interactive chrome) opens the picker.
+        const interactive = raw.closest(
+          'button, a[href], input, select, textarea, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="radio"], [role="menuitem"], [data-trel-action]'
+        );
+        const descendantControl = !!(interactive && interactive !== upload && upload.contains(interactive));
+        if (!descendantControl) {
+          event.preventDefault();
+          openUploadPicker(upload);
+          return;
+        }
       }
       const tagRemove = raw.closest('.trel-tag-remove');
       if (tagRemove) {
@@ -1784,12 +1856,12 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       const command = target.closest('[data-trel-command]');
       if (command) filterCommands(command, null);
       const commandNode = target.getAttribute('data-node');
-      if (commandNode) pending.set(commandNode, { value: target.value, committed: false });
+      if (commandNode) setPendingValue(commandNode, target.value, false);
       return;
     }
     const node = target.getAttribute('data-node');
     if (target.matches('input[type="range"][data-node]')) {
-      if (node) pending.set(node, { value: target.value, committed: false });
+      if (node) setPendingValue(node, target.value, false);
       const out = document.querySelector('[data-slider-out="' + escapeSelector(node) + '"]');
       if (out) out.textContent = target.value + (target.getAttribute('data-suffix') || '');
       return;
@@ -1801,7 +1873,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     }
     if (target.matches('.trel-masked')) formatMaskedInput(target);
     if (target.matches('.trel-otp')) sanitizeOtpInput(target);
-    if (node && isPendingControl(target)) pending.set(node, { value: target.value, committed: false });
+    if (node && isPendingControl(target)) setPendingValue(node, target.value, false);
     if (target.matches('.trel-input-wrap input.input[data-node]')) {
       const wrap = target.closest('.trel-input-wrap');
       const count = wrap && wrap.parentElement ? wrap.parentElement.querySelector('.trel-input-count') : null;
@@ -1829,8 +1901,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     const value = target.value;
     if (!node) return;
     if (target.matches('.trel-tag-field, .trel-command-input')) return;
-    if (pending.has(node)) pending.set(node, { value: value, committed: true });
-    else if (isPendingControl(target)) pending.set(node, { value: value, committed: true });
+    if (pending.has(node) || isPendingControl(target)) setPendingValue(node, value, true);
     if (target.matches('input[type="range"][data-node], .trel-number, .trel-time, .trel-color')) {
       enqueueAction(node, 'set-value', value);
     } else if (target.matches('.trel-masked, .trel-otp')) {
@@ -2031,10 +2102,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       }
       const close = findCloseControl(modal);
       if (close) close.click();
-      else if (modal.matches('.trel-command')) {
-        const input = modal.querySelector('.trel-command-input');
-        if (input) input.blur();
-      }
+      else if (modal.matches('.trel-command')) resetCommandPalette(modal);
       return;
     }
     if (modal && event.key === 'Tab') {
