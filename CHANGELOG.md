@@ -100,9 +100,17 @@ All notable changes to this project are documented in this file.
   argument, pending controls keep `value`/`committed`/`seq` ownership so stale responses
   cannot roll back newer text/range edits while the latest response accepts server
   normalizations, Upload child controls dispatch through normal activation instead of
-  opening the picker, Rating roving tabindex keeps the current value star, and
+  opening the picker, queued edits coalesce by moving the latest same-key item to the
+  queue tail so send order follows edit order, CommandPalette's local filter query is no
+  longer stored in global pending state across close/reopen, Rating roving tabindex keeps
+  the current value star (fractional values such as 2.5 tab the last active star), and
   CommandPalette Escape clears/refilters its query (while Esc in Dialog/Drawer/Confirm
-  still clicks a close/cancel control). Unchanged subtrees skip morph work, and explicit
+  still clicks a close/cancel control). Disabled and undeclared-action controls no longer
+  open pickers, send requests or mutate local preview DOM: Upload/TagInput omit
+  interactive hooks when disabled or missing the action, TagInput removal validates the
+  container state/action before mutating, and renderer/JS only expose `data-trel-action`
+  hooks (including Row, ListItem, Table cells/rows, chips, toasts, rating/date/carousel
+  controls) for enabled nodes that declare the action. Unchanged subtrees skip morph work, and explicit
   `data-trel-key` keys are honored. `Content-Type` validation for `POST /action` now requires the exact
   `application/json` media type (parameters allowed) and its pure validation helpers are
   covered by cross-platform unit tests.

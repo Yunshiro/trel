@@ -268,12 +268,36 @@ pub(crate) fn control_disabled(node: &Node) -> &'static str {
     }
 }
 
-/// `data-trel-action="<action>"` when the node declares that action, otherwise empty.
-/// New interactive widgets only emit request hooks for declared actions.
+/// Whether a node declares `action` and is enabled to perform it.
+pub(crate) fn action_declared(node: &Node, action: Action) -> bool {
+    node.state.enabled && node.actions.contains(&action)
+}
+
+/// `data-trel-action="<action>"` when the node declares that action and is enabled,
+/// otherwise empty. Interactive widgets only emit request hooks for declared actions.
 pub(crate) fn declared_action_attr(node: &Node, action: Action) -> String {
-    if node.actions.contains(&action) {
+    if action_declared(node, action) {
         format!(r#" data-trel-action="{}""#, action.as_str())
     } else {
         String::new()
+    }
+}
+
+/// First declared, enabled action from `preferred` as a `data-trel-action` attribute.
+pub(crate) fn preferred_action_attr(node: &Node, preferred: &[Action]) -> String {
+    for action in preferred {
+        if action_declared(node, *action) {
+            return format!(r#" data-trel-action="{}""#, action.as_str());
+        }
+    }
+    String::new()
+}
+
+/// `aria-disabled="true"` for custom (non-button/input) controls that cannot use `disabled`.
+pub(crate) fn aria_disabled(node: &Node) -> &'static str {
+    if node.state.enabled {
+        ""
+    } else {
+        r#" aria-disabled="true""#
     }
 }

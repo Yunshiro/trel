@@ -12,9 +12,9 @@ pub(crate) fn render_breadcrumb(node: &Node) -> String {
         let current_attr = if last { r#" aria-current="page""# } else { "" };
         let content = if last {
             format!(r#"<span class="trel-crumb is-current"{current_attr}>{label}</span>"#)
-        } else if child.actions.contains(&Action::Click) {
+        } else if action_declared(child, Action::Click) {
             format!(
-                r#"<button class="trel-crumb" type="button" data-node="{}"{current_attr}>{label}</button>"#,
+                r#"<button class="trel-crumb" type="button" data-trel-action="click" data-node="{}"{current_attr}>{label}</button>"#,
                 escape_html(&child.id)
             )
         } else {
@@ -39,7 +39,7 @@ pub(crate) fn render_breadcrumb(node: &Node) -> String {
 fn render_tree_node_at(node: &Node, level: u32, first: &mut bool) -> String {
     let has_children = !node.children.is_empty();
     let expanded = node.state.expanded != Some(false);
-    let tabindex = if *first {
+    let tabindex = if *first && node.state.enabled {
         *first = false;
         "0"
     } else {
@@ -64,6 +64,12 @@ fn render_tree_node_at(node: &Node, level: u32, first: &mut bool) -> String {
     } else {
         String::new()
     };
+    let action_attr = preferred_action_attr(node, &[Action::Click, Action::Select]);
+    let disabled_class = if node.state.enabled {
+        ""
+    } else {
+        " is-disabled"
+    };
     let tree_tokens = node.parse_props();
     let desc = if tree_tokens.free_text.is_empty() {
         String::new()
@@ -74,10 +80,13 @@ fn render_tree_node_at(node: &Node, level: u32, first: &mut bool) -> String {
         )
     };
     format!(
-        r#"<li class="trel-tree-item" role="treeitem" id="{dom_id}" tabindex="{tabindex}" aria-level="{level}" data-node="{id}" data-trel-tree-item{expanded_attr}><span class="trel-tree-label">{label}</span>{desc}{children}</li>"#,
+        r#"<li class="trel-tree-item{disabled_class}" role="treeitem" id="{dom_id}" tabindex="{tabindex}" aria-level="{level}"{action_attr} data-node="{id}" data-trel-tree-item{aria_disabled}{expanded_attr}><span class="trel-tree-label">{label}</span>{desc}{children}</li>"#,
         dom_id = dom_id(node),
         id = escape_html(&node.id),
-        label = escape_html(&node.label)
+        label = escape_html(&node.label),
+        action_attr = action_attr,
+        disabled_class = disabled_class,
+        aria_disabled = aria_disabled(node)
     )
 }
 
@@ -189,8 +198,9 @@ pub(crate) fn render_nav_item(child: &Node) -> String {
         })
         .unwrap_or_default();
     format!(
-        r#"<button class="{class}" type="button" data-node="{id}"{current}{disabled}>{icon}<span>{label}</span></button>"#,
+        r#"<button class="{class}" type="button"{action_attr} data-node="{id}"{current}{disabled}>{icon}<span>{label}</span></button>"#,
         id = escape_html(&child.id),
+        action_attr = declared_action_attr(child, Action::Click),
         disabled = control_disabled(child),
         label = escape_html(&child.label)
     )

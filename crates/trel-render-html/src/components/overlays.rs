@@ -117,10 +117,17 @@ pub(crate) fn render_dialog(node: &Node) -> String {
 
 pub(crate) fn render_toast(node: &Node) -> String {
     let actions: String = node.children.iter().map(render_component).collect();
+    let action_attr = declared_action_attr(node, Action::Click);
+    let disabled_class = if node.state.enabled {
+        ""
+    } else {
+        " is-disabled"
+    };
     format!(
-        r#"<div class="toast" role="status" data-node="{}" aria-live="polite" aria-atomic="true"><span class="dot dot--live" aria-hidden="true"></span><span class="toast-text">{}</span>{actions}<span class="toast-hint">click to dismiss</span></div>"#,
+        r#"<div class="toast{disabled_class}" role="status"{action_attr} data-node="{}" aria-live="polite" aria-atomic="true"{aria_disabled}><span class="dot dot--live" aria-hidden="true"></span><span class="toast-text">{}</span>{actions}<span class="toast-hint">click to dismiss</span></div>"#,
         escape_html(&node.id),
-        escape_html(&node.label)
+        escape_html(&node.label),
+        aria_disabled = aria_disabled(node)
     )
 }
 
@@ -153,10 +160,11 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
                 };
                 let _ = write!(
                     items,
-                    r#"<button class="trel-menu-item" type="button" role="menuitem" tabindex="{tabindex}" data-node="{}"{}><span>{}</span>{meta}</button>"#,
+                    r#"<button class="trel-menu-item" type="button" role="menuitem" tabindex="{tabindex}"{action_attr} data-node="{}"{}><span>{}</span>{meta}</button>"#,
                     escape_html(&child.id),
                     control_disabled(child),
-                    escape_html(&child.label)
+                    escape_html(&child.label),
+                    action_attr = declared_action_attr(child, Action::Click)
                 );
             }
             Role::ListItem => {
@@ -307,11 +315,12 @@ pub(crate) fn render_command_palette(node: &Node) -> String {
             };
             let _ = write!(
                 list,
-                r#"<button class="trel-menu-item" id="{item_id}" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="{}"{}><span>{}</span>{meta}</button>"#,
+                r#"<button class="trel-menu-item" id="{item_id}" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="{}"{action_attr}{}><span>{}</span>{meta}</button>"#,
                 escape_html(&child.id),
                 control_disabled(child),
                 escape_html(&child.label),
-                item_id = dom_id(child)
+                item_id = dom_id(child),
+                action_attr = declared_action_attr(child, Action::Click)
             );
         } else {
             list.push_str(&render_component(child));

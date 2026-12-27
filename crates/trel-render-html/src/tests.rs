@@ -175,7 +175,7 @@ fn renders_batch_two_inputs_and_overlays() {
     );
     assert!(live.contains("target.getAttribute('data-trel-action')"));
     assert!(live.contains("postAction(node, explicitAction"));
-    assert!(live.contains("'set-value', value"));
+    assert!(live.contains("enqueueAction(node, action, value)"));
 }
 
 #[test]
@@ -183,7 +183,8 @@ fn renders_confirm_dialog_toast_stack_advanced_inputs_and_keyboard_js() {
     let children = vec![
         node("pwd", Role::TextInput, "API token")
             .value("abc")
-            .description("password clear mono"),
+            .description("password clear mono")
+            .action(Action::SetText),
         node("limit", Role::TextInput, "Limit")
             .value("12")
             .description("counter maxlength=20 prefix=# suffix=tasks"),
@@ -1153,11 +1154,20 @@ fn interactive_client_handles_calendar_rating_carousel_and_generic_keyboard_acti
     let tree = SemanticTree::new(
         node("app", Role::Window, "Demo").child(
             node("screen", Role::Screen, "Demo")
-                .child(node("date", Role::DatePicker, "Due date").value("2026-12-25"))
-                .child(node("rating", Role::Rating, "Rating").value("3"))
+                .child(
+                    node("date", Role::DatePicker, "Due date")
+                        .value("2026-12-25")
+                        .action(Action::SetValue),
+                )
+                .child(
+                    node("rating", Role::Rating, "Rating")
+                        .value("3")
+                        .action(Action::SetValue),
+                )
                 .child(
                     node("carousel", Role::Carousel, "Slides")
                         .value("1")
+                        .action(Action::SetValue)
                         .children(vec![
                             node("slide1", Role::Text, "Slide 1"),
                             node("slide2", Role::Text, "Slide 2"),
@@ -1863,6 +1873,199 @@ fn renders_real_widget_interaction_and_accessibility_contracts() {
 }
 
 #[test]
+fn fractional_rating_tab_stop_matches_the_last_active_star() {
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screen", Role::Screen, "Demo").child(
+                node("rating-half", Role::Rating, "Rating")
+                    .value("2.5")
+                    .action(Action::SetValue),
+            ),
+        ),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    // value=2.5 activates stars 1 and 2; the tab stop lands on the last active star (2).
+    assert!(html.contains(
+        r#"class="trel-star is-active" type="button" data-node="rating-half" data-trel-action="set-value" data-trel-arg="1" aria-label="1 of 5" tabindex="-1""#
+    ));
+    assert!(html.contains(
+        r#"class="trel-star is-active" type="button" data-node="rating-half" data-trel-action="set-value" data-trel-arg="2" aria-label="2 of 5" tabindex="0""#
+    ));
+    assert!(html.contains(
+        r#"class="trel-star" type="button" data-node="rating-half" data-trel-action="set-value" data-trel-arg="3" aria-label="3 of 5" tabindex="-1""#
+    ));
+    assert_eq!(
+        html.matches(r#"data-node="rating-half" data-trel-action="set-value""#)
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn disabled_and_undeclared_widgets_do_not_expose_interactive_hooks() {
+    let mut table_header = node("table/header/title", Role::ColumnHeader, "Title");
+    table_header.actions.push(Action::Click);
+    let row = node("table/row/1", Role::Row, "Row")
+        .action(Action::Select)
+        .children(vec![
+            node("table/row/1/done", Role::Checkbox, "Done").checked(true),
+            node("table/row/1/title", Role::Cell, "Title")
+                .value("Editable")
+                .action(Action::SetText),
+            node("table/row/1/locked", Role::Cell, "Locked")
+                .value("Locked")
+                .action(Action::SetText)
+                .enabled(false),
+            node("table/row/1/plain", Role::Cell, "Plain").value("Plain"),
+        ]);
+    let table = node("table", Role::Table, "Table").children(vec![table_header, row]);
+    let table_tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(node("screen", Role::Screen, "Demo").child(table)),
+    );
+    let table_html = render_document(&table_tree, &RenderOptions::default());
+
+    let mut disabled_upload = node("upload-disabled", Role::Upload, "Locked upload")
+        .actions(&[Action::Drag, Action::Click])
+        .enabled(false);
+    disabled_upload.description = Some("CSV".into());
+    let upload_none = node("upload-none", Role::Upload, "No upload action");
+
+    let tag_disabled = node("tag-disabled", Role::TagInput, "Locked labels")
+        .value("alpha, beta")
+        .action(Action::SetText)
+        .enabled(false);
+    let tag_undeclared = node("tag-undeclared", Role::TagInput, "Static labels").value("alpha");
+
+    let button_disabled = node("btn-disabled", Role::Button, "Disabled action")
+        .action(Action::Click)
+        .enabled(false);
+    let button_plain = node("btn-plain", Role::Button, "Plain");
+    let checkbox_plain = node("check-plain", Role::Checkbox, "Plain check").checked(true);
+    let input_disabled = node("input-disabled", Role::TextInput, "Locked input")
+        .value("locked")
+        .action(Action::SetText)
+        .enabled(false);
+    let input_plain = node("input-plain", Role::TextInput, "Plain input").value("plain");
+    let slider_plain = node("slider-plain", Role::Slider, "Plain slider").value("10");
+    let row_plain = node("row-plain", Role::Row, "Plain row");
+    let row_disabled = node("row-disabled", Role::Row, "Locked row")
+        .action(Action::Select)
+        .enabled(false);
+    let row_select = node("row-select", Role::Row, "Selectable row").action(Action::Select);
+    let date_plain = node("date-plain", Role::DatePicker, "Plain date").value("2026-12-25");
+    let expansion_plain = node("expansion-plain", Role::ExpansionTile, "Plain expansion");
+    let chip_disabled = node("chip-disabled", Role::Chip, "Locked chip")
+        .description("filter")
+        .action(Action::Click)
+        .enabled(false);
+    let toast_disabled = node("toast-disabled", Role::Toast, "Locked toast")
+        .action(Action::Click)
+        .enabled(false);
+
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo").child(
+        node("screen", Role::Screen, "Demo").children(vec![
+            disabled_upload,
+            upload_none,
+            tag_disabled,
+            tag_undeclared,
+            button_disabled,
+            button_plain,
+            checkbox_plain,
+            input_disabled,
+            input_plain,
+            slider_plain,
+            row_plain,
+            row_disabled,
+            row_select,
+            date_plain,
+            expansion_plain,
+            chip_disabled,
+            toast_disabled,
+        ]),
+    ));
+    let html = render_document(&tree, &RenderOptions::default());
+
+    // Disabled Upload drops its action/tabindex/picker input and carries aria-disabled.
+    assert!(html.contains(
+        r#"<div class="trel-upload is-disabled" role="group" aria-label="Locked upload" data-node="upload-disabled" data-trel-upload aria-disabled="true">"#
+    ));
+    assert!(!html.contains(r#"data-node="upload-disabled" data-trel-upload data-trel-action="#));
+    assert!(!html.contains(
+        r#"data-node="upload-disabled" data-trel-upload aria-disabled="true" data-trel-action="#
+    ));
+    assert!(!html.contains("data-trel-upload-input"));
+    // Disabled TagInput renders non-interactive remove buttons and no field action hook.
+    assert!(html.contains(
+        r#"<div class="trel-tag-input" data-trel-tag-input data-tags="alpha, beta" aria-disabled="true">"#
+    ));
+    assert!(html.contains(
+        r#"<button class="trel-tag-remove" type="button" disabled aria-label="Remove alpha">"#
+    ));
+    assert!(html.contains(
+        r#"<button class="trel-tag-remove" type="button" disabled aria-label="Remove beta">"#
+    ));
+    assert!(!html.contains(r#"data-node="tag-disabled" data-trel-action="set-text""#));
+    assert!(!html.contains(r#"data-node="tag-undeclared" data-trel-action="set-text""#));
+    assert_eq!(
+        html.matches(r#"<button class="trel-tag-remove""#).count(),
+        2
+    );
+    // Disabled/undeclared buttons, inputs and plain controls emit no action hooks.
+    assert!(html.contains(r#"data-node="btn-disabled" disabled>Disabled action</button>"#));
+    assert!(!html.contains(r#"data-trel-action="click" data-node="btn-disabled""#));
+    assert!(html.contains(r#"data-node="btn-plain">Plain</button>"#));
+    assert!(html.contains(r#"data-node="input-disabled">"#));
+    assert!(html.contains(r#"value="locked" disabled"#));
+    assert!(html.contains(r#"data-node="input-plain">"#));
+    assert!(!html.contains(r#"data-node="slider-plain" data-suffix="%" disabled"#));
+    assert!(!html.contains(r#"data-node="slider-plain" data-trel-action="#));
+    assert!(html.contains(r#"class="g-row" data-node="row-plain">"#));
+    assert!(html
+        .contains(r#"class="g-row is-disabled" data-node="row-disabled" aria-disabled="true">"#));
+    assert!(html.contains(r#"class="g-row" data-trel-action="select" data-node="row-select">"#));
+    assert!(!html.contains(r#"data-node="row-disabled" data-trel-action="#));
+    // DatePicker/ExpansionTile only expose set-value/click when declared.
+    assert!(html.contains(
+        r#"class="trel-datepicker" role="group" aria-label="Plain date" data-node="date-plain""#
+    ));
+    assert!(!html.contains(r#"data-node="date-plain" data-trel-action="#));
+    assert!(!html.contains(r#"data-node="expansion-plain" data-trel-action="#));
+    // Disabled Chip/Toast and undeclared Checkbox stay non-requesting.
+    assert!(html.contains(
+        r#"button class="trel-chip trel-chip--filter" type="button" data-node="chip-disabled""#
+    ));
+    assert!(html.contains(r#"data-node="chip-disabled" aria-pressed="false" disabled>"#));
+    assert!(!html.contains(r#"data-node="chip-disabled" data-trel-action="#));
+    assert!(html.contains(
+        r#"class="toast is-disabled" role="status" data-node="toast-disabled" aria-live="polite" aria-atomic="true" aria-disabled="true">"#
+    ));
+    assert!(!html.contains(r#"data-node="toast-disabled" data-trel-action="#));
+    assert!(!html.contains(r#"data-node="check-plain" data-trel-action="#));
+    // Table rows/cells/headers follow the same declared+enabled contract.
+    assert!(table_html.contains(
+        r#"class="row" style="--i:0" data-trel-action="select" data-node="table/row/1""#
+    ));
+    assert!(table_html.contains(
+        r#"class="cell-title" data-node="table/row/1/title" data-value="Editable" data-editable="true" data-trel-action="set-text""#
+    ));
+    assert!(table_html.contains(
+        r#"class="cell-title is-disabled" data-node="table/row/1/locked" data-value="Locked" aria-disabled="true""#
+    ));
+    assert!(table_html
+        .contains(r#"class="cell-title" data-node="table/row/1/plain" data-value="Plain">"#));
+    assert!(
+        !table_html.contains(r#"data-node="table/row/1/locked" data-value="Locked" data-editable"#)
+    );
+    assert!(
+        !table_html.contains(r#"data-node="table/row/1/plain" data-value="Plain" data-editable"#)
+    );
+    assert!(table_html.contains(
+        r#"class="th-btn" type="button" data-trel-action="click" data-node="table/header/title""#
+    ));
+    assert!(!table_html.contains(r#"data-node="table/row/1/done" data-trel-action="#));
+}
+
+#[test]
 fn interactive_client_covers_new_widget_keyboard_state_and_robustness_hooks() {
     let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
     let live = render_document(
@@ -1878,7 +2081,7 @@ fn interactive_client_covers_new_widget_keyboard_state_and_robustness_hooks() {
     // Queue coalescing, stale-response ownership and deduped live errors.
     assert!(live.contains("function enqueueAction(node, action, arg)"));
     assert!(live.contains("queued.coalesceKey === key"));
-    assert!(live.contains("queued.arg = arg;"));
+    assert!(live.contains("queue.splice(i, 1);"));
     assert!(live.contains("function setPendingValue(node, value, committed)"));
     assert!(live.contains("pendingEntry.seq = seq;"));
     assert!(live.contains("function syncPendingControl(from, desired)"));

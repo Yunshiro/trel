@@ -114,12 +114,20 @@ pub(crate) fn render_component(node: &Node) -> String {
         Role::List => render_list(node),
         Role::ListItem => render_list_item(node),
         Role::Row => format!(
-            r#"<div class="g-row" data-node="{}">{}</div>"#,
+            r#"<div class="g-row{disabled_class}"{action_attr} data-node="{}"{aria_disabled}>{}</div>"#,
             escape_html(&node.id),
             node.children
                 .iter()
                 .map(render_component)
-                .collect::<String>()
+                .collect::<String>(),
+            disabled_class = if node.state.enabled {
+                ""
+            } else {
+                " is-disabled"
+            },
+            action_attr =
+                crate::util::preferred_action_attr(node, &[Action::Click, Action::Select]),
+            aria_disabled = crate::util::aria_disabled(node)
         ),
         Role::Heading => format!(
             r#"<h3 class="group-title" data-node="{}">{}</h3>"#,

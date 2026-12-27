@@ -169,6 +169,7 @@ pub(crate) fn render_carousel(node: &Node) -> String {
     let active = render_component(&node.children[index]);
     let node_id = escape_html(&node.id);
     let disabled = control_disabled(node);
+    let action_attr = preferred_action_attr(node, &[Action::SetValue, Action::Click]);
     let prev = if index == 0 { total - 1 } else { index - 1 };
     let next = (index + 1) % total;
     let dots: String = (0..total)
@@ -179,13 +180,13 @@ pub(crate) fn render_carousel(node: &Node) -> String {
                 "trel-carousel-dot"
             };
             format!(
-                r#"<button class="{class}" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{i}" aria-label="Go to slide {}"{disabled}></button>"#,
+                r#"<button class="{class}" type="button" data-node="{node_id}"{action_attr} data-trel-arg="{i}" aria-label="Go to slide {}"{disabled}></button>"#,
                 i + 1
             )
         })
         .collect();
     format!(
-        r#"<div class="trel-carousel" role="group" aria-roledescription="carousel"{aria} data-node="{node_id}"><div class="trel-carousel-viewport">{active}</div><div class="trel-carousel-controls"><button class="trel-carousel-nav" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{prev}" aria-label="Previous slide"{disabled}>{prev_icon}</button><div class="trel-carousel-dots">{dots}</div><button class="trel-carousel-nav" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{next}" aria-label="Next slide"{disabled}>{next_icon}</button></div></div>"#,
+        r#"<div class="trel-carousel" role="group" aria-roledescription="carousel"{aria} data-node="{node_id}"><div class="trel-carousel-viewport">{active}</div><div class="trel-carousel-controls"><button class="trel-carousel-nav" type="button" data-node="{node_id}"{action_attr} data-trel-arg="{prev}" aria-label="Previous slide"{disabled}>{prev_icon}</button><div class="trel-carousel-dots">{dots}</div><button class="trel-carousel-nav" type="button" data-node="{node_id}"{action_attr} data-trel-arg="{next}" aria-label="Next slide"{disabled}>{next_icon}</button></div></div>"#,
         aria = aria_label_attr(node),
         prev_icon = icon_svg("chevron-left", 15),
         next_icon = icon_svg("chevron-right", 15)

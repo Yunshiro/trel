@@ -1062,8 +1062,8 @@ function test(name, fn) {
 
 test('queue coalesces latest same-key arg while preserving other key order', async () => {
   const html = '<!DOCTYPE html><html><body>' +
-    '<input class="input" data-node="field-x" value="init">' +
-    '<input class="input" data-node="field-y" value="init">' +
+    '<input class="input" data-node="field-x" data-trel-action="set-text" value="init">' +
+    '<input class="input" data-node="field-y" data-trel-action="set-text" value="init">' +
     '</body></html>';
   const controlled = controlledFetch();
   const env = createClient(html, { fetch: controlled.fetch });
@@ -1107,7 +1107,7 @@ test('queue coalesces latest same-key arg while preserving other key order', asy
 
 test('queue continues after a failed request and preserves pending edits', async () => {
   const html = '<!DOCTYPE html><html><body>' +
-    '<input class="input" data-node="field" value="init">' +
+    '<input class="input" data-node="field" data-trel-action="set-text" value="init">' +
     '<button class="btn" type="button" data-node="save" data-trel-action="click">Save</button>' +
     '</body></html>';
   const controlled = controlledFetch();
@@ -1136,7 +1136,7 @@ test('explicit clear control supersedes dirty input and applies the server value
   const html = '<!DOCTYPE html><html><body>' +
     '<div class="field"><div class="field-row"><label class="field-label" for="title">Title</label></div>' +
     '<div class="trel-input-wrap trel-input-wrap--clear">' +
-    '<input class="input" id="title" type="text" value="old" data-node="title">' +
+    '<input class="input" id="title" type="text" value="old" data-node="title" data-trel-action="set-text">' +
     '<button class="trel-input-clear" type="button" data-node="title" data-trel-action="set-text" data-trel-arg="" aria-label="Clear Title">x</button>' +
     '</div></div></body></html>';
   const controlled = controlledFetch();
@@ -1152,7 +1152,7 @@ test('explicit clear control supersedes dirty input and applies the server value
   controlled.pending[0].respondHtml(
     '<!DOCTYPE html><html><body><div class="field"><div class="field-row"><label class="field-label" for="title">Title</label></div>' +
       '<div class="trel-input-wrap trel-input-wrap--clear">' +
-      '<input class="input" id="title" type="text" value="" data-node="title">' +
+      '<input class="input" id="title" type="text" value="" data-node="title" data-trel-action="set-text">' +
       '<button class="trel-input-clear" type="button" data-node="title" data-trel-action="set-text" data-trel-arg="" aria-label="Clear Title">x</button>' +
       '</div></div></body></html>'
   );
@@ -1163,13 +1163,13 @@ test('explicit clear control supersedes dirty input and applies the server value
 
 test('stale response cannot roll back newer text or slider input; latest response normalizes', async () => {
   const initial = '<!DOCTYPE html><html><body>' +
-    '<input class="input" data-node="field" value="init">' +
-    '<input type="range" class="input trel-number" data-node="slider" value="10" data-suffix="%">' +
+    '<input class="input" data-node="field" data-trel-action="set-text" value="init">' +
+    '<input type="range" class="input trel-number" data-node="slider" data-trel-action="set-value" value="10" data-suffix="%">' +
     '<span data-slider-out="slider">10%</span>' +
     '</body></html>';
   const normalized = '<!DOCTYPE html><html><body>' +
-    '<input class="input" data-node="field" value="B-normalized">' +
-    '<input type="range" class="input trel-number" data-node="slider" value="10" data-suffix="%">' +
+    '<input class="input" data-node="field" data-trel-action="set-text" value="B-normalized">' +
+    '<input type="range" class="input trel-number" data-node="slider" data-trel-action="set-value" value="10" data-suffix="%">' +
     '<span data-slider-out="slider">10%</span>' +
     '</body></html>';
   const controlled = controlledFetch();
@@ -1195,8 +1195,8 @@ test('stale response cannot roll back newer text or slider input; latest respons
   // Old response A (server echoes A, slider 10) arrives: local B must survive.
   controlled.pending[0].respondHtml(
     '<!DOCTYPE html><html><body>' +
-      '<input class="input" data-node="field" value="A">' +
-      '<input type="range" class="input trel-number" data-node="slider" value="10" data-suffix="%">' +
+      '<input class="input" data-node="field" data-trel-action="set-text" value="A">' +
+      '<input type="range" class="input trel-number" data-node="slider" data-trel-action="set-value" value="10" data-suffix="%">' +
       '<span data-slider-out="slider">10%</span>' +
       '</body></html>'
   );
@@ -1234,7 +1234,7 @@ test('stale response cannot roll back newer text or slider input; latest respons
   controlled.pending[2].respondHtml(
     '<!DOCTYPE html><html><body>' +
       '<input class="input" data-node="field" value="B-normalized">' +
-      '<input type="range" class="input trel-number" data-node="slider" value="20" data-suffix="%">' +
+      '<input type="range" class="input trel-number" data-node="slider" data-trel-action="set-value" value="20" data-suffix="%">' +
       '<span data-slider-out="slider">20%</span>' +
       '</body></html>'
   );
@@ -1245,8 +1245,8 @@ test('stale response cannot roll back newer text or slider input; latest respons
   // Latest slider response applies and is accepted.
   controlled.pending[3].respondHtml(
     '<!DOCTYPE html><html><body>' +
-      '<input class="input" data-node="field" value="B-normalized">' +
-      '<input type="range" class="input trel-number" data-node="slider" value="30" data-suffix="%">' +
+      '<input class="input" data-node="field" data-trel-action="set-text" value="B-normalized">' +
+      '<input type="range" class="input trel-number" data-node="slider" data-trel-action="set-value" value="30" data-suffix="%">' +
       '<span data-slider-out="slider">30%</span>' +
       '</body></html>'
   );
@@ -1257,7 +1257,7 @@ test('stale response cannot roll back newer text or slider input; latest respons
 
 test('failed request after newer input keeps the newer pending value and next request applies', async () => {
   const html = '<!DOCTYPE html><html><body>' +
-    '<textarea class="textarea" data-node="notes">initial</textarea>' +
+    '<textarea class="textarea" data-node="notes" data-trel-action="set-text">initial</textarea>' +
     '</body></html>';
   const controlled = controlledFetch();
   const env = createClient(html, { fetch: controlled.fetch });
@@ -1277,7 +1277,7 @@ test('failed request after newer input keeps the newer pending value and next re
   assert.strictEqual(env.requests.length, 2);
   assert.strictEqual(env.requests[1].body.arg, 'B');
   controlled.pending[1].respondHtml(
-    '<!DOCTYPE html><html><body><textarea class="textarea" data-node="notes">B-normalized</textarea></body></html>'
+    '<!DOCTYPE html><html><body><textarea class="textarea" data-node="notes" data-trel-action="set-text">B-normalized</textarea></body></html>'
   );
   await settle();
   assert.strictEqual(notes.value, 'B-normalized');
@@ -1294,7 +1294,7 @@ function uploadFixture(withUploadAction) {
     '<span class="trel-upload-title">Drop files here</span>' +
     '<span class="trel-upload-desc">CSV, JSON or PNG up to 10 MB</span>' +
     fileInput +
-    '<div class="trel-upload-actions"><button class="btn btn--secondary" type="button" data-node="upload-btn"><span>Browse files</span></button></div>' +
+    '<div class="trel-upload-actions"><button class="btn btn--secondary" type="button" data-node="upload-btn" data-trel-action="click"><span>Browse files</span></button></div>' +
     '</div>' +
     '</body></html>';
 }
@@ -1349,6 +1349,233 @@ test('gallery-style upload with Browse files child button dispatches its click',
   assert.deepStrictEqual(env.requests[0].body, { node: 'upload-btn', action: 'click' });
 });
 
+test('coalesced queued edits move to the tail in latest-edit order', async () => {
+  const html = '<!DOCTYPE html><html><body>' +
+    '<input class="input" data-node="field-x" data-trel-action="set-text" value="init">' +
+    '<input class="input" data-node="field-y" data-trel-action="set-text" value="init">' +
+    '<input class="input" data-node="field-z" data-trel-action="set-text" value="init">' +
+    '</body></html>';
+  const controlled = controlledFetch();
+  const env = createClient(html, { fetch: controlled.fetch });
+  const x = env.document.querySelector('[data-node="field-x"]');
+  const y = env.document.querySelector('[data-node="field-y"]');
+  const z = env.document.querySelector('[data-node="field-z"]');
+
+  // A is in flight; B(x) is queued, then Y(y), then C(x) must move behind Y.
+  setValueAndFire(x, 'A', ['change']);
+  await settle();
+  assert.strictEqual(controlled.pending.length, 1);
+  setValueAndFire(x, 'B', ['change']);
+  setValueAndFire(y, 'Y1', ['change']);
+  setValueAndFire(x, 'C', ['change']);
+  await settle();
+  assert.strictEqual(env.requests.length, 1, 'queued edits wait behind in-flight A');
+  controlled.pending[0].respondHtml(html);
+  await settle();
+  assert.strictEqual(env.requests.length, 2);
+  assert.deepStrictEqual(env.requests[1].body, { node: 'field-y', action: 'set-text', arg: 'Y1' });
+  controlled.pending[1].respondHtml(html);
+  await settle();
+  assert.deepStrictEqual(env.requests[2].body, { node: 'field-x', action: 'set-text', arg: 'C' });
+  controlled.pending[2].respondHtml(html);
+  await settle();
+
+  // Multi-key interleaving: each latest edit moves to the tail independently.
+  setValueAndFire(x, 'A2', ['change']);
+  await settle();
+  assert.strictEqual(env.requests.length, 4);
+  setValueAndFire(x, 'B2', ['change']);
+  setValueAndFire(z, 'Z1', ['change']);
+  setValueAndFire(y, 'Y2', ['change']);
+  setValueAndFire(x, 'C2', ['change']);
+  setValueAndFire(y, 'Y3', ['change']);
+  setValueAndFire(z, 'Z2', ['change']);
+  await settle();
+  assert.strictEqual(env.requests.length, 4, 'interleaved edits coalesce while A2 is in flight');
+  controlled.pending[3].respondHtml(html);
+  await settle();
+  assert.deepStrictEqual(env.requests[4].body, { node: 'field-x', action: 'set-text', arg: 'C2' });
+  controlled.pending[4].respondHtml(html);
+  await settle();
+  assert.deepStrictEqual(env.requests[5].body, { node: 'field-y', action: 'set-text', arg: 'Y3' });
+  controlled.pending[5].respondHtml(html);
+  await settle();
+  assert.deepStrictEqual(env.requests[6].body, { node: 'field-z', action: 'set-text', arg: 'Z2' });
+  controlled.pending[6].respondHtml(html);
+  await settle();
+  assert.deepStrictEqual(
+    env.requests.slice(4).map((request) => [request.body.node, request.body.arg]),
+    [['field-x', 'C2'], ['field-y', 'Y3'], ['field-z', 'Z2']],
+    'multi-key queue follows last edit time order'
+  );
+});
+
+test('rating fractional value keeps the last active star tabbable and aligned', async () => {
+  const stars = ['1', '2', '3', '4', '5'].map((value, index) => {
+    const active = index < 2; // value=2.5 activates stars 1-2
+    const tabindex = value === '2' ? '0' : '-1';
+    return '<button class="trel-star' + (active ? ' is-active' : '') + '" type="button" data-node="rating" data-trel-action="set-value" data-trel-arg="' +
+      value + '" aria-label="' + value + ' of 5" tabindex="' + tabindex + '"></button>';
+  }).join('');
+  const html = '<!DOCTYPE html><html><body><div class="trel-rating" role="group" data-node="rating">' + stars + '</div></body></html>';
+  const controlled = controlledFetch();
+  const env = createClient(html, { fetch: controlled.fetch });
+  const items = env.document.querySelectorAll('.trel-rating .trel-star');
+  const active = items.filter((item) => item.classList.contains('is-active'));
+  const tabbable = items.filter((item) => item.getAttribute('tabindex') === '0');
+  assert.deepStrictEqual(active.map((item) => item.getAttribute('data-trel-arg')), ['1', '2']);
+  assert.strictEqual(tabbable.length, 1);
+  assert.strictEqual(tabbable[0].getAttribute('data-trel-arg'), '2', 'tab stop matches last active star for 2.5');
+  assert.ok(active[active.length - 1] === tabbable[0], 'roving tabindex aligns with the last active star');
+  // Arrow navigation starts from the tab stop and requests the next star value.
+  fire(tabbable[0], 'keydown', { key: 'ArrowRight' });
+  await settle();
+  assert.strictEqual(controlled.pending.length, 1);
+  assert.strictEqual(env.requests[0].body.arg, '3');
+  controlled.pending[0].respondHtml(html);
+  await settle();
+});
+
+test('disabled and undeclared-action uploads never open pickers, submit or mutate DOM', async () => {
+  function uploadHtml(disabled, actionDeclared) {
+    const state = disabled ? ' is-disabled" aria-disabled="true' : '';
+    const action = actionDeclared ? ' data-trel-action="drag" tabindex="0"' : '';
+    return '<!DOCTYPE html><html><body>' +
+      '<div class="trel-upload' + state + '" role="group" data-node="upload" data-trel-upload' + action + '>' +
+      '<span class="trel-upload-title">Drop files here</span>' +
+      '<input class="trel-upload-input" type="file" multiple data-trel-upload-input aria-hidden="true" tabindex="-1">' +
+      '</div></body></html>';
+  }
+  for (const variant of [
+    { label: 'disabled upload', disabled: true, actionDeclared: true },
+    { label: 'undeclared upload', disabled: false, actionDeclared: false }
+  ]) {
+    const env = createClient(uploadHtml(variant.disabled, variant.actionDeclared), {
+      fetch: () => jsonResponse({ ok: true })
+    });
+    const upload = env.document.querySelector('[data-node="upload"]');
+    const fileInput = env.document.querySelector('[data-trel-upload-input]');
+    let pickerClicks = 0;
+    fileInput.addEventListener('click', (event) => {
+      pickerClicks += 1;
+      event.preventDefault();
+    });
+    upload.click();
+    fire(upload, 'keydown', { key: 'Enter' });
+    const dragover = fire(upload, 'dragover', { dataTransfer: {} });
+    const drop = fire(upload, 'drop', { dataTransfer: { files: [{ name: 'secret.csv' }] } });
+    fileInput.files = [{ name: 'secret.csv' }];
+    fileInput.value = 'secret.csv';
+    fire(fileInput, 'change');
+    await settle();
+    assert.strictEqual(pickerClicks, 0, variant.label + ' must not open the picker');
+    assert.strictEqual(env.requests.length, 0, variant.label + ' must not send requests');
+    assert.strictEqual(dragover.defaultPrevented, false, variant.label + ' must not accept dragover');
+    assert.strictEqual(drop.defaultPrevented, false, variant.label + ' must not accept drop');
+    assert.strictEqual(upload.classList.contains('is-dragover'), false);
+    assert.strictEqual(upload.querySelector('.trel-upload-selected'), null, variant.label + ' must not rewrite local upload state');
+    assert.strictEqual(fileInput.value, 'secret.csv', variant.label + ' must not rewrite the input value');
+  }
+});
+
+test('disabled and undeclared-action tag inputs never request or mutate the tag DOM', async () => {
+  const cases = [
+    {
+      label: 'disabled tag input',
+      html: '<!DOCTYPE html><html><body>' +
+        '<div class="trel-tag-input" data-trel-tag-input data-tags="alpha, beta" aria-disabled="true">' +
+        '<span class="trel-tag-item" data-tag="alpha"><span class="trel-tag-label">alpha</span>' +
+        '<button class="trel-tag-remove" type="button" data-node="tag" data-trel-action="set-text" data-trel-arg="beta" aria-label="Remove alpha">x</button></span>' +
+        '<span class="trel-tag-item" data-tag="beta"><span class="trel-tag-label">beta</span></span>' +
+        '<input class="input trel-tag-field" type="text" data-node="tag" data-trel-action="set-text" disabled>' +
+        '</div></body></html>'
+    },
+    {
+      label: 'undeclared tag input action',
+      html: '<!DOCTYPE html><html><body>' +
+        '<div class="trel-tag-input" data-trel-tag-input data-tags="alpha, beta">' +
+        '<span class="trel-tag-item" data-tag="alpha"><span class="trel-tag-label">alpha</span>' +
+        '<button class="trel-tag-remove" type="button" data-node="tag" data-trel-action="set-text" data-trel-arg="beta" aria-label="Remove alpha">x</button></span>' +
+        '<span class="trel-tag-item" data-tag="beta"><span class="trel-tag-label">beta</span></span>' +
+        '<input class="input trel-tag-field" type="text" data-node="tag">' +
+        '</div></body></html>'
+    }
+  ];
+  for (const item of cases) {
+    const env = createClient(item.html, { fetch: () => jsonResponse({ ok: true }) });
+    const container = env.document.querySelector('[data-trel-tag-input]');
+    const field = env.document.querySelector('.trel-tag-field');
+    const remove = env.document.querySelector('.trel-tag-remove');
+    assert.ok(container && field && remove);
+    fire(remove, 'click');
+    field.value = 'gamma';
+    fire(field, 'keydown', { key: 'Enter' });
+    fire(field, 'keydown', { key: 'Backspace' });
+    await settle();
+    assert.strictEqual(env.requests.length, 0, item.label + ' must not send set-text');
+    assert.strictEqual(container.getAttribute('data-tags'), 'alpha, beta', item.label + ' must keep data-tags');
+    assert.deepStrictEqual(
+      Array.from(container.querySelectorAll('.trel-tag-item')).map((el) => el.getAttribute('data-tag')),
+      ['alpha', 'beta'],
+      item.label + ' must not rewrite tags'
+    );
+    assert.strictEqual(field.value, 'gamma', item.label + ' must not clear the typed value');
+  }
+});
+
+test('disabled and undeclared-action controls do not request or locally mutate state', async () => {
+  const html = '<!DOCTYPE html><html><body>' +
+    '<button class="btn" type="button" data-node="disabled-button" data-trel-action="click" disabled>Disabled</button>' +
+    '<button class="btn" type="button" data-node="plain-button">Plain</button>' +
+    '<div class="trel-chip is-disabled" role="button" aria-disabled="true" data-node="disabled-chip" data-trel-action="click">Chip</div>' +
+    '<input class="input" data-node="plain-input" value="initial">' +
+    '<input class="input" data-node="disabled-input" data-trel-action="set-text" value="locked" disabled>' +
+    '<input type="range" class="input trel-number" data-node="plain-slider" value="10" data-suffix="%">' +
+    '<span data-slider-out="plain-slider">10%</span>' +
+    '<input type="range" class="input trel-number" data-node="disabled-slider" data-trel-action="set-value" value="20" data-suffix="%" disabled>' +
+    '<span data-slider-out="disabled-slider">20%</span>' +
+    '<div class="g-row" data-node="plain-row">Row</div>' +
+    '<div class="g-row" data-node="disabled-row" aria-disabled="true" data-trel-action="select">Locked row</div>' +
+    '<span class="cell-title" data-node="plain-cell" data-value="Cell" data-editable="true">Cell</span>' +
+    '<span class="cell-title is-disabled" data-node="disabled-cell" data-value="Locked" data-editable="true" data-trel-action="set-text" aria-disabled="true">Locked</span>' +
+    '</body></html>';
+  const env = createClient(html, { fetch: () => jsonResponse({ ok: true }) });
+  fire(env.document.querySelector('[data-node="disabled-button"]'), 'click');
+  fire(env.document.querySelector('[data-node="plain-button"]'), 'click');
+  fire(env.document.querySelector('[data-node="disabled-chip"]'), 'click');
+  fire(env.document.querySelector('[data-node="plain-row"]'), 'click');
+  fire(env.document.querySelector('[data-node="disabled-row"]'), 'click');
+  fire(env.document.querySelector('[data-node="plain-cell"]'), 'click');
+  fire(env.document.querySelector('[data-node="disabled-cell"]'), 'click');
+
+  const plainInput = env.document.querySelector('[data-node="plain-input"]');
+  setValueAndFire(plainInput, 'edited');
+  const disabledInput = env.document.querySelector('[data-node="disabled-input"]');
+  disabledInput.value = 'hacked';
+  fire(disabledInput, 'input');
+  fire(disabledInput, 'change');
+
+  const plainSlider = env.document.querySelector('[data-node="plain-slider"]');
+  plainSlider.value = '80';
+  fire(plainSlider, 'input');
+  fire(plainSlider, 'change');
+  const disabledSlider = env.document.querySelector('[data-node="disabled-slider"]');
+  disabledSlider.value = '90';
+  fire(disabledSlider, 'input');
+  fire(disabledSlider, 'change');
+
+  await settle();
+  assert.strictEqual(
+    env.requests.length,
+    0,
+    'disabled/undeclared controls must not send requests: ' + JSON.stringify(env.requests.map((r) => r.body))
+  );
+  assert.strictEqual(env.document.querySelector('[data-slider-out="plain-slider"]').textContent, '10%');
+  assert.strictEqual(env.document.querySelector('[data-slider-out="disabled-slider"]').textContent, '20%');
+  assert.strictEqual(env.document.querySelector('[data-node="plain-cell"]').className, 'cell-title', 'undeclared cell does not enter edit mode');
+  assert.strictEqual(env.document.querySelector('[data-node="disabled-cell"]').className, 'cell-title is-disabled');
+});
+
 test('rating roving tabindex keeps the current value star tabbable', async () => {
   const stars = ['1', '2', '3', '4', '5'].map((value, index) => {
     const active = index < 3;
@@ -1364,13 +1591,53 @@ test('rating roving tabindex keeps the current value star tabbable', async () =>
   assert.strictEqual(env.document.querySelectorAll('.trel-rating .trel-star[tabindex="0"]').length, 1);
 });
 
+test('command palette filter query is not stored as global pending across close and reopen', async () => {
+  function commandHtml(hidden) {
+    return '<!DOCTYPE html><html><body>' +
+      '<button class="btn" type="button" data-node="open-command" data-trel-action="click">Open</button>' +
+      '<div class="trel-command' + (hidden ? ' is-closed' : '') + '" role="dialog" aria-modal="true" aria-label="Command palette" data-node="command" data-trel-command' + (hidden ? ' hidden' : '') + '>' +
+      '<div class="trel-command-input-wrap"><input class="input trel-command-input" type="search" placeholder="Type a command" aria-label="Command palette" role="combobox" aria-expanded="true" aria-controls="n-command-list" aria-activedescendant="" data-trel-command-input data-node="command"></div>' +
+      '<div class="trel-command-list" id="n-command-list" role="menu" aria-label="Command palette" data-trel-command-list>' +
+      '<button class="trel-menu-item" id="n-command-item" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="command-item" data-trel-action="click"><span>Create task</span></button>' +
+      '<button class="trel-menu-item" id="n-command-export" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="command-export" data-trel-action="click"><span>Export CSV</span></button>' +
+      '</div></div></body></html>';
+  }
+  const controlled = controlledFetch();
+  const env = createClient(commandHtml(false), { fetch: controlled.fetch });
+  const input = env.document.querySelector('.trel-command-input');
+  const items = env.document.querySelectorAll('[data-trel-command-item]');
+  input.value = 'create';
+  fire(input, 'input');
+  assert.strictEqual(items[1].hidden, true, 'local filtering hides non-matching commands');
+
+  // Selecting a command closes the palette; the input remains in the DOM while hidden.
+  fire(items[0], 'click');
+  await settle();
+  assert.strictEqual(controlled.pending.length, 1);
+  assert.deepStrictEqual(env.requests[0].body, { node: 'command-item', action: 'click' });
+  controlled.pending[0].respondHtml(commandHtml(true));
+  await settle();
+
+  // Reopen the palette: the old filter must not survive in the morph or hide commands.
+  const openButton = env.document.querySelector('[data-node="open-command"]');
+  fire(openButton, 'click');
+  await settle();
+  assert.strictEqual(controlled.pending.length, 2);
+  controlled.pending[1].respondHtml(commandHtml(false));
+  await settle();
+  const reopenedInput = env.document.querySelector('.trel-command-input');
+  assert.strictEqual(reopenedInput.value, '', 'reopened command palette input must be empty');
+  assert.strictEqual(env.document.querySelectorAll('[data-trel-command-item]')[0].hidden, false);
+  assert.strictEqual(env.document.querySelectorAll('[data-trel-command-item]')[1].hidden, false, 'old query must not refilter reopened commands');
+});
+
 test('command palette Escape clears the query and restores filtering while modal remains active', async () => {
   const html = '<!DOCTYPE html><html><body>' +
     '<div class="trel-command" role="dialog" aria-modal="true" aria-label="Command palette" data-node="command" data-trel-command>' +
     '<div class="trel-command-input-wrap"><input class="input trel-command-input" type="search" placeholder="Type a command" aria-label="Command palette" role="combobox" aria-expanded="true" aria-controls="n-command-list" aria-activedescendant="" data-trel-command-input data-node="command"></div>' +
     '<div class="trel-command-list" id="n-command-list" role="menu" aria-label="Command palette" data-trel-command-list>' +
-    '<button class="trel-menu-item" id="n-command-item" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="command-item"><span>Create task</span></button>' +
-    '<button class="trel-menu-item" id="n-command-export" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="command-export"><span>Export CSV</span></button>' +
+    '<button class="trel-menu-item" id="n-command-item" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="command-item" data-trel-action="click"><span>Create task</span></button>' +
+    '<button class="trel-menu-item" id="n-command-export" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="command-export" data-trel-action="click"><span>Export CSV</span></button>' +
     '</div></div></body></html>';
   const env = createClient(html, { fetch: () => new Promise(() => {}) });
   const input = env.document.querySelector('.trel-command-input');
@@ -1485,6 +1752,165 @@ test('masked input formats values and otp input sanitizes/pastes/navigates', asy
   assert.strictEqual(otp.selectionStart, otp.value.length);
 });
 
+// Rendered fixture supplied by the Rust integration test: verifies that the actual
+// renderer markup and the client script agree on disabled/undeclared actions.
+async function runFixtureScenario(fixturePath) {
+  const html = fs.readFileSync(fixturePath, 'utf8');
+  const controlled = controlledFetch();
+  const env = createClient(html, { fetch: controlled.fetch });
+
+  const upload = env.document.querySelector('[data-node="upload-disabled"]');
+  assert.ok(upload, 'fixture should render disabled Upload');
+  assert.ok(upload.classList.contains('trel-upload'));
+  assert.strictEqual(upload.getAttribute('data-trel-action'), null);
+  assert.strictEqual(upload.getAttribute('tabindex'), null);
+  assert.strictEqual(upload.getAttribute('aria-disabled'), 'true');
+  assert.strictEqual(upload.querySelector('[data-trel-upload-input]'), null);
+  assert.strictEqual(upload.querySelector('input[type="file"]'), null);
+
+  const tagDisabledInput = env.document.querySelector('[data-node="tag-disabled"]');
+  assert.ok(tagDisabledInput, 'fixture should render disabled TagInput');
+  assert.strictEqual(tagDisabledInput.disabled, true);
+  assert.strictEqual(tagDisabledInput.getAttribute('data-trel-action'), null);
+  const tagDisabledContainer = tagDisabledInput.closest('[data-trel-tag-input]');
+  assert.ok(tagDisabledContainer);
+  const disabledRemove = tagDisabledContainer.querySelector('.trel-tag-remove');
+  assert.ok(disabledRemove, 'disabled TagInput keeps a non-interactive remove control');
+  assert.strictEqual(disabledRemove.disabled, true);
+  assert.strictEqual(disabledRemove.getAttribute('data-trel-action'), null);
+  assert.strictEqual(disabledRemove.getAttribute('tabindex'), null);
+
+  const tagUndeclaredInput = env.document.querySelector('[data-node="tag-undeclared"]');
+  assert.ok(tagUndeclaredInput, 'fixture should render undeclared TagInput');
+  assert.strictEqual(tagUndeclaredInput.getAttribute('data-trel-action'), null);
+  const tagUndeclaredContainer = tagUndeclaredInput.closest('[data-trel-tag-input]');
+  assert.ok(tagUndeclaredContainer);
+  assert.strictEqual(
+    tagUndeclaredContainer.querySelector('.trel-tag-remove'),
+    null,
+    'undeclared TagInput must not render a remove button'
+  );
+
+  const disabledButton = env.document.querySelector('[data-node="btn-disabled"]');
+  assert.ok(disabledButton);
+  assert.strictEqual(disabledButton.disabled, true);
+  assert.strictEqual(disabledButton.getAttribute('data-trel-action'), null);
+  const plainButton = env.document.querySelector('[data-node="btn-plain"]');
+  assert.ok(plainButton);
+  assert.strictEqual(plainButton.getAttribute('data-trel-action'), null);
+
+  const disabledInput = env.document.querySelector('[data-node="input-disabled"]');
+  assert.ok(disabledInput);
+  assert.strictEqual(disabledInput.disabled, true);
+  assert.strictEqual(disabledInput.getAttribute('data-trel-action'), null);
+  const plainInput = env.document.querySelector('[data-node="input-plain"]');
+  assert.ok(plainInput);
+  assert.strictEqual(plainInput.getAttribute('data-trel-action'), null);
+
+  const plainSlider = env.document.querySelector('[data-node="slider-plain"]');
+  assert.ok(plainSlider);
+  assert.strictEqual(plainSlider.getAttribute('data-trel-action'), null);
+  const plainSliderOut = env.document.querySelector('[data-slider-out="slider-plain"]');
+  assert.ok(plainSliderOut);
+  const initialSliderOut = plainSliderOut.textContent;
+
+  const plainRow = env.document.querySelector('[data-node="row-plain"]');
+  assert.ok(plainRow);
+  assert.strictEqual(plainRow.getAttribute('data-trel-action'), null);
+  const disabledRow = env.document.querySelector('[data-node="row-disabled"]');
+  assert.ok(disabledRow);
+  assert.strictEqual(disabledRow.getAttribute('aria-disabled'), 'true');
+  assert.strictEqual(disabledRow.getAttribute('data-trel-action'), null);
+  const selectableRow = env.document.querySelector('[data-node="row-select"]');
+  assert.ok(selectableRow);
+  assert.strictEqual(selectableRow.getAttribute('data-trel-action'), 'select');
+
+  const halfStars = Array.from(
+    env.document.querySelectorAll('.trel-rating .trel-star[data-node="rating-half"]')
+  );
+  assert.strictEqual(halfStars.length, 5, 'fixture should render five half-rating stars');
+  const activeHalf = halfStars.filter((star) => star.classList.contains('is-active'));
+  const tabbableHalf = halfStars.filter((star) => star.getAttribute('tabindex') === '0');
+  assert.deepStrictEqual(
+    activeHalf.map((star) => star.getAttribute('data-trel-arg')),
+    ['1', '2'],
+    'rating 2.5 activates stars 1-2'
+  );
+  assert.strictEqual(tabbableHalf.length, 1);
+  assert.strictEqual(tabbableHalf[0].getAttribute('data-trel-arg'), '2', 'rating 2.5 tabs to star 2');
+  assert.ok(activeHalf[activeHalf.length - 1] === tabbableHalf[0]);
+
+  const disabledRatingStars = env.document.querySelectorAll(
+    '.trel-rating .trel-star[data-node="rating-disabled"]'
+  );
+  assert.ok(disabledRatingStars.length > 0);
+  for (const star of Array.from(disabledRatingStars)) {
+    assert.strictEqual(star.disabled, true);
+    assert.strictEqual(star.getAttribute('data-trel-action'), null);
+  }
+
+  // Disabled and undeclared interactions must not request, open pickers or mutate DOM.
+  upload.click();
+  fire(upload, 'keydown', { key: 'Enter' });
+  const dragover = fire(upload, 'dragover', { dataTransfer: {} });
+  const drop = fire(upload, 'drop', { dataTransfer: { files: [{ name: 'x.csv' }] } });
+  fire(disabledRemove, 'click');
+  tagDisabledInput.value = 'gamma';
+  fire(tagDisabledInput, 'keydown', { key: 'Enter' });
+  tagUndeclaredInput.value = 'gamma';
+  fire(tagUndeclaredInput, 'keydown', { key: 'Enter' });
+  fire(disabledButton, 'click');
+  fire(plainButton, 'click');
+  plainInput.value = 'edited';
+  fire(plainInput, 'input');
+  fire(plainInput, 'change');
+  disabledInput.value = 'edited';
+  fire(disabledInput, 'input');
+  fire(disabledInput, 'change');
+  plainSlider.value = '80';
+  fire(plainSlider, 'input');
+  fire(plainSlider, 'change');
+  fire(plainRow, 'click');
+  fire(disabledRow, 'click');
+  for (const star of Array.from(disabledRatingStars)) fire(star, 'click');
+  await settle();
+  assert.strictEqual(env.requests.length, 0, 'fixture disabled/undeclared interactions sent requests');
+  assert.strictEqual(dragover.defaultPrevented, false);
+  assert.strictEqual(drop.defaultPrevented, false);
+  assert.strictEqual(upload.classList.contains('is-dragover'), false);
+  assert.strictEqual(upload.querySelector('.trel-upload-selected'), null);
+  assert.strictEqual(tagDisabledContainer.getAttribute('data-tags'), 'alpha, beta');
+  assert.strictEqual(tagUndeclaredContainer.getAttribute('data-tags'), 'alpha, beta');
+  assert.deepStrictEqual(
+    Array.from(tagDisabledContainer.querySelectorAll('.trel-tag-item')).map((el) => el.getAttribute('data-tag')),
+    ['alpha', 'beta']
+  );
+  assert.strictEqual(plainSliderOut.textContent, initialSliderOut, 'undeclared slider must not update output');
+  assert.strictEqual(plainSlider.value, '80');
+
+  // Declared actions still work from the rendered fixture.
+  fire(halfStars[2], 'click');
+  await settle();
+  assert.strictEqual(env.requests.length, 1);
+  assert.deepStrictEqual(env.requests[0].body, {
+    node: 'rating-half',
+    action: 'set-value',
+    arg: '3'
+  });
+  controlled.pending[0].respondHtml(html);
+  await settle();
+
+  fire(selectableRow, 'click');
+  await settle();
+  assert.strictEqual(env.requests.length, 2);
+  assert.deepStrictEqual(env.requests[1].body, {
+    node: 'row-select',
+    action: 'select'
+  });
+  controlled.pending[1].respondHtml(html);
+  await settle();
+}
+
 // Optional gallery markup scenario supplied by the Rust integration test.
 function runGalleryScenario(galleryPath) {
   const html = fs.readFileSync(galleryPath, 'utf8');
@@ -1516,7 +1942,16 @@ function runGalleryScenario(galleryPath) {
 async function main() {
   const args = process.argv.slice(2);
   let galleryPath = null;
-  if (args.length >= 2 && args[0] === '--gallery') galleryPath = args[1];
+  let fixturePath = null;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--gallery' && i + 1 < args.length) {
+      galleryPath = args[i + 1];
+      i += 1;
+    } else if (args[i] === '--fixture' && i + 1 < args.length) {
+      fixturePath = args[i + 1];
+      i += 1;
+    }
+  }
 
   let passed = 0;
   for (const entry of tests) {
@@ -1525,6 +1960,10 @@ async function main() {
   }
   if (galleryPath) {
     runGalleryScenario(galleryPath);
+    passed += 1;
+  }
+  if (fixturePath) {
+    await runFixtureScenario(fixturePath);
     passed += 1;
   }
   // eslint-disable-next-line no-console

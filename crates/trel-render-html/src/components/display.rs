@@ -74,10 +74,17 @@ pub(crate) fn render_tag(node: &Node) -> String {
     } else {
         ""
     };
+    let action_attr = preferred_action_attr(node, &[Action::Click, Action::Select]);
     format!(
-        r#"<span class="{classes}" data-node="{}"{pressed}>{dot}{}</span>"#,
+        r#"<span class="{classes}{disabled_class}"{action_attr} data-node="{}"{pressed}{aria_disabled}>{dot}{}</span>"#,
         escape_html(&node.id),
-        escape_html(&node.label)
+        escape_html(&node.label),
+        disabled_class = if node.state.enabled {
+            ""
+        } else {
+            " is-disabled"
+        },
+        aria_disabled = aria_disabled(node)
     )
 }
 
@@ -242,9 +249,10 @@ fn render_tab_with_tabindex(node: &Node, tabindex: i32) -> String {
         classes.push_str(" is-selected");
     }
     format!(
-        r#"<button class="{classes}" type="button" role="tab" aria-selected="{selected}" tabindex="{tabindex}" data-node="{}"{disabled}>{}</button>"#,
+        r#"<button class="{classes}" type="button" role="tab" aria-selected="{selected}" tabindex="{tabindex}" data-node="{}"{action_attr}{disabled}>{}</button>"#,
         escape_html(&node.id),
         escape_html(&node.label),
+        action_attr = preferred_action_attr(node, &[Action::Click, Action::Select]),
         disabled = control_disabled(node)
     )
 }
@@ -346,9 +354,16 @@ pub(crate) fn render_list_item(node: &Node) -> String {
     } else {
         node.children.iter().map(render_component).collect()
     };
+    let disabled_class = if node.state.enabled {
+        ""
+    } else {
+        " is-disabled"
+    };
     format!(
-        r#"<div class="{classes}" role="listitem" data-node="{}">{inner}</div>"#,
-        escape_html(&node.id)
+        r#"<div class="{classes}{disabled_class}" role="listitem"{action_attr} data-node="{}"{aria_disabled}>{inner}</div>"#,
+        escape_html(&node.id),
+        action_attr = preferred_action_attr(node, &[Action::Click, Action::Select]),
+        aria_disabled = aria_disabled(node)
     )
 }
 
@@ -427,28 +442,42 @@ pub(crate) fn render_chip(node: &Node) -> String {
         String::new()
     };
     let dismiss = if input || tokens.has_flag("dismissible") {
-        format!(
-            r#"<button class="trel-chip-x" type="button" data-node="{}" data-trel-action="set-value" data-trel-arg="" aria-label="Remove {}">{}</button>"#,
-            escape_html(&node.id),
-            escape_html(&node.label),
-            icon_svg("x", 12)
-        )
+        if action_declared(node, Action::SetValue) {
+            format!(
+                r#"<button class="trel-chip-x" type="button" data-node="{}" data-trel-action="set-value" data-trel-arg="" aria-label="Remove {}">{}</button>"#,
+                escape_html(&node.id),
+                escape_html(&node.label),
+                icon_svg("x", 12)
+            )
+        } else {
+            format!(
+                r#"<span class="trel-chip-x" aria-hidden="true">{}</span>"#,
+                icon_svg("x", 12)
+            )
+        }
     } else {
         String::new()
     };
     if interactive {
         format!(
-            r#"<button class="{classes}" type="button" data-node="{id}" aria-pressed="{selected}"{disabled}>{check}<span>{label}</span></button>"#,
+            r#"<button class="{classes}" type="button"{action_attr} data-node="{id}" aria-pressed="{selected}"{disabled}>{check}<span>{label}</span></button>"#,
             id = escape_html(&node.id),
             selected = node.state.selected,
+            action_attr = declared_action_attr(node, Action::Click),
             disabled = control_disabled(node),
             label = escape_html(&node.label)
         )
     } else {
         format!(
-            r#"<span class="{classes}" data-node="{id}">{check}<span>{label}</span>{dismiss}</span>"#,
+            r#"<span class="{classes}{disabled_class}" data-node="{id}"{aria_disabled}>{check}<span>{label}</span>{dismiss}</span>"#,
             id = escape_html(&node.id),
-            label = escape_html(&node.label)
+            label = escape_html(&node.label),
+            disabled_class = if node.state.enabled {
+                ""
+            } else {
+                " is-disabled"
+            },
+            aria_disabled = aria_disabled(node)
         )
     }
 }
@@ -472,8 +501,11 @@ pub(crate) fn render_upload(node: &Node) -> String {
         format!(r#"<div class="trel-upload-actions">{actions}</div>"#)
     };
     // Upload declares Drag and/or Click. Prefer `drag` (its argument carries the selected
-    // file summary); fall back to `click`, and emit no action hook when neither is declared.
-    let upload_action = if node.actions.contains(&Action::Drag) {
+    // file summary); fall back to `click`, and emit no action hook when neither is declared
+    // or when the node is disabled.
+    let upload_action = if !node.state.enabled {
+        None
+    } else if node.actions.contains(&Action::Drag) {
         Some(Action::Drag)
     } else if node.actions.contains(&Action::Click) {
         Some(Action::Click)
@@ -483,17 +515,27 @@ pub(crate) fn render_upload(node: &Node) -> String {
     let action_attrs = upload_action
         .map(|action| format!(r#" data-trel-action="{}" tabindex="0""#, action.as_str()))
         .unwrap_or_default();
+    let disabled_attr = if node.state.enabled {
+        ""
+    } else {
+        r#" aria-disabled="true""#
+    };
     let file_input = if upload_action.is_some() {
         r#"<input class="trel-upload-input" type="file" multiple data-trel-upload-input aria-hidden="true" tabindex="-1">"#
     } else {
         ""
     };
     format!(
-        r#"<div class="trel-upload" role="group"{aria} data-node="{id}" data-trel-upload{action_attrs}><span class="trel-upload-icon" aria-hidden="true">{icon}</span><span class="trel-upload-title">{label}</span>{desc}{file_input}{actions_html}</div>"#,
+        r#"<div class="trel-upload{disabled_class}" role="group"{aria} data-node="{id}" data-trel-upload{disabled_attr}{action_attrs}><span class="trel-upload-icon" aria-hidden="true">{icon}</span><span class="trel-upload-title">{label}</span>{desc}{file_input}{actions_html}</div>"#,
         aria = aria_label_attr(node),
         id = escape_html(&node.id),
         icon = icon_svg("upload", 22),
-        label = escape_html(&node.label)
+        label = escape_html(&node.label),
+        disabled_class = if node.state.enabled {
+            ""
+        } else {
+            " is-disabled"
+        }
     )
 }
 
@@ -635,10 +677,16 @@ pub(crate) fn render_expansion_tile(node: &Node) -> String {
         String::new()
     };
     format!(
-        r#"<div class="{classes}" data-node="{id}"><button class="trel-expansion-head" type="button" data-node="{id}" data-trel-action="click" aria-expanded="{expanded}"{disabled}><span class="trel-expansion-title">{label}</span>{subtitle}<span class="trel-expansion-chevron" aria-hidden="true">{chevron}</span></button>{body}</div>"#,
+        r#"<div class="{classes}{disabled_class}" data-node="{id}"><button class="trel-expansion-head" type="button"{action_attr} data-node="{id}" aria-expanded="{expanded}"{disabled}><span class="trel-expansion-title">{label}</span>{subtitle}<span class="trel-expansion-chevron" aria-hidden="true">{chevron}</span></button>{body}</div>"#,
         id = escape_html(&node.id),
         label = escape_html(&node.label),
+        action_attr = declared_action_attr(node, Action::Click),
         disabled = control_disabled(node),
+        disabled_class = if node.state.enabled {
+            ""
+        } else {
+            " is-disabled"
+        },
         chevron = icon_svg("chevron-down", 16)
     )
 }

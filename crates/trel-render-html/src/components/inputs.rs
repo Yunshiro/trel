@@ -101,7 +101,7 @@ pub(crate) fn render_text_field(node: &Node) -> String {
         .as_ref()
         .map(|value| format!(r#"<span class="trel-affix">{}</span>"#, escape_html(value)))
         .unwrap_or_default();
-    let clear = if options.clear {
+    let clear = if options.clear && action_declared(node, Action::SetText) {
         format!(
             r#"<button class="trel-input-clear" type="button" data-node="{node_id}" data-trel-action="set-text" data-trel-arg="" aria-label="Clear {label}">{icon}</button>"#,
             icon = icon_svg("x", 13),
@@ -119,9 +119,11 @@ pub(crate) fn render_text_field(node: &Node) -> String {
     }
     let error = field_error_html(node);
     format!(
-        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label>{hint}{counter}</div><div class="{wrap_class}">{prefix}<input class="input{invalid_class}" id="{id}" type="{input_type}" value="{value}"{placeholder}{maxlength_attr}{required}{aria_invalid} autocomplete="off" spellcheck="false" data-node="{node_id}">{suffix}{clear}</div>{error}</div>"#,
+        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label>{hint}{counter}</div><div class="{wrap_class}">{prefix}<input class="input{invalid_class}" id="{id}" type="{input_type}" value="{value}"{placeholder}{maxlength_attr}{required}{aria_invalid}{disabled} autocomplete="off" spellcheck="false" data-node="{node_id}"{action_attr}>{suffix}{clear}</div>{error}</div>"#,
         value = escape_html(&value),
-        node_id = escape_html(&node.id)
+        node_id = escape_html(&node.id),
+        disabled = control_disabled(node),
+        action_attr = declared_action_attr(node, Action::SetText)
     )
 }
 
@@ -161,9 +163,11 @@ pub(crate) fn render_dialog_select(node: &Node) -> String {
         })
         .unwrap_or_default();
     format!(
-        r#"<div class="field"><div class="field-row"><span class="field-label" id="{id}-label">{label}</span>{hint}</div><button class="select{invalid_class}" type="button" aria-labelledby="{id}-label"{aria_invalid} data-node="{node_id}"{options_attr}><span class="select-value">{value}</span>{CHEVRON_SVG}</button>{error}</div>"#,
+        r#"<div class="field"><div class="field-row"><span class="field-label" id="{id}-label">{label}</span>{hint}</div><button class="select{invalid_class}" type="button" aria-labelledby="{id}-label"{aria_invalid}{action_attr}{disabled} data-node="{node_id}"{options_attr}><span class="select-value">{value}</span>{CHEVRON_SVG}</button>{error}</div>"#,
         value = escape_html(&value),
-        node_id = escape_html(&node.id)
+        node_id = escape_html(&node.id),
+        action_attr = preferred_action_attr(node, &[Action::SetValue, Action::Click]),
+        disabled = control_disabled(node)
     )
 }
 
@@ -185,9 +189,11 @@ pub(crate) fn render_dialog_checkbox(node: &Node) -> String {
         })
         .unwrap_or_default();
     format!(
-        r#"<div class="field"><div class="field-row"><button class="{classes}" type="button" role="checkbox" aria-checked="{checked}" aria-labelledby="{id}-label" data-node="{node_id}">{check}</button><span class="field-label" id="{id}-label">{label}</span></div>{error}</div>"#,
+        r#"<div class="field"><div class="field-row"><button class="{classes}" type="button" role="checkbox" aria-checked="{checked}" aria-labelledby="{id}-label"{action_attr} data-node="{node_id}"{disabled}>{check}</button><span class="field-label" id="{id}-label">{label}</span></div>{error}</div>"#,
         label = escape_html(&node.label),
-        node_id = escape_html(&node.id)
+        node_id = escape_html(&node.id),
+        action_attr = declared_action_attr(node, Action::Click),
+        disabled = control_disabled(node)
     )
 }
 
@@ -228,9 +234,10 @@ pub(crate) fn render_textarea_field(node: &Node) -> String {
         })
         .unwrap_or_default();
     format!(
-        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label>{hint}</div><textarea class="textarea{invalid_class}" id="{id}" rows="4"{placeholder}{required}{disabled}{aria_invalid} spellcheck="false" data-node="{node_id}">{value}</textarea>{error}</div>"#,
+        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label>{hint}</div><textarea class="textarea{invalid_class}" id="{id}" rows="4"{placeholder}{required}{disabled}{aria_invalid} spellcheck="false" data-node="{node_id}"{action_attr}>{value}</textarea>{error}</div>"#,
         value = escape_html(&value),
-        node_id = escape_html(&node.id)
+        node_id = escape_html(&node.id),
+        action_attr = declared_action_attr(node, Action::SetText)
     )
 }
 
@@ -258,13 +265,14 @@ pub(crate) fn render_slider(node: &Node) -> String {
     let output = format!("{}{suffix_escaped}", fmt_num(value));
     let error = field_error_html(node);
     format!(
-        r#"<div class="field trel-slider"><div class="trel-slider-head"><label class="field-label" for="{id}">{label}</label><output class="trel-slider-out" for="{id}" data-slider-out="{node_id}" data-suffix="{suffix_escaped}">{output}</output></div><input class="trel-slider-input" id="{id}" type="range" min="{min}" max="{max}" step="{step}" value="{value}" data-node="{node_id}" data-suffix="{suffix_escaped}"{disabled}>{error}</div>"#,
+        r#"<div class="field trel-slider"><div class="trel-slider-head"><label class="field-label" for="{id}">{label}</label><output class="trel-slider-out" for="{id}" data-slider-out="{node_id}" data-suffix="{suffix_escaped}">{output}</output></div><input class="trel-slider-input" id="{id}" type="range" min="{min}" max="{max}" step="{step}" value="{value}" data-node="{node_id}" data-suffix="{suffix_escaped}"{action_attr}{disabled}>{error}</div>"#,
         label = escape_html(&node.label),
         node_id = escape_html(&node.id),
         min = fmt_num(min),
         max = fmt_num(max),
         step = fmt_num(step),
         value = fmt_num(value),
+        action_attr = preferred_action_attr(node, &[Action::SetValue, Action::Click]),
         disabled = control_disabled(node)
     )
 }
@@ -320,8 +328,10 @@ pub(crate) fn render_number_input(node: &Node) -> String {
         .unwrap_or_default();
     let error = field_error_html(node);
     format!(
-        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label></div><div class="trel-number-row">{prefix}<input class="input trel-number{invalid_class}" id="{id}" type="number" value="{value}"{min_attr}{max_attr}{step_attr}{required}{aria_invalid} data-node="{node_id}">{suffix}</div>{error}</div>"#,
-        node_id = escape_html(&node.id)
+        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label></div><div class="trel-number-row">{prefix}<input class="input trel-number{invalid_class}" id="{id}" type="number" value="{value}"{min_attr}{max_attr}{step_attr}{required}{aria_invalid}{disabled} data-node="{node_id}"{action_attr}>{suffix}</div>{error}</div>"#,
+        node_id = escape_html(&node.id),
+        disabled = control_disabled(node),
+        action_attr = preferred_action_attr(node, &[Action::SetValue, Action::SetText])
     )
 }
 
@@ -363,9 +373,11 @@ pub(crate) fn render_search(node: &Node) -> String {
     };
     let error = field_error_html(node);
     format!(
-        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label>{hint}</div><div class="trel-search-wrap"><span class="trel-search-icon" aria-hidden="true">{icon}</span><input class="input trel-search{invalid_class}" id="{id}" type="search" value="{value}"{placeholder}{required}{aria_invalid} autocomplete="off" spellcheck="false" data-node="{node_id}"></div>{results}{error}</div>"#,
+        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label>{hint}</div><div class="trel-search-wrap"><span class="trel-search-icon" aria-hidden="true">{icon}</span><input class="input trel-search{invalid_class}" id="{id}" type="search" value="{value}"{placeholder}{required}{aria_invalid}{disabled} autocomplete="off" spellcheck="false" data-node="{node_id}"{action_attr}></div>{results}{error}</div>"#,
         icon = icon_svg("search", 16),
-        node_id = escape_html(&node.id)
+        node_id = escape_html(&node.id),
+        disabled = control_disabled(node),
+        action_attr = declared_action_attr(node, Action::SetText)
     )
 }
 
@@ -397,18 +409,27 @@ pub(crate) fn render_multi_select(node: &Node) -> String {
             selected.join(", ")
         };
         let selected_count = selected.len();
-        let trigger_action = if node.actions.contains(&Action::Click) {
-            r#" data-trel-action="click""#
-        } else {
-            ""
-        };
+        let trigger_action = declared_action_attr(node, Action::Click);
         return format!(
-            r#"<div class="field trel-multiselect" data-trel-multiselect><div class="field-row"><span class="field-label" id="{id}-label">{label}</span>{hint}</div><button class="select trel-multiselect-trigger" type="button" id="{id}" data-node="{node_id}"{trigger_action} aria-labelledby="{id}-label" aria-haspopup="listbox" aria-expanded="false" data-selected-count="{selected_count}"><span class="select-value">{summary}</span>{CHEVRON_SVG}</button>{error}</div>"#,
-            summary = escape_html(&summary)
+            r#"<div class="field trel-multiselect{disabled_class}" data-trel-multiselect{aria_disabled}><div class="field-row"><span class="field-label" id="{id}-label">{label}</span>{hint}</div><button class="select trel-multiselect-trigger" type="button" id="{id}" data-node="{node_id}"{trigger_action} aria-labelledby="{id}-label" aria-haspopup="listbox" aria-expanded="false" data-selected-count="{selected_count}"{disabled}><span class="select-value">{summary}</span>{CHEVRON_SVG}</button>{error}</div>"#,
+            summary = escape_html(&summary),
+            disabled = control_disabled(node),
+            disabled_class = if node.state.enabled {
+                ""
+            } else {
+                " is-disabled"
+            },
+            aria_disabled = aria_disabled(node)
         );
     }
     format!(
-        r#"<div class="field trel-multiselect" data-trel-multiselect><div class="field-row"><span class="field-label" id="{id}-label">{label}</span>{hint}</div><div class="trel-multiselect-list" role="group" aria-labelledby="{id}-label" data-node="{node_id}">{options}</div>{error}</div>"#
+        r#"<div class="field trel-multiselect{disabled_class}" data-trel-multiselect{aria_disabled}><div class="field-row"><span class="field-label" id="{id}-label">{label}</span>{hint}</div><div class="trel-multiselect-list" role="group" aria-labelledby="{id}-label" data-node="{node_id}">{options}</div>{error}</div>"#,
+        disabled_class = if node.state.enabled {
+            ""
+        } else {
+            " is-disabled"
+        },
+        aria_disabled = aria_disabled(node)
     )
 }
 
@@ -427,11 +448,23 @@ pub(crate) fn render_segmented_button(node: &Node) -> String {
         } else {
             "trel-segment"
         };
+        let segment_enabled = node.state.enabled;
+        let action_attr = if segment_enabled {
+            declared_action_attr(child, Action::Click)
+        } else {
+            String::new()
+        };
+        let disabled_attr = if segment_enabled {
+            control_disabled(child)
+        } else {
+            " disabled"
+        };
         let _ = write!(
             segments,
-            r#"<button class="{classes}" type="button" aria-pressed="{selected}" tabindex="{tabindex}" data-node="{id}"{disabled}>{label}</button>"#,
+            r#"<button class="{classes}" type="button"{action_attr} aria-pressed="{selected}" tabindex="{tabindex}" data-node="{id}"{disabled_attr}>{label}</button>"#,
             id = escape_html(&child.id),
-            disabled = control_disabled(child),
+            action_attr = action_attr,
+            disabled_attr = disabled_attr,
             label = escape_html(&child.label),
             tabindex = if index == active { "0" } else { "-1" }
         );
@@ -459,6 +492,7 @@ pub(crate) fn render_date_picker(node: &Node) -> String {
     let prev_arg = format!("{prev_year:04}-{prev_month:02}-01");
     let next_arg = format!("{next_year:04}-{next_month:02}-01");
     let disabled = control_disabled(node);
+    let action_attr = preferred_action_attr(node, &[Action::SetValue, Action::Click]);
     let title = format!("{} {}", MONTH_NAMES[(month - 1) as usize], year);
     let mut grid = String::new();
     for day_name in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
@@ -490,7 +524,7 @@ pub(crate) fn render_date_picker(node: &Node) -> String {
         };
         let _ = write!(
             grid,
-            r#"<button class="{classes}" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{date_text}" aria-label="{date_text}"{current}{disabled}>{day}</button>"#,
+            r#"<button class="{classes}" type="button" data-node="{node_id}"{action_attr} data-trel-arg="{date_text}" aria-label="{date_text}"{current}{disabled}>{day}</button>"#,
             node_id = escape_html(&node.id)
         );
     }
@@ -508,7 +542,7 @@ pub(crate) fn render_date_picker(node: &Node) -> String {
         escape_html(&node.label)
     };
     format!(
-        r#"<div class="trel-datepicker" role="group" aria-label="{label}" data-node="{node_id}"><div class="trel-cal-head"><button class="trel-cal-nav" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{prev_arg}" aria-label="Previous month"{disabled}>{prev_icon}</button><span class="trel-cal-title">{title}</span><button class="trel-cal-nav" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{next_arg}" aria-label="Next month"{disabled}>{next_icon}</button></div><div class="trel-cal-grid">{grid}</div>{footer}</div>"#,
+        r#"<div class="trel-datepicker" role="group" aria-label="{label}" data-node="{node_id}"><div class="trel-cal-head"><button class="trel-cal-nav" type="button" data-node="{node_id}"{action_attr} data-trel-arg="{prev_arg}" aria-label="Previous month"{disabled}>{prev_icon}</button><span class="trel-cal-title">{title}</span><button class="trel-cal-nav" type="button" data-node="{node_id}"{action_attr} data-trel-arg="{next_arg}" aria-label="Next month"{disabled}>{next_icon}</button></div><div class="trel-cal-grid">{grid}</div>{footer}</div>"#,
         node_id = escape_html(&node.id),
         prev_icon = icon_svg("chevron-left", 15),
         next_icon = icon_svg("chevron-right", 15),
@@ -536,9 +570,11 @@ pub(crate) fn render_time_picker(node: &Node) -> String {
     let step = tokens.u32("step").unwrap_or(60).clamp(1, 3600);
     let error = field_error_html(node);
     format!(
-        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label></div><div class="trel-time-wrap"><span class="trel-icon" aria-hidden="true">{icon}</span><input class="input trel-time{invalid_class}" id="{id}" type="time" value="{value}" step="{step}"{required}{aria_invalid} data-node="{node_id}"></div>{error}</div>"#,
+        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label></div><div class="trel-time-wrap"><span class="trel-icon" aria-hidden="true">{icon}</span><input class="input trel-time{invalid_class}" id="{id}" type="time" value="{value}" step="{step}"{required}{aria_invalid}{disabled} data-node="{node_id}"{action_attr}></div>{error}</div>"#,
         icon = icon_svg("clock", 16),
-        node_id = escape_html(&node.id)
+        node_id = escape_html(&node.id),
+        disabled = control_disabled(node),
+        action_attr = preferred_action_attr(node, &[Action::SetValue, Action::SetText])
     )
 }
 
@@ -551,10 +587,11 @@ pub(crate) fn render_color_picker(node: &Node) -> String {
         .unwrap_or("#171717");
     let error = field_error_html(node);
     format!(
-        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}</label></div><div class="trel-color-wrap"><input class="trel-color" id="{id}" type="color" value="{value}" data-node="{node_id}"{disabled}><span class="trel-color-hex">{value}</span></div>{error}</div>"#,
+        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}</label></div><div class="trel-color-wrap"><input class="trel-color" id="{id}" type="color" value="{value}" data-node="{node_id}"{action_attr}{disabled}><span class="trel-color-hex">{value}</span></div>{error}</div>"#,
         label = escape_html(&node.label),
         value = escape_html(value),
         node_id = escape_html(&node.id),
+        action_attr = preferred_action_attr(node, &[Action::SetValue, Action::Click]),
         disabled = control_disabled(node)
     )
 }
@@ -566,13 +603,16 @@ pub(crate) fn render_rating(node: &Node) -> String {
         .value
         .as_deref()
         .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite())
         .unwrap_or(0.0);
-    let active = node
-        .value
-        .as_deref()
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .map(|value| (value.round() as u32).clamp(1, max))
-        .unwrap_or(1);
+    // The roving tab stop follows the last fully active star (`index <= value`),
+    // so fractional values such as 2.5 activate stars 1-2 and tab to star 2.
+    let active = if value >= 1.0 {
+        (value.floor() as u32).clamp(1, max)
+    } else {
+        1
+    };
+    let action_attr = preferred_action_attr(node, &[Action::SetValue, Action::Click]);
     let mut stars = String::new();
     for index in 1..=max {
         let active_star = (index as f64) <= value;
@@ -583,7 +623,7 @@ pub(crate) fn render_rating(node: &Node) -> String {
         };
         let _ = write!(
             stars,
-            r#"<button class="{class}" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{index}" aria-label="{index} of {max}" tabindex="{tabindex}"{disabled}>{icon}</button>"#,
+            r#"<button class="{class}" type="button" data-node="{node_id}"{action_attr} data-trel-arg="{index}" aria-label="{index} of {max}" tabindex="{tabindex}"{disabled}>{icon}</button>"#,
             node_id = escape_html(&node.id),
             disabled = control_disabled(node),
             tabindex = if index == active { "0" } else { "-1" },
@@ -606,6 +646,7 @@ pub(crate) fn render_tag_input(node: &Node) -> String {
         .filter(|tag| !tag.is_empty())
         .collect();
     let action_attr = declared_action_attr(node, Action::SetText);
+    let has_set_text = node.actions.contains(&Action::SetText);
     let tags: String = tag_list
         .iter()
         .enumerate()
@@ -616,21 +657,27 @@ pub(crate) fn render_tag_input(node: &Node) -> String {
                 .filter(|(other, _)| *other != index)
                 .map(|(_, value)| *value)
                 .collect();
-            let remove_action = if node.actions.contains(&Action::SetText) {
+            let remove = if node.state.enabled && has_set_text {
                 format!(
-                    r#" data-node="{}" data-trel-action="set-text" data-trel-arg="{}""#,
+                    r#"<button class="trel-tag-remove" type="button" data-node="{}" data-trel-action="set-text" data-trel-arg="{}" aria-label="Remove {}">{}</button>"#,
                     escape_html(&node.id),
-                    escape_html(&remaining.join(", "))
+                    escape_html(&remaining.join(", ")),
+                    escape_html(tag),
+                    icon_svg("x", 11)
+                )
+            } else if has_set_text {
+                format!(
+                    r#"<button class="trel-tag-remove" type="button" disabled aria-label="Remove {}">{}</button>"#,
+                    escape_html(tag),
+                    icon_svg("x", 11)
                 )
             } else {
                 String::new()
             };
             format!(
-                r#"<span class="trel-tag-item" data-tag="{}"><span class="trel-tag-label">{}</span><button class="trel-tag-remove" type="button"{remove_action} aria-label="Remove {}">{}</button></span>"#,
+                r#"<span class="trel-tag-item" data-tag="{}"><span class="trel-tag-label">{}</span>{remove}</span>"#,
                 escape_html(tag),
-                escape_html(tag),
-                escape_html(tag),
-                icon_svg("x", 11)
+                escape_html(tag)
             )
         })
         .collect();
@@ -641,11 +688,12 @@ pub(crate) fn render_tag_input(node: &Node) -> String {
         .unwrap_or_default();
     let error = field_error_html(node);
     format!(
-        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}</label></div><div class="trel-tag-input" data-trel-tag-input data-tags="{value}">{tags}<input class="input trel-tag-field" id="{id}" type="text" value=""{placeholder} data-node="{node_id}"{action_attr}{disabled}></div>{error}</div>"#,
+        r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}</label></div><div class="trel-tag-input" data-trel-tag-input data-tags="{value}"{aria_disabled}>{tags}<input class="input trel-tag-field" id="{id}" type="text" value=""{placeholder} data-node="{node_id}"{action_attr}{disabled}></div>{error}</div>"#,
         label = escape_html(&node.label),
         value = escape_html(raw_value),
         node_id = escape_html(&node.id),
-        disabled = control_disabled(node)
+        disabled = control_disabled(node),
+        aria_disabled = aria_disabled(node)
     )
 }
 
@@ -696,7 +744,8 @@ pub(crate) fn render_select_inline(node: &Node) -> String {
         node.label.clone()
     };
     let value = node.value.clone().unwrap_or_default();
-    let disabled = if node.state.enabled { "" } else { " disabled" };
+    let disabled = control_disabled(node);
+    let action_attr = preferred_action_attr(node, &[Action::SetValue, Action::Click]);
     let title = node
         .description
         .clone()
@@ -709,7 +758,7 @@ pub(crate) fn render_select_inline(node: &Node) -> String {
         })
         .unwrap_or_default();
     format!(
-        r#"<button class="select-inline" type="button" aria-label="{}" data-node="{}"{disabled}{title}><span class="select-inline__label">{}</span><span class="select-inline__value">{}</span>{CHEVRON_SVG}</button>"#,
+        r#"<button class="select-inline" type="button" aria-label="{}"{action_attr} data-node="{}"{disabled}{title}><span class="select-inline__label">{}</span><span class="select-inline__value">{}</span>{CHEVRON_SVG}</button>"#,
         escape_html(&node.label),
         escape_html(&node.id),
         escape_html(&display_label),

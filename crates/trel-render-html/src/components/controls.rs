@@ -20,6 +20,7 @@ pub(crate) fn render_button(node: &Node, small: bool) -> String {
         classes.push_str(" is-loading");
     }
     let disabled = if node.state.enabled { "" } else { " disabled" };
+    let action_attr = declared_action_attr(node, Action::Click);
     let aria_busy = if busy { r#" aria-busy="true""# } else { "" };
     let spinner = if busy {
         r#"<span class="btn-spinner" aria-hidden="true"></span>"#
@@ -27,7 +28,7 @@ pub(crate) fn render_button(node: &Node, small: bool) -> String {
         ""
     };
     format!(
-        r#"<button class="{classes}" type="button" data-node="{}"{disabled}{aria_busy}>{spinner}{}</button>"#,
+        r#"<button class="{classes}" type="button"{action_attr} data-node="{}"{disabled}{aria_busy}>{spinner}{}</button>"#,
         escape_html(&node.id),
         escape_html(&node.label)
     )
@@ -67,6 +68,7 @@ pub(crate) fn render_icon_button(node: &Node) -> String {
         icon_svg(&icon_name, size)
     };
     let disabled = if node.state.enabled { "" } else { " disabled" };
+    let action_attr = declared_action_attr(node, Action::Click);
     let aria_busy = if busy { r#" aria-busy="true""# } else { "" };
     let tooltip = node.children.iter().find(|c| c.role == Role::Tooltip);
     let described = tooltip
@@ -78,7 +80,7 @@ pub(crate) fn render_icon_button(node: &Node) -> String {
         format!(r#" title="{}""#, escape_html(&node.label))
     };
     let button = format!(
-        r#"<button class="{classes}" type="button" aria-label="{}" data-node="{}"{title}{described}{disabled}{aria_busy}>{glyph}</button>"#,
+        r#"<button class="{classes}" type="button"{action_attr} aria-label="{}" data-node="{}"{title}{described}{disabled}{aria_busy}>{glyph}</button>"#,
         escape_html(&node.label),
         escape_html(&node.id)
     );
@@ -147,9 +149,10 @@ pub(crate) fn render_switch_choice(node: &Node) -> String {
         .map(|d| format!(r#"<span class="choice-desc">{}</span>"#, escape_html(&d)))
         .unwrap_or_default();
     format!(
-        r#"<div class="choice choice--switch"><div class="choice-main"><span class="choice-label">{label}</span>{description}</div><button class="{classes}" type="button" role="switch" aria-checked="{checked}" aria-label="{label}" data-node="{id}"{disabled}><span class="switch-knob" aria-hidden="true"></span></button></div>"#,
+        r#"<div class="choice choice--switch"><div class="choice-main"><span class="choice-label">{label}</span>{description}</div><button class="{classes}" type="button" role="switch" aria-checked="{checked}" aria-label="{label}"{action_attr} data-node="{id}"{disabled}><span class="switch-knob" aria-hidden="true"></span></button></div>"#,
         label = escape_html(&node.label),
         id = escape_html(&node.id),
+        action_attr = declared_action_attr(node, Action::Click),
         disabled = control_disabled(node)
     )
 }
@@ -167,9 +170,10 @@ pub(crate) fn render_checkbox_choice(node: &Node) -> String {
         .map(|d| format!(r#"<span class="choice-desc">{}</span>"#, escape_html(&d)))
         .unwrap_or_default();
     format!(
-        r#"<div class="choice"><button class="{classes}" type="button" role="checkbox" aria-checked="{checked}" aria-label="{label}" data-node="{id}"{disabled}>{check}</button><div class="choice-main"><span class="choice-label">{label}</span>{description}</div></div>"#,
+        r#"<div class="choice"><button class="{classes}" type="button" role="checkbox" aria-checked="{checked}" aria-label="{label}"{action_attr} data-node="{id}"{disabled}>{check}</button><div class="choice-main"><span class="choice-label">{label}</span>{description}</div></div>"#,
         label = escape_html(&node.label),
         id = escape_html(&node.id),
+        action_attr = declared_action_attr(node, Action::Click),
         disabled = control_disabled(node)
     )
 }
@@ -186,9 +190,10 @@ pub(crate) fn render_radio_choice(node: &Node) -> String {
         .map(|d| format!(r#"<span class="choice-desc">{}</span>"#, escape_html(&d)))
         .unwrap_or_default();
     format!(
-        r#"<div class="choice"><button class="{classes}" type="button" role="radio" aria-checked="{checked}" aria-label="{label}" data-node="{id}"{disabled}><span class="radio-dot" aria-hidden="true"></span></button><div class="choice-main"><span class="choice-label">{label}</span>{description}</div></div>"#,
+        r#"<div class="choice"><button class="{classes}" type="button" role="radio" aria-checked="{checked}" aria-label="{label}"{action_attr} data-node="{id}"{disabled}><span class="radio-dot" aria-hidden="true"></span></button><div class="choice-main"><span class="choice-label">{label}</span>{description}</div></div>"#,
         label = escape_html(&node.label),
         id = escape_html(&node.id),
+        action_attr = declared_action_attr(node, Action::Click),
         disabled = control_disabled(node)
     )
 }

@@ -537,7 +537,9 @@ pub fn gallery_tree() -> SemanticTree {
             n("gallery/p1controls/grid", Role::Grid, "P1 inputs")
                 .description("cols=3 gap=16")
                 .children(vec![
-                    n("gallery/p1controls/rating", Role::Rating, "Priority").value("4"),
+                    n("gallery/p1controls/rating", Role::Rating, "Priority")
+                        .value("4")
+                        .action(Action::SetValue),
                     n("gallery/p1controls/color", Role::ColorPicker, "Accent").value("#0070F3"),
                     n("gallery/p1controls/upload", Role::Upload, "Drop files here")
                         .description("CSV, JSON or PNG up to 10 MB")

@@ -49,13 +49,14 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   }
 
   // Coalesce queued value commits for the same node+action so rapid edits only send the latest.
+  // The coalesced item moves to the tail so queue order follows the newest edit time.
   function enqueueAction(node, action, arg) {
     const key = node + '\u0000' + action;
     for (let i = queue.length - 1; i >= 0; i -= 1) {
       const queued = queue[i];
       if (queued && queued.coalesceKey === key) {
-        queued.arg = arg;
-        return;
+        queue.splice(i, 1);
+        break;
       }
     }
     const item = {
@@ -1091,8 +1092,27 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     return options[(index + 1) % options.length];
   }
 
-  function startInlineEdit(cell, node) {
-    if (document.querySelector('.inline-edit')) return;
+  function isDisabledControl(el) {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.disabled === true) return true;
+    if (
+      el.getAttribute &&
+      (el.getAttribute('aria-disabled') === 'true' ||
+        !!(el.classList && el.classList.contains('is-disabled')))
+    ) {
+      return true;
+    }
+    if (el.closest) {
+      const ancestor = el.closest('[disabled], [aria-disabled="true"], .is-disabled');
+      if (ancestor && ancestor !== el) return true;
+    }
+    return false;
+  }
+
+  function startInlineEdit(cell, node, action) {
+    if (action !== 'set-text' && action !== 'set-value') return false;
+    if (isDisabledControl(cell)) return false;
+    if (document.querySelector('.inline-edit')) return false;
     const raw = cell.getAttribute('data-value') || '';
     const cellLoc = describeElement(cell);
     const input = document.createElement('input');
@@ -1119,7 +1139,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       finished = true;
       input.setAttribute('data-trel-finished', 'true');
       const value = input.value;
-      enqueue(() => postAction(node, 'set-text', value));
+      enqueue(() => postAction(node, action, value));
     };
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
@@ -1133,61 +1153,35 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     input.addEventListener('blur', () => {
       if (!finished) commit();
     });
+    return true;
   }
 
   function activateControl(target, event) {
     if (!target || !target.matches || target.matches('input, textarea, select')) return false;
     const node = target.getAttribute('data-node');
     if (!node) return false;
-    const disabled =
-      target.disabled ||
-      target.getAttribute('aria-disabled') === 'true' ||
-      !!(target.classList && target.classList.contains('is-disabled'));
-    if (disabled) return false;
+    if (isDisabledControl(target)) return false;
     const explicitAction = target.getAttribute('data-trel-action');
     if (explicitAction) {
       if (event) event.preventDefault();
+      if (
+        target.matches('.cell-title[data-editable="true"], .cell-mono[data-editable="true"]') &&
+        (explicitAction === 'set-text' || explicitAction === 'set-value')
+      ) {
+        return startInlineEdit(target, node, explicitAction);
+      }
       rememberTrigger(target);
       // An explicit control action on the same node (for example Clear) supersedes dirty edits.
       if (pending.has(node)) pending.delete(node);
+      if (explicitAction === 'set-value' && target.matches('.select-inline, .select, .badge')) {
+        const next = nextOption(target);
+        if (next !== null) enqueue(() => postAction(node, 'set-value', next));
+        return true;
+      }
       enqueue(() => postAction(node, explicitAction, target.getAttribute('data-trel-arg')));
       return true;
     }
-    if (target.matches('.select-inline, .select, .badge, .trel-multiselect-trigger')) {
-      if (!target.matches('.trel-multiselect-trigger') || target.getAttribute('data-trel-action')) {
-        if (event) event.preventDefault();
-        const next = nextOption(target);
-        if (next !== null) {
-          rememberTrigger(target);
-          enqueue(() => postAction(node, 'set-value', next));
-        }
-        return true;
-      }
-      if (event) event.preventDefault();
-      return false;
-    }
-    if (target.matches('.cell-title[data-editable="true"], .cell-mono[data-editable="true"]')) {
-      if (event) event.preventDefault();
-      startInlineEdit(target, node);
-      return true;
-    }
-    if (target.matches('.toast')) {
-      if (event) event.preventDefault();
-      rememberTrigger(target);
-      enqueue(() => postAction(node, 'click'));
-      return true;
-    }
-    if (target.classList && target.classList.contains('row')) {
-      rememberTrigger(target);
-      enqueue(() => postAction(node, 'select'));
-      return true;
-    }
-    if (isClickableControl(target)) {
-      if (event && !target.matches('button, a[href], input, select, textarea')) event.preventDefault();
-      rememberTrigger(target);
-      enqueue(() => postAction(node, 'click'));
-      return true;
-    }
+    // Controls only send requests for actions declared in the rendered markup.
     return false;
   }
 
@@ -1324,7 +1318,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
 
   function commandVisibleItems(command) {
     return commandItems(command).filter(
-      (item) => !item.hidden && !item.disabled && item.getAttribute('aria-disabled') !== 'true'
+      (item) => !item.hidden && !item.disabled && item.getAttribute('aria-disabled') !== 'true' && !isDisabledControl(item)
     );
   }
 
@@ -1402,7 +1396,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     if (!input) return false;
     input.value = '';
     const commandNode = input.getAttribute('data-node');
-    if (commandNode) setPendingValue(commandNode, '', false);
+    if (commandNode) pending.delete(commandNode);
     filterCommands(command, null);
     if (document.activeElement !== input) focusElement(input, null);
     return true;
@@ -1426,15 +1420,26 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     return parseTagList(container.getAttribute('data-tags') || '');
   }
 
+  function tagInputContext(container) {
+    if (!container) return null;
+    const input = container.querySelector('.trel-tag-field');
+    if (!input) return null;
+    const node = input.getAttribute('data-node');
+    if (!node) return null;
+    if (input.getAttribute('data-trel-action') !== 'set-text') return null;
+    if (isDisabledControl(input) || isDisabledControl(container)) return null;
+    return { input: input, node: node };
+  }
+
   function submitTagList(container, tags) {
+    const context = tagInputContext(container);
+    if (!context) return null;
     const normalized = [];
     for (const tag of tags) {
       const clean = String(tag || '').trim();
       if (clean && normalized.indexOf(clean) === -1) normalized.push(clean);
     }
     const raw = normalized.join(', ');
-    const input = container.querySelector('.trel-tag-field');
-    const action = input ? input.getAttribute('data-trel-action') : null;
     container.setAttribute('data-tags', raw);
     for (const item of Array.from(container.querySelectorAll('.trel-tag-item'))) item.remove();
     for (const tag of normalized) {
@@ -1445,34 +1450,34 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       label.className = 'trel-tag-label';
       label.textContent = tag;
       span.appendChild(label);
-      if (action === 'set-text') {
-        const button = document.createElement('button');
-        button.className = 'trel-tag-remove';
-        button.type = 'button';
-        button.setAttribute('data-tag-remove', '');
-        button.setAttribute('aria-label', 'Remove ' + tag);
-        button.textContent = '×';
-        span.appendChild(button);
-      }
-      if (input && input.parentElement === container) container.insertBefore(span, input);
+      const button = document.createElement('button');
+      button.className = 'trel-tag-remove';
+      button.type = 'button';
+      button.setAttribute('data-tag-remove', '');
+      button.setAttribute('data-node', context.node);
+      button.setAttribute('data-trel-action', 'set-text');
+      button.setAttribute('aria-label', 'Remove ' + tag);
+      button.textContent = '×';
+      span.appendChild(button);
+      if (context.input && context.input.parentElement === container) container.insertBefore(span, context.input);
       else container.appendChild(span);
     }
-    const node = input ? input.getAttribute('data-node') : null;
-    if (action === 'set-text' && node) enqueueAction(node, 'set-text', raw);
+    enqueueAction(context.node, 'set-text', raw);
     return raw;
   }
 
   function handleTagKeys(event, input) {
     const container = input.closest('[data-trel-tag-input]');
     if (!container) return false;
+    if (!tagInputContext(container)) return false;
     if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
       event.preventDefault();
       const parts = parseTagList(input.value);
       if (parts.length) {
         const tags = currentTagList(container);
         for (const part of parts) tags.push(part);
-        input.value = '';
-        submitTagList(container, tags);
+        const raw = submitTagList(container, tags);
+        if (raw !== null) input.value = '';
       }
       return true;
     }
@@ -1653,8 +1658,13 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     return summary.length > 240 ? summary.slice(0, 237) + '...' : summary;
   }
 
+  function uploadActionAllowed(root) {
+    if (!root || isDisabledControl(root)) return false;
+    return !!root.getAttribute('data-trel-action');
+  }
+
   function openUploadPicker(root) {
-    if (!root) return;
+    if (!uploadActionAllowed(root)) return;
     const input = root.querySelector('[data-trel-upload-input], input[type="file"]');
     if (input && typeof input.click === 'function') {
       try {
@@ -1666,7 +1676,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   }
 
   function submitUpload(root, files) {
-    if (!root) return false;
+    if (!uploadActionAllowed(root)) return false;
     const action = root.getAttribute('data-trel-action');
     const node = root.getAttribute('data-node');
     const summary = describeFiles(files);
@@ -1754,7 +1764,8 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       if (!items.length) return;
       const focused = items.find((item) => item === document.activeElement);
       const tabbable = items.find((item) => item.getAttribute('tabindex') === '0');
-      const active = items.find((item) => item.classList.contains('is-active'));
+      const activeItems = items.filter((item) => item.classList.contains('is-active'));
+      const active = activeItems.length ? activeItems[activeItems.length - 1] : null;
       setRoving(items, focused || tabbable || active || items[0]);
     });
     const radioGroups = new Map();
@@ -1804,7 +1815,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     if (raw && raw.closest) {
       if (raw.closest('[data-trel-upload-input]')) return;
       const upload = raw.closest('[data-trel-upload]');
-      if (upload && upload.getAttribute('data-trel-action')) {
+      if (upload && uploadActionAllowed(upload)) {
         // Descendant interactive controls inside Upload keep their own activation flow;
         // only the Upload surface itself (or non-interactive chrome) opens the picker.
         const interactive = raw.closest(
@@ -1822,6 +1833,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
         const container = tagRemove.closest('[data-trel-tag-input]');
         if (container) {
           event.preventDefault();
+          if (isDisabledControl(tagRemove) || !tagInputContext(container)) return;
           const tags = currentTagList(container);
           const item = tagRemove.closest('.trel-tag-item');
           const tag = item ? item.getAttribute('data-tag') : null;
@@ -1851,29 +1863,32 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   document.addEventListener('input', (event) => {
     const target = event.target;
     if (!target || !target.matches) return;
+    if (isDisabledControl(target)) return;
     if (target.matches('.trel-tag-field')) return;
     if (target.matches('.trel-command-input')) {
       const command = target.closest('[data-trel-command]');
       if (command) filterCommands(command, null);
-      const commandNode = target.getAttribute('data-node');
-      if (commandNode) setPendingValue(commandNode, target.value, false);
       return;
     }
     const node = target.getAttribute('data-node');
+    const action = target.getAttribute('data-trel-action');
     if (target.matches('input[type="range"][data-node]')) {
+      if (action !== 'set-value' && action !== 'set-text') return;
       if (node) setPendingValue(node, target.value, false);
       const out = document.querySelector('[data-slider-out="' + escapeSelector(node) + '"]');
       if (out) out.textContent = target.value + (target.getAttribute('data-suffix') || '');
       return;
     }
-    if (target.matches('.trel-color')) {
+    if (target.matches('.trel-color') && action === 'set-value') {
       const wrap = target.closest('.trel-color-wrap');
       const hex = wrap ? wrap.querySelector('.trel-color-hex') : null;
       if (hex) hex.textContent = target.value;
     }
     if (target.matches('.trel-masked')) formatMaskedInput(target);
     if (target.matches('.trel-otp')) sanitizeOtpInput(target);
-    if (node && isPendingControl(target)) setPendingValue(node, target.value, false);
+    if (node && isPendingControl(target) && (action === 'set-text' || action === 'set-value')) {
+      setPendingValue(node, target.value, false);
+    }
     if (target.matches('.trel-input-wrap input.input[data-node]')) {
       const wrap = target.closest('.trel-input-wrap');
       const count = wrap && wrap.parentElement ? wrap.parentElement.querySelector('.trel-input-count') : null;
@@ -1889,7 +1904,8 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     if (!target || !target.matches) return;
     if (target.matches('[data-trel-upload-input]')) {
       const upload = target.closest('[data-trel-upload]');
-      if (upload) submitUpload(upload, target.files);
+      if (!upload || !uploadActionAllowed(upload)) return;
+      submitUpload(upload, target.files);
       try {
         target.value = '';
       } catch (error) {
@@ -1897,17 +1913,20 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       }
       return;
     }
+    if (isDisabledControl(target)) return;
     const node = target.getAttribute('data-node');
     const value = target.value;
     if (!node) return;
     if (target.matches('.trel-tag-field, .trel-command-input')) return;
+    const action = target.getAttribute('data-trel-action');
+    if (action !== 'set-text' && action !== 'set-value') return;
     if (pending.has(node) || isPendingControl(target)) setPendingValue(node, value, true);
     if (target.matches('input[type="range"][data-node], .trel-number, .trel-time, .trel-color')) {
-      enqueueAction(node, 'set-value', value);
+      enqueueAction(node, action, value);
     } else if (target.matches('.trel-masked, .trel-otp')) {
-      if (target.getAttribute('data-trel-action') === 'set-text') enqueueAction(node, 'set-text', value);
+      if (action === 'set-text') enqueueAction(node, 'set-text', value);
     } else if (target.matches('input.input[data-node], textarea.textarea[data-node]')) {
-      enqueueAction(node, 'set-text', value);
+      enqueueAction(node, action, value);
     }
   });
 
@@ -2110,6 +2129,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       return;
     }
     if (!target || !target.matches) return;
+    if (isDisabledControl(target)) return;
     if (event.key === 'Escape' && lastContextMenu && lastContextMenu.classList.contains('is-open') && lastContextMenu.contains(target)) {
       event.preventDefault();
       closeContextMenu();
@@ -2118,7 +2138,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     if (target.matches('.trel-command-input') && handleCommandKeys(event, target)) return;
     if (target.matches('.trel-tag-field') && handleTagKeys(event, target)) return;
     if (target.matches('.trel-otp') && handleOtpKey(event, target)) return;
-    if (target.matches('.trel-upload') && target.getAttribute('data-trel-action') && (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar')) {
+    if (target.matches('.trel-upload') && uploadActionAllowed(target) && (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar')) {
       event.preventDefault();
       openUploadPicker(target);
       return;
@@ -2303,7 +2323,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   document.addEventListener('dragover', (event) => {
     const target = event.target;
     const upload = target && target.closest ? target.closest('[data-trel-upload]') : null;
-    if (!upload || !upload.getAttribute('data-trel-action')) return;
+    if (!upload || !uploadActionAllowed(upload)) return;
     event.preventDefault();
     if (event.dataTransfer) {
       try {
@@ -2324,7 +2344,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
   document.addEventListener('drop', (event) => {
     const target = event.target;
     const upload = target && target.closest ? target.closest('[data-trel-upload]') : null;
-    if (!upload || !upload.getAttribute('data-trel-action')) return;
+    if (!upload || !uploadActionAllowed(upload)) return;
     event.preventDefault();
     upload.classList.remove('is-dragover');
     submitUpload(upload, event.dataTransfer && event.dataTransfer.files);

@@ -14,9 +14,10 @@ pub(crate) fn render_cell(node: &Node) -> String {
                 classes.push_str(" is-checked");
             }
             format!(
-                r#"<td class="col-check"><button class="{classes}" type="button" role="checkbox" aria-checked="{checked}" aria-label="{}" data-node="{}"{disabled}>{check}</button></td>"#,
+                r#"<td class="col-check"><button class="{classes}" type="button" role="checkbox" aria-checked="{checked}" aria-label="{}"{action_attr} data-node="{}"{disabled}>{check}</button></td>"#,
                 escape_html(&node.label),
-                escape_html(&node.id)
+                escape_html(&node.id),
+                action_attr = declared_action_attr(node, Action::Click)
             )
         }
         Role::Combobox => {
@@ -33,10 +34,17 @@ pub(crate) fn render_cell(node: &Node) -> String {
                     )
                 })
                 .unwrap_or_default();
+            let action_attr = preferred_action_attr(node, &[Action::SetValue, Action::Click]);
+            let disabled_class = if node.state.enabled {
+                ""
+            } else {
+                " is-disabled"
+            };
             format!(
-                r#"<td class="col-badge"><span class="badge" data-node="{}"{title}><span class="dot dot--{tone}" aria-hidden="true"></span>{}</span></td>"#,
+                r#"<td class="col-badge"><span class="badge{disabled_class}"{action_attr} data-node="{}"{aria_disabled}{title}><span class="dot dot--{tone}" aria-hidden="true"></span>{}</span></td>"#,
                 escape_html(&node.id),
-                escape_html(&value)
+                escape_html(&value),
+                aria_disabled = aria_disabled(node)
             )
         }
         Role::Button => format!(
@@ -45,16 +53,27 @@ pub(crate) fn render_cell(node: &Node) -> String {
         ),
         Role::Cell => {
             let kind = column_kind(node);
-            let editable = node
-                .actions
-                .iter()
-                .any(|a| matches!(a, Action::SetText | Action::SetValue));
-            let value = node.value.clone().unwrap_or_default();
-            let edit_attr = if editable {
-                r#" data-editable="true""#
+            let edit_action = if action_declared(node, Action::SetText) {
+                Some(Action::SetText)
+            } else if action_declared(node, Action::SetValue) {
+                Some(Action::SetValue)
             } else {
-                ""
+                None
             };
+            let value = node.value.clone().unwrap_or_default();
+            let edit_attr = match edit_action {
+                Some(action) => format!(
+                    r#" data-editable="true" data-trel-action="{}""#,
+                    action.as_str()
+                ),
+                None => String::new(),
+            };
+            let disabled_class = if node.state.enabled {
+                ""
+            } else {
+                " is-disabled"
+            };
+            let aria_disabled = aria_disabled(node);
             if kind == "col-mono" {
                 let (display, extra_class) = if value.trim().is_empty() {
                     ("—".to_string(), " is-empty")
@@ -62,14 +81,14 @@ pub(crate) fn render_cell(node: &Node) -> String {
                     (value.clone(), "")
                 };
                 format!(
-                    r#"<td class="col-mono"><span class="cell-mono{extra_class}" data-node="{id}" data-value="{raw}"{edit_attr}>{display}</span></td>"#,
+                    r#"<td class="col-mono"><span class="cell-mono{extra_class}{disabled_class}" data-node="{id}" data-value="{raw}"{edit_attr}{aria_disabled}>{display}</span></td>"#,
                     id = escape_html(&node.id),
                     raw = escape_html(&value),
                     display = escape_html(&display)
                 )
             } else {
                 format!(
-                    r#"<td class="col-text"><span class="cell-title" data-node="{id}" data-value="{raw}"{edit_attr}>{value}</span></td>"#,
+                    r#"<td class="col-text"><span class="cell-title{disabled_class}" data-node="{id}" data-value="{raw}"{edit_attr}{aria_disabled}>{value}</span></td>"#,
                     id = escape_html(&node.id),
                     raw = escape_html(&value),
                     value = escape_html(&value)
@@ -204,8 +223,9 @@ pub(crate) fn render_table(node: &Node) -> String {
                     } else {
                         " disabled"
                     };
+                    let action_attr = declared_action_attr(header, Action::Click);
                     format!(
-                        r#"<button class="th-btn" type="button" data-node="{}"{disabled}><span>{}</span>{}</button>"#,
+                        r#"<button class="th-btn" type="button"{action_attr} data-node="{}"{disabled}><span>{}</span>{}</button>"#,
                         escape_html(&header.id),
                         escape_html(&header.label),
                         sort_svg(header.value.as_deref())
@@ -263,10 +283,12 @@ pub(crate) fn render_table(node: &Node) -> String {
             } else {
                 format!("--i:{index}")
             };
+            let row_action = preferred_action_attr(row, &[Action::Select, Action::Click]);
             let _ = write!(
                 out,
-                r#"<tr class="{classes}" style="{style}" data-node="{}">"#,
-                escape_html(&row.id)
+                r#"<tr class="{classes}" style="{style}"{row_action} data-node="{}"{aria_disabled}>"#,
+                escape_html(&row.id),
+                aria_disabled = aria_disabled(row)
             );
             for &col in &visible {
                 if let Some(cell) = row.children.get(col) {
@@ -305,13 +327,14 @@ pub(crate) fn render_pagination(node: &Node) -> String {
         .unwrap_or(1)
         .clamp(1, pages);
     let disabled = control_disabled(node);
+    let action_attr = preferred_action_attr(node, &[Action::SetValue, Action::Click]);
     let node_id = escape_html(&node.id);
     let mut buttons = String::new();
     let prev = current.saturating_sub(1).max(1);
     let next = (current + 1).min(pages);
     let _ = write!(
         buttons,
-        r#"<button class="trel-page-btn" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{prev}" aria-label="Previous page"{disabled}>{}</button>"#,
+        r#"<button class="trel-page-btn" type="button"{action_attr} data-node="{node_id}" data-trel-arg="{prev}" aria-label="Previous page"{disabled}>{}</button>"#,
         icon_svg("chevron-left", 14)
     );
     for page in 1..=pages {
@@ -327,12 +350,12 @@ pub(crate) fn render_pagination(node: &Node) -> String {
         };
         let _ = write!(
             buttons,
-            r#"<button class="{classes}" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{page}" aria-label="Page {page}"{current_attr}{disabled}>{page}</button>"#
+            r#"<button class="{classes}" type="button"{action_attr} data-node="{node_id}" data-trel-arg="{page}" aria-label="Page {page}"{current_attr}{disabled}>{page}</button>"#
         );
     }
     let _ = write!(
         buttons,
-        r#"<button class="trel-page-btn" type="button" data-node="{node_id}" data-trel-action="set-value" data-trel-arg="{next}" aria-label="Next page"{disabled}>{}</button>"#,
+        r#"<button class="trel-page-btn" type="button"{action_attr} data-node="{node_id}" data-trel-arg="{next}" aria-label="Next page"{disabled}>{}</button>"#,
         icon_svg("chevron-right", 14)
     );
     format!(

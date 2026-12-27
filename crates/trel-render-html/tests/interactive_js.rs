@@ -68,10 +68,98 @@ fn gallery_upload_child_button_has_expected_markup_and_client_behaves_in_node() 
     std::fs::write(&gallery_path, &html).expect("write gallery fixture");
     let _cleanup = TempFile(gallery_path.clone());
 
+    // Renderer fixture: disabled/undeclared-looking controls never emit request hooks,
+    // disabled Upload has no picker/tabindex, and fractional rating 2.5 tabs to star 2.
+    let mut disabled_upload = trel_core::Node::new(
+        "upload-disabled",
+        trel_core::Role::Upload,
+        "Disabled upload",
+    )
+    .actions(&[Action::Drag, Action::Click])
+    .enabled(false);
+    disabled_upload.description = Some("CSV or JSON".into());
+    let mut disabled_tag =
+        trel_core::Node::new("tag-disabled", trel_core::Role::TagInput, "Locked labels")
+            .value("alpha, beta")
+            .action(Action::SetText)
+            .enabled(false);
+    disabled_tag.description = Some("Add label".into());
+    let undeclared_tag =
+        trel_core::Node::new("tag-undeclared", trel_core::Role::TagInput, "Static labels")
+            .value("alpha, beta");
+    let mut half_rating = trel_core::Node::new("rating-half", trel_core::Role::Rating, "Half")
+        .value("2.5")
+        .action(Action::SetValue);
+    half_rating.description = Some("Rounded".into());
+    let disabled_rating =
+        trel_core::Node::new("rating-disabled", trel_core::Role::Rating, "Locked rating")
+            .value("3")
+            .action(Action::SetValue)
+            .enabled(false);
+    let disabled_button =
+        trel_core::Node::new("btn-disabled", trel_core::Role::Button, "Disabled action")
+            .action(Action::Click)
+            .enabled(false);
+    let plain_button = trel_core::Node::new("btn-plain", trel_core::Role::Button, "Plain");
+    let plain_input =
+        trel_core::Node::new("input-plain", trel_core::Role::TextInput, "Plain input")
+            .value("plain");
+    let disabled_input =
+        trel_core::Node::new("input-disabled", trel_core::Role::TextInput, "Locked input")
+            .value("locked")
+            .action(Action::SetText)
+            .enabled(false);
+    let plain_slider =
+        trel_core::Node::new("slider-plain", trel_core::Role::Slider, "Plain slider")
+            .value("10")
+            .description("suffix=%");
+    let plain_row = trel_core::Node::new("row-plain", trel_core::Role::Row, "Plain row");
+    let disabled_row = trel_core::Node::new("row-disabled", trel_core::Role::Row, "Locked row")
+        .action(Action::Select)
+        .enabled(false);
+    let selectable_row = trel_core::Node::new("row-select", trel_core::Role::Row, "Selectable row")
+        .action(Action::Select);
+
+    let fixture_tree = trel_core::SemanticTree::new(
+        trel_core::Node::new("app", trel_core::Role::Window, "Fixture").child(
+            trel_core::Node::new("screen", trel_core::Role::Screen, "Fixture").children(vec![
+                disabled_upload,
+                disabled_tag,
+                undeclared_tag,
+                half_rating,
+                disabled_rating,
+                disabled_button,
+                plain_button,
+                plain_input,
+                disabled_input,
+                plain_slider,
+                plain_row,
+                disabled_row,
+                selectable_row,
+            ]),
+        ),
+    );
+    let fixture_html = render_document(
+        &fixture_tree,
+        &RenderOptions {
+            interactive: true,
+            ..RenderOptions::default()
+        },
+    );
+    let fixture_path = std::env::temp_dir().join(format!(
+        "trel-render-html-js-fixture-{}-{}.html",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&fixture_path, &fixture_html).expect("write JS fixture");
+    let _fixture_cleanup = TempFile(fixture_path.clone());
+
     let output = match Command::new("node")
         .arg(&harness)
         .arg("--gallery")
         .arg(&gallery_path)
+        .arg("--fixture")
+        .arg(&fixture_path)
         .output()
     {
         Ok(output) => output,
