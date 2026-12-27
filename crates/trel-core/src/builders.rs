@@ -2450,7 +2450,9 @@ impl MultiSelectBuilder {
     }
 
     pub fn on_select(mut self) -> Self {
-        self.core.node = self.core.node.action(Action::SetValue);
+        // The collapsed trigger opens the option list with a click action, matching
+        // `render_multi_select`; option toggles remain on the checkbox children.
+        self.core.node = self.core.node.action(Action::Click);
         self
     }
 }
@@ -3078,5 +3080,22 @@ mod tests {
             .try_build()
             .unwrap_err();
         assert_eq!(invalid[0].code(), "props/invalid-value");
+
+        let multi = MultiSelectBuilder::new("multi", "Priority")
+            .hint("Pick priorities")
+            .expanded(false)
+            .required(true)
+            .on_select()
+            .child(
+                CheckboxBuilder::new("multi/high", "High")
+                    .checked(true)
+                    .on_click(),
+            )
+            .try_build()
+            .unwrap();
+        assert_eq!(multi.actions, vec![Action::Click]);
+        assert_eq!(multi.state.expanded, Some(false));
+        assert_eq!(multi.description.as_deref(), Some("Pick priorities"));
+        assert!(multi.validate_props().is_empty());
     }
 }

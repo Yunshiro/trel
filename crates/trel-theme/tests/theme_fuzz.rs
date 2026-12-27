@@ -23,6 +23,20 @@ fn assert_css_is_safe(theme: &Theme) {
         assert!(!css.contains("<"), "accepted CSS contains `<`: {css}");
         assert!(!css.contains(">"), "accepted CSS contains `>`: {css}");
         assert!(!css.contains("url("), "accepted CSS contains url(: {css}");
+        for forbidden in [
+            "image-set(",
+            "-webkit-image-set(",
+            "cross-fade(",
+            "image(",
+            "src(",
+            "://",
+            "//",
+        ] {
+            assert!(
+                !css.contains(forbidden),
+                "accepted CSS contains `{forbidden}`: {css}"
+            );
+        }
         let body = css
             .split_once("{\n")
             .expect("css block opening")

@@ -4,9 +4,10 @@ use crate::{
 };
 use trel_core::{
     validate_tree_props, Action, BadgeBuilder, ButtonBuilder, CellBuilder, CheckboxBuilder,
-    ColumnHeaderBuilder, ComboboxBuilder, DialogBuilder, GridBuilder, IconButtonBuilder, Node,
-    NodeState, Origin, PaddingBuilder, Role, RowBuilder, SemanticTree, SortDirection, StackBuilder,
-    SwitchBuilder, TableBuilder, TextInputBuilder, TextareaBuilder, ToastBuilder,
+    ColumnHeaderBuilder, ComboboxBuilder, DialogBuilder, GridBuilder, IconButtonBuilder,
+    MultiSelectBuilder, Node, NodeState, Origin, PaddingBuilder, Role, RowBuilder, SemanticTree,
+    SortDirection, StackBuilder, SwitchBuilder, TableBuilder, TextInputBuilder, TextareaBuilder,
+    ToastBuilder,
 };
 
 fn node(id: &str, role: Role, label: &str) -> Node {
@@ -1410,6 +1411,31 @@ border_color = "#B45309"
 }
 
 #[test]
+fn multiselect_builder_on_select_renders_clickable_collapsed_trigger() {
+    let multi = MultiSelectBuilder::new("multi", "Priority")
+        .expanded(false)
+        .on_select()
+        .child(
+            CheckboxBuilder::new("multi/high", "High")
+                .checked(true)
+                .on_click(),
+        )
+        .try_build()
+        .unwrap();
+    assert_eq!(multi.actions, vec![Action::Click]);
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(node("screen", Role::Screen, "Demo").child(multi)),
+    );
+    assert!(validate_tree_props(&tree).is_empty());
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains(
+        r#"data-node="multi" data-trel-action="click" aria-labelledby="n-multi-label" aria-haspopup="listbox" aria-expanded="false""#
+    ));
+    assert!(html.contains(r#"data-selected-count="1""#));
+    assert!(html.contains(r#"<span class="select-value">High</span>"#));
+}
+
+#[test]
 fn base_stylesheet_uses_theme_variables_instead_of_literal_colors() {
     let css = crate::css::BASE_CSS;
     assert!(!css.contains("rgba("));
@@ -1435,6 +1461,39 @@ fn base_stylesheet_uses_theme_variables_instead_of_literal_colors() {
         }
     }
     assert!(seen > 50, "expected base CSS to reference theme variables");
+    // Layout spacing uses the --space-* scale (including padding/margin optical
+    // offsets expressed as calc over tokens), never hardcoded pixel values.
+    for property in [
+        "gap:",
+        "row-gap:",
+        "column-gap:",
+        "padding:",
+        "padding-top:",
+        "padding-right:",
+        "padding-bottom:",
+        "padding-left:",
+        "margin:",
+        "margin-top:",
+        "margin-right:",
+        "margin-bottom:",
+        "margin-left:",
+    ] {
+        for (index, _) in css.match_indices(property) {
+            let after = &css[index + property.len()..];
+            let value = after.split([';', '}']).next().unwrap_or("").trim();
+            assert!(
+                !value.contains("px"),
+                "hardcoded spacing `{property} {value}` in base CSS"
+            );
+            let zero_or_auto = value
+                .split_whitespace()
+                .all(|part| matches!(part, "0" | "auto"));
+            assert!(
+                zero_or_auto || value.contains("var(--space-"),
+                "spacing `{property} {value}` must use a --space-* token"
+            );
+        }
+    }
     // Shadows and radii tokenized by important hardcoded usages are present.
     for needle in [
         "var(--scrim)",

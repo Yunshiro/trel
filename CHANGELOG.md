@@ -164,7 +164,8 @@ All notable changes to this project are documented in this file.
   restores remote Google Fonts links. Remote font links are off by default so
   rendered previews are fully self-contained.
 - CLI `trel preview --theme-file <path>` overrides `app.theme` for both static and
-  `--serve` previews (relative paths resolve against the project directory);
+  `--serve` previews (same project-relative `.toml` rules as `app.theme`:
+  relative to the project directory, no absolute paths/backslashes/`..`);
   `--theme` validates `light`/`dark`/`auto`, where `dark` activates the selected
   theme's dark tokens and `auto` emits both sets behind
   `@media (prefers-color-scheme: dark)` with `<meta name="color-scheme" content="light dark">`.
@@ -283,6 +284,24 @@ All notable changes to this project are documented in this file.
   frame snapshots are rejected atomically. The previous README claim that
   `--compact` avoids the 1 MiB protocol line limit was corrected: compact only
   omits older tree snapshots while large restores now use chunked uploads.
+- Theme CSS validation now rejects resource-loading functions (`image-set()`,
+  `-webkit-image-set()`, `cross-fade()`, `image()`, `src()`, `url()`,
+  `expression()`), `@import` and remote/protocol-relative URLs (`://`, `//`) in
+  any case or whitespace variant across tokens, `[css]`/`[dark.css]` and
+  `[component.*]`/`[dark.component.*]`, preventing previews from fetching remote
+  resources.
+- Renderer built-in stylesheet gaps, paddings and margins now resolve through
+  the `--space-*` theme scale instead of hardcoded pixels; optional `space.xxs`
+  (2px), `space.2xl` (32px) and `space.3xl` (48px) steps were added with built-in
+  defaults so existing standalone themes stay valid and dark overrides inherit.
+- `MultiSelectBuilder::on_select()` now adds `Action::Click` (matching the
+  collapsed trigger and schema) so built collapsed multi-selects render an
+  interactive `data-trel-action="click"` trigger.
+- `trel preview --theme-file` now enforces the same project-relative `.toml`
+  path restrictions as `app.theme` (no absolute paths, drive/scheme prefixes,
+  backslashes, `.`/`..` components, non-`.toml` names or symlink escapes);
+  `trel catalog theme`, README, CHANGELOG and `trel explain TREL-SPEC-0013`
+  document the shared rule.
 - HTML preview now emits escaped `data-node` attributes on all rendered
   component nodes (including rows, headings, text, status, spacer, separator,
   toolbar, tables and non-sortable table headers), and escapes drawer/dialog

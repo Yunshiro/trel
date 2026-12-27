@@ -824,6 +824,11 @@ fn load_project_theme_path(project: &Path) -> Result<Option<String>, String> {
 /// on top of the selected light tokens; `--theme auto` emits both sets plus a
 /// `prefers-color-scheme` media query. Both the light and dark sets come from the
 /// loaded theme (custom `[dark.*]` tokens, or the built-in dark fallback).
+///
+/// `--theme-file` follows the same project-relative `.toml` path rules as
+/// `app.theme` (`trel_spec::load_theme_file`): absolute paths, drive/scheme
+/// prefixes, backslashes, `.`/`..` components, non-`.toml` files and symlink
+/// escapes outside the project are rejected.
 fn load_preview_theme(
     project: &Path,
     theme_file: Option<&Path>,
@@ -839,14 +844,13 @@ fn load_preview_theme(
         ThemeSource::Builtin => Ok(None),
         ThemeSource::Project(relative) => trel_spec::load_theme_file(project, &relative).map(Some),
         ThemeSource::File(path) => {
-            let resolved = if path.is_absolute() {
-                path
-            } else {
-                project.join(path)
-            };
-            trel_theme::Theme::from_file(&resolved)
-                .map(Some)
-                .map_err(|error| format!("invalid theme file `{}`: {error}", resolved.display()))
+            let relative = path.to_str().ok_or_else(|| {
+                format!(
+                    "theme path `{}` must be valid UTF-8 and project-relative",
+                    path.display()
+                )
+            })?;
+            trel_spec::load_theme_file(project, relative).map(Some)
         }
     }
 }
@@ -1905,6 +1909,60 @@ mod theme_tests {
         let error =
             load_preview_theme(&project, Some(Path::new("themes/broken.toml")), None).unwrap_err();
         assert!(error.contains("invalid color"));
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn theme_file_uses_same_project_relative_rules_as_app_theme() {
+        let project = temp_project("path-rules");
+        std::fs::create_dir_all(project.join("themes")).unwrap();
+        std::fs::write(
+            project.join("app.toml"),
+            include_str!("../../../examples/tasks/app.toml").replace(
+                "theme   = \"design/tokens.toml\"",
+                "theme   = \"themes/custom.toml\"",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("themes/custom.toml"),
+            "extends = \"light\"\n[color]\ncanvas = \"#111111\"\n",
+        )
+        .unwrap();
+        // A project-relative nested path works for --theme-file.
+        let theme = load_preview_theme(
+            &project,
+            Some(Path::new("themes/custom.toml")),
+            Some("light"),
+        )
+        .unwrap()
+        .expect("relative theme file must load");
+        assert_eq!(theme.get("--bg-canvas"), Some("#111111"));
+
+        let absolute = project.join("themes/custom.toml");
+        let bad_paths = [
+            PathBuf::from("../outside.toml"),
+            PathBuf::from("themes/../themes/custom.toml"),
+            PathBuf::from("./themes/custom.toml"),
+            PathBuf::from("themes\\custom.toml"),
+            PathBuf::from("/etc/trel-theme.toml"),
+            PathBuf::from("themes/custom.json"),
+            PathBuf::from(""),
+            absolute,
+        ];
+        for path in &bad_paths {
+            let error =
+                load_preview_theme(&project, Some(path.as_path()), Some("light")).expect_err(
+                    &format!("--theme-file `{}` must be rejected", path.display()),
+                );
+            assert!(
+                error.contains("theme path")
+                    || error.contains("relative")
+                    || error.contains("separators"),
+                "unexpected error for `{}`: {error}",
+                path.display()
+            );
+        }
         let _ = std::fs::remove_dir_all(&project);
     }
 }

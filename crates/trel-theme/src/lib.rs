@@ -18,8 +18,9 @@
 //! - `[component.<key>] property = "value"` emits safe component-level overrides for
 //!   a whitelisted component selector (`[dark.component.<key>]` for dark mode).
 //!   Keys and properties are validated against [`COMPONENT_TARGETS`] and
-//!   [`COMPONENT_PROPERTIES`], and values reject URLs, markup, comments and
-//!   declaration-breaking characters.
+//!   [`COMPONENT_PROPERTIES`], and values reject resource-loading CSS functions,
+//!   remote/protocol-relative URLs, markup, comments and declaration-breaking
+//!   characters.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -54,11 +55,14 @@ pub const FONT_MONO: &str = "'Geist Mono', ui-monospace, 'SF Mono', 'Menlo', 'Co
 pub const RADIUS_SM: &str = "6px";
 pub const RADIUS_MD: &str = "8px";
 pub const RADIUS_LG: &str = "12px";
+pub const SPACE_XXS: &str = "2px";
 pub const SPACE_XS: &str = "4px";
 pub const SPACE_SM: &str = "8px";
 pub const SPACE_MD: &str = "12px";
 pub const SPACE_LG: &str = "16px";
 pub const SPACE_XL: &str = "24px";
+pub const SPACE_2XL: &str = "32px";
+pub const SPACE_3XL: &str = "48px";
 pub const SHADOW_WHISPER: &str = "0 1px 2px rgba(0, 0, 0, 0.03)";
 pub const SHADOW_DIALOG: &str = "0 1px 2px rgba(0, 0, 0, 0.03), 0 16px 40px rgba(23, 23, 23, 0.08)";
 pub const FOCUS_HALO: &str = "0 0 0 3px rgba(23, 23, 23, 0.08)";
@@ -280,11 +284,35 @@ const TOKEN_SPECS: &[TokenSpec] = &[
     required_pixels("radius", "sm", "--radius-sm", RADIUS_SM),
     required_pixels("radius", "md", "--radius-md", RADIUS_MD),
     required_pixels("radius", "lg", "--radius-lg", RADIUS_LG),
+    optional(
+        "space",
+        "xxs",
+        "--space-xxs",
+        TokenKind::Pixels,
+        SPACE_XXS,
+        SPACE_XXS,
+    ),
     required_pixels("space", "xs", "--space-xs", SPACE_XS),
     required_pixels("space", "sm", "--space-sm", SPACE_SM),
     required_pixels("space", "md", "--space-md", SPACE_MD),
     required_pixels("space", "lg", "--space-lg", SPACE_LG),
     required_pixels("space", "xl", "--space-xl", SPACE_XL),
+    optional(
+        "space",
+        "2xl",
+        "--space-2xl",
+        TokenKind::Pixels,
+        SPACE_2XL,
+        SPACE_2XL,
+    ),
+    optional(
+        "space",
+        "3xl",
+        "--space-3xl",
+        TokenKind::Pixels,
+        SPACE_3XL,
+        SPACE_3XL,
+    ),
     required_shadow(
         "whisper",
         "--shadow-whisper",
@@ -857,7 +885,7 @@ fn is_hex_color(value: &str) -> bool {
     matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Rejects values that could break out of a CSS declaration or pull in remote resources.
+/// Rejects values that could break out of a CSS declaration or load remote/local resources.
 fn is_safe_css_value(value: &str) -> bool {
     if value.trim().is_empty() {
         return false;
@@ -869,12 +897,32 @@ fn is_safe_css_value(value: &str) -> bool {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    !(lower.contains("/*")
-        || lower.contains("*/")
-        || lower.contains("url(")
-        || lower.contains("expression(")
-        || lower.contains("@import")
-        || lower.contains("javascript:"))
+    if lower.contains("/*") || lower.contains("*/") {
+        return false;
+    }
+    // Whitespace and case cannot be used to hide a resource-loading function or
+    // scheme (`IMAGE-SET (`, `@ import`, `url (`). Backslashes were already rejected,
+    // so CSS escape sequences cannot reconstruct these tokens either.
+    let compact: String = lower
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .collect();
+    const BLOCKED: &[&str] = &[
+        "url(",
+        "image-set(",
+        "-webkit-image-set(",
+        "cross-fade(",
+        "image(",
+        "src(",
+        "expression(",
+        "@import",
+        "javascript:",
+        "vbscript:",
+        "data:",
+        "://",
+        "//",
+    ];
+    !BLOCKED.iter().any(|needle| compact.contains(needle))
 }
 
 fn is_custom_var_name(name: &str) -> bool {
@@ -917,7 +965,9 @@ fn expected_for_kind(kind: TokenKind) -> &'static str {
         TokenKind::Pixels => "a non-negative integer (pixels)",
         TokenKind::Duration => "a non-negative integer (milliseconds)",
         TokenKind::Number => "a non-negative integer",
-        TokenKind::CssValue => "a safe CSS value (no url(), comments, markup or `;`)",
+        TokenKind::CssValue => {
+            "a safe CSS value (no resource-loading functions/URLs, comments, markup or `;`)"
+        }
     }
 }
 
@@ -1050,7 +1100,7 @@ fn parse_css_table(
             diagnostics.push(ThemeDiagnostic::new(
                 pointer,
                 format!("unsafe or empty value for custom variable `{name}`"),
-                "a safe CSS value (no url(), comments, markup or `;`)",
+                "a safe CSS value (no resource-loading functions/URLs, comments, markup or `;`)",
             ));
             continue;
         }
@@ -1115,7 +1165,7 @@ fn parse_component_table(
                     format!(
                         "unsafe or empty value for component property `{component}.{property_key}`"
                     ),
-                    "a safe CSS value (no url(), comments, markup or `;`)",
+                    "a safe CSS value (no resource-loading functions/URLs, comments, markup or `;`)",
                 ));
                 continue;
             }
@@ -1405,7 +1455,12 @@ mod tests {
             "--radius-sm: 6px",
             "--radius-md: 8px",
             "--radius-lg: 12px",
+            "--space-xxs: 2px",
+            "--space-xs: 4px",
             "--space-md: 12px",
+            "--space-xl: 24px",
+            "--space-2xl: 32px",
+            "--space-3xl: 48px",
             "--motion-duration-fast: 150ms",
             "--scrim: rgba(23, 23, 23, 0.32)",
         ] {
@@ -1670,6 +1725,8 @@ background = "#33AAFF"
 
     #[test]
     fn unsafe_extension_values_are_rejected() {
+        // See `resource_loading_css_values_are_rejected_with_case_and_whitespace_variants`
+        // for the broader resource-loading function matrix.
         let error = Theme::from_toml(
             r##"
 extends = "light"
@@ -1707,6 +1764,119 @@ border_color = 12
             "extends = \"light\"\n[component.button]\nbackground = \"red; display: none\"\n"
         )
         .is_err());
+    }
+
+    #[test]
+    fn resource_loading_css_values_are_rejected_with_case_and_whitespace_variants() {
+        let blocked = [
+            "image-set(\"https://evil.example/track.png\" 1x)",
+            "IMAGE-SET(\"https://evil.example/track.png\" 1x)",
+            "image-set (\"https://evil.example/track.png\" 1x)",
+            "-webkit-image-set(\"https://evil.example/track.png\" 1x)",
+            "-WEBKIT-IMAGE-SET (\"https://evil.example/track.png\" 1x)",
+            "cross-fade(url(a), url(b), 50%)",
+            "CROSS-FADE (linear-gradient(red, blue) 50%, none)",
+            "image(\"relative.png\")",
+            "IMAGE (\"relative.png\")",
+            "src(\"local.woff2\")",
+            "SRC (\"https://evil.example/font.woff2\")",
+            "url(https://evil.example/x)",
+            "URL (https://evil.example/x)",
+            "image-set(\"//evil.example/track.png\" 1x)",
+            "\"https://evil.example/track.png\"",
+            "\"//evil.example/track.png\"",
+            "expression(alert(1))",
+            "EXPRESSION (alert(1))",
+            "@import \"https://evil.example/x.css\"",
+            "@ import \"x.css\"",
+            "JAVASCRIPT:alert(1)",
+            "image-set(\"data:image/png;base64,AAAA\" 1x)",
+            "\\75 rl(https://evil.example/x)",
+            "image-set/*x*/(\"local.png\" 1x)",
+        ];
+        for value in blocked {
+            assert!(
+                !is_safe_css_value(value),
+                "accepted resource-loading CSS value `{value}`"
+            );
+        }
+        let allowed = [
+            "linear-gradient(90deg, #000 0%, #fff 100%)",
+            "'Geist', 'Noto Sans SC', sans-serif",
+            "cubic-bezier(0.2, 0.8, 0.2, 1)",
+            "rgba(23, 23, 23, 0.08)",
+            "0 1px 2px rgba(0, 0, 0, 0.03), 0 16px 40px rgba(23, 23, 23, 0.08)",
+            "clamp(2.25rem, 5.5vw, 4rem)",
+            "calc(var(--space-sm) + 1px)",
+            "#FFFFFF",
+        ];
+        for value in allowed {
+            assert!(
+                is_safe_css_value(value),
+                "rejected safe CSS value `{value}`"
+            );
+        }
+
+        let error = Theme::from_toml(
+            r##"
+extends = "light"
+[css]
+tracking = "image-set(\"https://evil.example/track.png\" 1x)"
+[component.button]
+background = "image-set (\"https://evil.example/track.png\" 1x)"
+shadow = "cross-fade(linear-gradient(red, blue) 50%, none)"
+[dark.css]
+dark_tracking = "src(\"local.woff2\")"
+[dark.component.button]
+background = "image(\"local.png\")"
+"##,
+        )
+        .unwrap_err();
+        let has = |pointer: &str| {
+            error
+                .diagnostics
+                .iter()
+                .any(|diag| diag.pointer == pointer && diag.message.contains("unsafe"))
+        };
+        assert!(has("/css/tracking"));
+        assert!(has("/component/button/background"));
+        assert!(has("/component/button/shadow"));
+        assert!(has("/dark/css/dark_tracking"));
+        assert!(has("/dark/component/button/background"));
+        assert!(Theme::from_toml(
+            "extends = \"light\"\n[css]\nbad = \"src(https://evil.example/font)\"\n"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn extended_spacing_tokens_are_optional_and_overridable() {
+        // Existing standalone themes with only xs..xl keep loading; the extra steps
+        // inherit built-in defaults.
+        let standalone = Theme::from_toml(EXAMPLE_TOKENS_CORE_ONLY).unwrap();
+        assert_eq!(standalone.get("--space-xxs"), Some("2px"));
+        assert_eq!(standalone.get("--space-2xl"), Some("32px"));
+        assert_eq!(standalone.get("--space-3xl"), Some("48px"));
+
+        let custom = Theme::from_toml(
+            r##"
+extends = "light"
+[space]
+xxs = 3
+"2xl" = 36
+"3xl" = 52
+[dark.space]
+xxs = 5
+"3xl" = 60
+"##,
+        )
+        .unwrap();
+        assert_eq!(custom.get("--space-xxs"), Some("3px"));
+        assert_eq!(custom.get("--space-2xl"), Some("36px"));
+        assert_eq!(custom.get("--space-3xl"), Some("52px"));
+        assert_eq!(custom.get_dark("--space-xxs"), Some("5px"));
+        assert_eq!(custom.get_dark("--space-2xl"), Some("32px"));
+        assert_eq!(custom.get_dark("--space-3xl"), Some("60px"));
     }
 
     #[test]
