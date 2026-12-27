@@ -711,6 +711,25 @@ fn http_respond(
     stream.flush()
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
+fn preview_error_value(code: &str, message: &str) -> Value {
+    json!({ "ok": false, "error": { "code": code, "message": message } })
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn action_response_value(ok: bool, payload: Value, html: Option<String>) -> Value {
+    if ok {
+        json!({
+            "ok": true,
+            "result": payload.get("result").cloned().unwrap_or(Value::Null),
+            "observation": payload.get("observation").cloned().unwrap_or(Value::Null),
+            "html": html,
+        })
+    } else {
+        json!({ "ok": false, "error": payload, "html": html })
+    }
+}
+
 #[cfg(unix)]
 fn preview_json_error(
     stream: &mut std::net::TcpStream,
@@ -718,7 +737,7 @@ fn preview_json_error(
     code: &str,
     message: &str,
 ) -> std::io::Result<()> {
-    let response = json!({ "ok": false, "error": { "code": code, "message": message } });
+    let response = preview_error_value(code, message);
     http_respond(
         stream,
         status,
@@ -947,10 +966,10 @@ fn handle_preview_connection(
             let request: Value = match serde_json::from_slice(&body) {
                 Ok(value) => value,
                 Err(error) => {
-                    let response = json!({
-                        "ok": false,
-                        "error": { "code": "preview/bad-request", "message": format!("invalid JSON: {error}") }
-                    });
+                    let response = preview_error_value(
+                        "preview/bad-request",
+                        &format!("invalid JSON: {error}"),
+                    );
                     return http_respond(
                         &mut stream,
                         "400 Bad Request",
@@ -977,16 +996,7 @@ fn handle_preview_connection(
                 ),
             };
             let html = render_live_html(project, token, theme, direction, lang).ok();
-            let response = if ok {
-                json!({
-                    "ok": true,
-                    "result": payload.get("result").cloned().unwrap_or(Value::Null),
-                    "observation": payload.get("observation").cloned().unwrap_or(Value::Null),
-                    "html": html,
-                })
-            } else {
-                json!({ "ok": false, "error": payload, "html": html })
-            };
+            let response = action_response_value(ok, payload, html);
             http_respond(
                 &mut stream,
                 "200 OK",
@@ -1070,5 +1080,57 @@ fn expect_call(project: &Path, params: Value, json_mode: bool, pretty: bool) -> 
             client::emit_error(&error, pretty);
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod preview_protocol_tests {
+    use super::{action_response_value, preview_error_value};
+    use serde_json::json;
+
+    #[test]
+    fn preview_error_envelope_is_structured() {
+        let value = preview_error_value("preview/unauthorized", "missing or invalid preview token");
+        assert_eq!(
+            value,
+            json!({
+                "ok": false,
+                "error": {
+                    "code": "preview/unauthorized",
+                    "message": "missing or invalid preview token"
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn action_response_envelope_preserves_result_observation_and_html() {
+        let payload = json!({
+            "result": { "ok": true, "effects": [] },
+            "observation": { "rows": 2 }
+        });
+        let value = action_response_value(true, payload, Some("<html>next</html>".to_string()));
+        assert_eq!(
+            value,
+            json!({
+                "ok": true,
+                "result": { "ok": true, "effects": [] },
+                "observation": { "rows": 2 },
+                "html": "<html>next</html>"
+            })
+        );
+    }
+
+    #[test]
+    fn action_response_envelope_reports_errors_and_missing_html() {
+        let error = json!({ "code": "act/unknown-node", "message": "unknown node" });
+        let value = action_response_value(false, error.clone(), None);
+        assert_eq!(value, json!({ "ok": false, "error": error, "html": null }));
+        // A missing html field still serializes explicitly so clients can tell it apart.
+        let ok_value = action_response_value(true, json!({}), None);
+        assert_eq!(
+            ok_value,
+            json!({ "ok": true, "result": null, "observation": null, "html": null })
+        );
     }
 }

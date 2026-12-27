@@ -101,6 +101,19 @@ All notable changes to this project are documented in this file.
   preview server applies 10 second read/write timeouts.
 
 ### Changed
+- Interactive preview client now applies action responses with an incremental
+  DOM morph instead of replacing `document.body.innerHTML`, preserving focus,
+  caret/selection, scroll offsets, uncommitted input values and active inline
+  edits; modal surfaces (`aria-modal` dialogs/alertdialogs and the command
+  palette) now mark background regions `inert`/`aria-hidden`, trap `Tab`, handle
+  `Esc` and restore focus to the opener; added DatePicker grid, Rating and
+  Carousel keyboard navigation plus generic `Enter`/`Space` activation for
+  non-native controls and previously unhandled buttons (sort headers, tabs,
+  breadcrumbs, chips, nav items); failed/non-JSON/timed-out requests now show a
+  structured error bar without discarding page state, with ordered request
+  sequencing.
+- Protocol response envelopes for preview errors and `/action` results are
+  built by shared helpers with cross-platform unit tests.
 - `trel new` now pins the `trel` dependency to the CLI's release version by
   default (`trel = "0.1.0"`); use `--trel-path` for local development.
 - Declared MSRV raised from 1.80 to 1.85 to match the locked dependency tree.

@@ -572,6 +572,9 @@ td.col-action, th.col-action { width: 1%; text-align: right; white-space: nowrap
   bottom: 84px;
   transform: translateX(-50%);
   z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   max-width: min(520px, calc(100vw - 32px));
   padding: 10px 14px;
   background: var(--ink-primary);
@@ -582,6 +585,14 @@ td.col-action, th.col-action { width: 1%; text-align: right; white-space: nowrap
   line-height: 1.5;
   box-shadow: 0 8px 24px rgba(23, 23, 23, 0.16);
 }
+.live-error-code {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.72;
+}
+.live-error-message { overflow-wrap: anywhere; }
 
 /* ---- Switch / Radio / standalone Checkbox ------------------------------------------- */
 .choice { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
