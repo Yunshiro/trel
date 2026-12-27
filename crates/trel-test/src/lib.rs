@@ -114,6 +114,49 @@ impl TestApp {
         self
     }
 
+    pub fn try_redo(&mut self) -> Result<Value, UserError> {
+        self.session.redo().map(|report| report.result)
+    }
+
+    pub fn redo(&mut self) -> &mut Self {
+        if let Err(error) = self.session.redo() {
+            panic!("redo failed: {error}");
+        }
+        self
+    }
+
+    pub fn try_signal(&mut self, name: &str, payload: Value) -> Result<Value, UserError> {
+        self.session
+            .signal(name, payload)
+            .map(|report| report.result)
+    }
+
+    pub fn signal(&mut self, name: &str, payload: Value) -> &mut Self {
+        if let Err(error) = self.session.signal(name, payload) {
+            panic!("signal `{name}` failed: {error}");
+        }
+        self
+    }
+
+    pub fn export_checkpoint(&self) -> trel_runtime::SessionCheckpoint {
+        self.session.export_checkpoint()
+    }
+
+    pub fn restore_checkpoint(
+        &mut self,
+        checkpoint: trel_runtime::SessionCheckpoint,
+    ) -> Result<(), UserError> {
+        self.session.restore_checkpoint(checkpoint)
+    }
+
+    pub fn from_checkpoint<A: AppInit>(
+        checkpoint: trel_runtime::SessionCheckpoint,
+    ) -> Result<Self, UserError> {
+        let session =
+            Session::from_checkpoint(checkpoint, |cx| Box::new(A::init(cx)) as Box<dyn App>)?;
+        Ok(Self { session })
+    }
+
     /// Advances the virtual clock through all pending timers until the session is idle.
     pub fn wait(&mut self) -> &mut Self {
         if let Err(error) = self.session.wait() {

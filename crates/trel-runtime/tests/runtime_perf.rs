@@ -265,6 +265,53 @@ fn ignored_scale_benchmark() {
 }
 
 #[test]
+fn scale_checkpoint_roundtrip_and_redo_stay_deterministic() {
+    let rows = 300usize;
+    let mut original = scale_session(rows);
+    for i in 0..40 {
+        original
+            .invoke(
+                "update_row",
+                json!({ "index": (i * 17) % rows, "title": format!("Checkpoint {i}") }),
+            )
+            .unwrap();
+    }
+    for _ in 0..5 {
+        original.undo().unwrap();
+    }
+    assert_eq!(original.redo_depth(), 5);
+
+    let checkpoint = original.export_checkpoint();
+    let json = serde_json::to_string(&checkpoint).unwrap();
+    let decoded: SessionCheckpoint = serde_json::from_str(&json).unwrap();
+    let mut restored = Session::from_checkpoint(decoded, |_| ScaleApp::new(rows)).unwrap();
+    assert_eq!(restored.state_hash(), original.state_hash());
+    assert_eq!(restored.tree_json(), original.tree_json());
+    assert_eq!(restored.log(), original.log());
+
+    let cont = |s: &mut Session<ScaleApp>| {
+        s.redo().unwrap();
+        s.redo().unwrap();
+        s.invoke(
+            "update_row",
+            json!({ "index": 42, "title": "After restore" }),
+        )
+        .unwrap();
+        s.undo().unwrap();
+        s.redo().unwrap();
+        s.undo().unwrap();
+    };
+    cont(&mut original);
+    cont(&mut restored);
+    assert_eq!(restored.state_hash(), original.state_hash());
+    assert_eq!(restored.tree_json(), original.tree_json());
+    assert_eq!(restored.log(), original.log());
+    assert_eq!(restored.rev(), original.rev());
+    assert_eq!(restored.redo_depth(), original.redo_depth());
+    assert_eq!(restored.undo_depth(), original.undo_depth());
+}
+
+#[test]
 fn tree_diff_collapses_inherited_enabled_changes() {
     let before = SemanticTree::new(Node::new("root", Role::Window, "A").child(Node::new(
         "child",

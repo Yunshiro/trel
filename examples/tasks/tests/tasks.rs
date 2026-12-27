@@ -277,6 +277,36 @@ fn same_seed_replays_to_the_same_hash_and_tree(app: &mut TestApp) {
 }
 
 #[trel::test(screen = "Tasks", seed = 7)]
+fn checkpoint_and_redo_continue_identically(app: &mut TestApp) {
+    let created = app.invoke("tasks_create", json!({ "title": "Checkpointed task" }));
+    let id = created["id"].as_str().unwrap().to_string();
+    app.undo();
+    assert_eq!(app.session().redo_depth(), 1);
+
+    let checkpoint = app.export_checkpoint();
+    let mut restored = TestApp::from_checkpoint::<TasksTestApp>(checkpoint).unwrap();
+    assert_eq!(restored.state_hash(), app.state_hash());
+    assert_eq!(restored.tree_json(), app.tree_json());
+    assert_eq!(restored.session().log(), app.session().log());
+
+    app.redo();
+    restored.redo();
+    app.expect_state(&format!(r#"tasks.items | any(.id == "{id}")"#));
+    restored.expect_state(&format!(r#"tasks.items | any(.id == "{id}")"#));
+
+    // Host signals are logged and deterministic on the generated app too.
+    app.signal("host.ready", json!({ "n": 1 }));
+    restored.signal("host.ready", json!({ "n": 1 }));
+    let left = app.invoke("tasks_create", json!({ "title": "After restore" }));
+    let right = restored.invoke("tasks_create", json!({ "title": "After restore" }));
+    assert_eq!(left, right);
+    assert_eq!(restored.state_hash(), app.state_hash());
+    assert_eq!(restored.tree_json(), app.tree_json());
+    assert_eq!(restored.session().rev(), app.session().rev());
+    assert_eq!(restored.session().log(), app.session().log());
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
 fn tree_filters_and_budget_truncation_work(app: &mut TestApp) {
     let rows = app
         .session()

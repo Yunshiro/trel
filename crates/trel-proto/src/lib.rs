@@ -446,6 +446,49 @@ fn dispatch<A: App>(
             let report = session.undo()?;
             Ok(DispatchOut::Reply(report.payload_json()))
         }
+        "redo" => {
+            let report = session.redo()?;
+            Ok(DispatchOut::Reply(report.payload_json()))
+        }
+        "signal" => {
+            let name = str_param(params, "name")?;
+            let payload = params.get("payload").cloned().unwrap_or_else(|| json!({}));
+            let report = session.signal(name, payload)?;
+            Ok(DispatchOut::Reply(report.payload_json()))
+        }
+        "checkpoint" => {
+            let history = params
+                .get("history")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let checkpoint = if history {
+                session.export_checkpoint()
+            } else {
+                session.export_checkpoint_compact()
+            };
+            let value = serde_json::to_value(checkpoint).map_err(|error| {
+                UserError::new(
+                    "checkpoint/io",
+                    format!("cannot serialize checkpoint: {error}"),
+                )
+            })?;
+            Ok(DispatchOut::Reply(value))
+        }
+        "restore" => {
+            let value = params.get("checkpoint").cloned().ok_or_else(|| {
+                UserError::invalid_input("missing `checkpoint`").with_field("checkpoint")
+            })?;
+            let checkpoint: trel_runtime::SessionCheckpoint = serde_json::from_value(value)
+                .map_err(|error| {
+                    UserError::new("checkpoint/invalid", format!("invalid checkpoint: {error}"))
+                })?;
+            session.restore_checkpoint(checkpoint)?;
+            Ok(DispatchOut::Reply(json!({
+                "ok": true,
+                "rev": session.rev(),
+                "state_hash": session.state_hash(),
+            })))
+        }
         "shutdown" => Ok(DispatchOut::Shutdown(json!({ "bye": true }))),
         other => Err(UserError::new(
             "protocol/unknown-method",
@@ -456,8 +499,379 @@ fn dispatch<A: App>(
 
 #[cfg(test)]
 mod tests {
-    use super::read_line_bounded;
+    use super::{handle_line, read_line_bounded};
+    use serde_json::{json, Value};
     use std::io::Cursor;
+    use trel_core::*;
+    use trel_runtime::*;
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct ProtoApp {
+        count: i64,
+        last_signal: String,
+    }
+
+    impl ProtoApp {
+        fn new() -> Self {
+            Self {
+                count: 0,
+                last_signal: String::new(),
+            }
+        }
+    }
+
+    impl App for ProtoApp {
+        fn name(&self) -> &'static str {
+            "Proto"
+        }
+
+        fn view(&self) -> SemanticTree {
+            SemanticTree::new(Node::new("app", Role::Window, "Proto").children(vec![
+                Node::new("count", Role::Text, "Count").value(self.count.to_string()),
+                Node::new("button", Role::Button, "Inc").action(Action::Click),
+            ]))
+        }
+
+        fn describe(&self) -> Value {
+            json!({
+                "screen": "Proto",
+                "state": { "count": self.count, "last_signal": self.last_signal }
+            })
+        }
+
+        fn state(&self) -> Value {
+            json!({
+                "proto": { "count": self.count, "last_signal": self.last_signal }
+            })
+        }
+
+        fn snapshot(&self) -> Value {
+            json!({ "count": self.count, "last_signal": self.last_signal })
+        }
+
+        fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
+            let count = snapshot
+                .get("count")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| UserError::internal("snapshot missing count"))?;
+            let last_signal = snapshot
+                .get("last_signal")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| UserError::internal("snapshot missing last_signal"))?
+                .to_string();
+            self.count = count;
+            self.last_signal = last_signal;
+            Ok(())
+        }
+
+        fn capabilities(&self) -> Vec<IntentSpec> {
+            vec![
+                IntentSpec::new("inc", "Increment", "Increment the counter.")
+                    .schema(json!({ "type": "object", "additionalProperties": false }))
+                    .undoable(true),
+                IntentSpec::new("echo_signal", "Echo signal", "Emit a host signal.")
+                    .schema(json!({
+                        "type": "object",
+                        "properties": { "name": { "type": "string" } },
+                        "required": ["name"],
+                        "additionalProperties": false
+                    }))
+                    .undoable(false),
+                IntentSpec::new("loop_signal", "Loop signal", "Emit a self-feeding signal.")
+                    .schema(json!({ "type": "object" }))
+                    .undoable(false),
+            ]
+        }
+
+        fn invoke(
+            &mut self,
+            intent: &str,
+            input: Value,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            match intent {
+                "inc" => {
+                    self.count += 1;
+                    Ok(TransitionOutcome::ok(json!({ "count": self.count })).undoable(true))
+                }
+                "echo_signal" => {
+                    let name = input["name"].as_str().unwrap_or("ping").to_string();
+                    Ok(
+                        TransitionOutcome::ok(json!({ "emitted": name })).with_effect(
+                            Effect::Signal {
+                                name,
+                                payload: json!({ "bump": 2 }),
+                            },
+                        ),
+                    )
+                }
+                "loop_signal" => Ok(TransitionOutcome::ok(json!({ "loop": true })).with_effect(
+                    Effect::Signal {
+                        name: "loop".into(),
+                        payload: Value::Null,
+                    },
+                )),
+                other => Err(UserError::unknown_intent(other)),
+            }
+        }
+
+        fn act(
+            &mut self,
+            node: &str,
+            action: Action,
+            _arg: Option<&str>,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            match (node, action) {
+                ("button", Action::Click) => {
+                    self.count += 1;
+                    Ok(TransitionOutcome::ok(json!({ "count": self.count })).undoable(true))
+                }
+                _ => Err(UserError::action_not_allowed(node, action, &[])),
+            }
+        }
+
+        fn on_event(
+            &mut self,
+            event: HostEvent,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            match event {
+                HostEvent::TimerFired { name } => {
+                    self.last_signal = format!("timer:{name}");
+                    Ok(TransitionOutcome::unit())
+                }
+                HostEvent::Signal { name, payload } => {
+                    if name == "loop" {
+                        return Ok(TransitionOutcome::unit().with_effect(Effect::Signal {
+                            name: "loop".into(),
+                            payload: Value::Null,
+                        }));
+                    }
+                    self.last_signal = name;
+                    self.count += payload["bump"].as_i64().unwrap_or(0);
+                    Ok(TransitionOutcome::unit())
+                }
+            }
+        }
+    }
+
+    fn proto_session() -> Session<ProtoApp> {
+        Session::launch_as(7, Actor::test(), |_| ProtoApp::new())
+    }
+
+    fn call(
+        session: &mut Session<ProtoApp>,
+        token: &str,
+        method: &str,
+        params: Value,
+    ) -> (Value, bool) {
+        let request = json!({
+            "id": 1,
+            "token": token,
+            "method": method,
+            "params": params,
+        });
+        handle_line(session, "secret", &request.to_string())
+    }
+
+    #[test]
+    fn new_methods_reject_missing_or_wrong_tokens_without_side_effects() {
+        let mut session = proto_session();
+        let before_hash = session.state_hash().to_string();
+        let before_rev = session.rev();
+        let cases = [
+            ("checkpoint", json!({})),
+            ("restore", json!({ "checkpoint": {} })),
+            ("signal", json!({ "name": "ping" })),
+            ("redo", json!({})),
+        ];
+        for (method, params) in cases {
+            for request in [
+                json!({ "id": 9, "token": "wrong", "method": method, "params": params }),
+                json!({ "id": 10, "method": method, "params": params }),
+            ] {
+                let (response, shutdown) =
+                    handle_line(&mut session, "secret", &request.to_string());
+                assert_eq!(response["ok"], false, "{method}");
+                assert_eq!(
+                    response["error"]["code"], "protocol/unauthorized",
+                    "{method}"
+                );
+                assert_eq!(response["id"], request["id"]);
+                assert!(!shutdown);
+            }
+        }
+        assert_eq!(session.state_hash(), before_hash);
+        assert_eq!(session.rev(), before_rev);
+        assert!(session.trace(None).is_empty());
+    }
+
+    #[test]
+    fn protocol_dispatches_checkpoint_restore_signal_and_redo() {
+        let mut session = proto_session();
+        let (response, _) = call(&mut session, "secret", "invoke", json!({ "intent": "inc" }));
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["result"]["count"], 1);
+        assert_eq!(session.rev(), 1);
+
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "signal",
+            json!({ "name": "ping", "payload": { "bump": 2 } }),
+        );
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["observation"]["rev"], 2);
+        assert_eq!(session.state()["proto"]["count"], 3);
+        assert_eq!(session.state()["proto"]["last_signal"], "ping");
+        assert_eq!(session.log().last().unwrap().command.label(), "signal:ping");
+
+        let (checkpoint, _) = call(
+            &mut session,
+            "secret",
+            "checkpoint",
+            json!({ "history": false }),
+        );
+        assert_eq!(checkpoint["ok"], true);
+        let checkpoint = checkpoint["result"].clone();
+        assert_eq!(checkpoint["version"], 1);
+        assert_eq!(checkpoint["rev"], 2);
+        assert_eq!(checkpoint["snapshots"].as_array().unwrap().len(), 1);
+        let checkpoint_hash = session.state_hash().to_string();
+
+        let (response, _) = call(&mut session, "secret", "invoke", json!({ "intent": "inc" }));
+        assert_eq!(response["ok"], true);
+        assert_eq!(session.rev(), 3);
+        assert_eq!(session.state()["proto"]["count"], 4);
+
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "restore",
+            json!({ "checkpoint": checkpoint }),
+        );
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["rev"], 2);
+        assert_eq!(session.rev(), 2);
+        assert_eq!(session.state()["proto"]["count"], 3);
+        assert_eq!(session.state_hash(), checkpoint_hash);
+        assert_eq!(session.log().len(), 2);
+
+        let (response, _) = call(&mut session, "secret", "invoke", json!({ "intent": "inc" }));
+        assert_eq!(response["ok"], true);
+        assert_eq!(session.rev(), 3);
+        assert_eq!(session.state()["proto"]["count"], 4);
+
+        let (response, _) = call(&mut session, "secret", "undo", json!({}));
+        assert_eq!(response["ok"], true);
+        assert_eq!(session.rev(), 4);
+        assert_eq!(session.state()["proto"]["count"], 3);
+
+        let (response, _) = call(&mut session, "secret", "redo", json!({}));
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["result"]["redone"], "inc");
+        assert_eq!(session.rev(), 5);
+        assert_eq!(session.state()["proto"]["count"], 4);
+        assert_eq!(session.log().last().unwrap().command.label(), "redo:inc");
+
+        let (response, _) = call(&mut session, "secret", "redo", json!({}));
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "redo/empty");
+    }
+
+    #[test]
+    fn protocol_reports_invalid_signal_and_checkpoint_and_signal_loops() {
+        let mut session = proto_session();
+        let (response, _) = call(&mut session, "secret", "signal", json!({ "name": "" }));
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "name");
+
+        let (response, _) = call(&mut session, "secret", "restore", json!({}));
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "checkpoint");
+
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "restore",
+            json!({ "checkpoint": { "version": 99 } }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "checkpoint/invalid");
+
+        let (checkpoint, _) = call(&mut session, "secret", "checkpoint", json!({}));
+        let mut bad_version = checkpoint["result"].clone();
+        bad_version["version"] = json!(99);
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "restore",
+            json!({ "checkpoint": bad_version }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "checkpoint/version");
+
+        let mut bad_hash = checkpoint["result"].clone();
+        bad_hash["state_hash"] = json!("tampered");
+        let before_hash = session.state_hash().to_string();
+        let before_rev = session.rev();
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "restore",
+            json!({ "checkpoint": bad_hash }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "checkpoint/invalid");
+        assert_eq!(session.state_hash(), before_hash);
+        assert_eq!(session.rev(), before_rev);
+
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "invoke",
+            json!({ "intent": "echo_signal", "input": { "name": "auto" } }),
+        );
+        assert_eq!(response["ok"], true);
+        assert_eq!(session.state()["proto"]["last_signal"], "auto");
+        assert_eq!(session.state()["proto"]["count"], 2);
+        assert_eq!(session.rev(), 2);
+        let trace = session.trace(Some(1));
+        assert_eq!(trace[0].command.label(), "signal:auto");
+        assert!(session.log().iter().any(|entry| {
+            matches!(&entry.command, CommandRecord::Signal { name, .. } if name == "auto")
+        }));
+        assert!(session.log().iter().any(|entry| {
+            matches!(entry.command, CommandRecord::Invoke { .. })
+                && entry
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect.effect, Effect::Signal { .. }))
+        }));
+
+        let before_hash = session.state_hash().to_string();
+        let before_rev = session.rev();
+        let before_log = session.log().len();
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "invoke",
+            json!({ "intent": "loop_signal" }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "runtime/signal-loop");
+        assert_eq!(response["error"]["details"]["limit"], 64);
+        assert_eq!(session.state_hash(), before_hash);
+        assert_eq!(session.rev(), before_rev);
+        assert_eq!(session.log().len(), before_log);
+
+        let (response, _) = call(&mut session, "secret", "missing", json!({}));
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "protocol/unknown-method");
+    }
 
     #[test]
     fn reads_newline_delimited_lines_and_eof() {

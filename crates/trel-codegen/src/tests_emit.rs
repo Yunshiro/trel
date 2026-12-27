@@ -360,6 +360,48 @@ fn generated_operations_replay_deterministically() {
         ));
     }
 
+    // 10. redo after undo
+    if g.create.is_some() {
+        s.push_str(&sub(
+            r#"
+#[test]
+fn generated_redo_after_undo_restores_created_row() {
+    let mut app = TestApp::new::<@alias@>(7);
+    let created = app.invoke(@intent@, @input@);
+    let id = created["id"].as_str().expect("invoke create returns the new id").to_string();
+    app.undo();
+    app.redo();
+    app.expect_state(&format!("@snake@.items | any(.id == \"{id}\")"));
+    assert_eq!(app.session().log().last().unwrap().command.label(), concat!("redo:", @intent@));
+}
+"#,
+            &[
+                ("alias", alias),
+                ("intent", &rs_str(&create_intent)),
+                ("input", &input),
+                ("snake", snake),
+            ],
+        ));
+    }
+
+    // 11. host signals are accepted by the generated event handler
+    s.push_str(&sub(
+        r#"
+#[test]
+fn generated_host_signal_is_logged() {
+    let mut app = TestApp::new::<@alias@>(7);
+    let before = app.session().rev();
+    app.session_mut()
+        .signal("generated.ping", json!({ "n": 1 }))
+        .unwrap();
+    assert_eq!(app.session().rev(), before + 1);
+    let last = app.trace(Some(1)).remove(0);
+    assert_eq!(last.command.label(), "signal:generated.ping");
+}
+"#,
+        &[("alias", alias)],
+    ));
+
     s
 }
 

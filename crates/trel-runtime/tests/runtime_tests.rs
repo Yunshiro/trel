@@ -179,9 +179,13 @@ impl App for CounterApp {
         event: HostEvent,
         _cx: &mut Ctx,
     ) -> Result<TransitionOutcome, UserError> {
-        let HostEvent::TimerFired { name } = event;
-        if name == format!("clear:{}", self.timer_id) {
-            self.toast = None;
+        match event {
+            HostEvent::TimerFired { name } => {
+                if name == format!("clear:{}", self.timer_id) {
+                    self.toast = None;
+                }
+            }
+            HostEvent::Signal { .. } => {}
         }
         Ok(TransitionOutcome::unit())
     }

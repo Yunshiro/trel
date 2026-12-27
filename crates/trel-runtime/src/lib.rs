@@ -11,8 +11,10 @@ pub mod session;
 pub use app::{App, AppInit};
 pub use rng::{Ctx, Principal, Rng};
 pub use session::{
-    CommandRecord, EffectRecord, LogEntry, NodeCheck, OpReport, Session, TreeQuery, WaitReport,
-    MAX_LOG_ENTRIES, MAX_SNAPSHOT_HISTORY,
+    load_checkpoint, CheckpointFrame, CheckpointSnapshot, CommandRecord, EffectRecord, LogEntry,
+    NodeCheck, OpReport, Session, SessionCheckpoint, TimerEntry, TreeQuery, WaitReport,
+    MAX_LOG_ENTRIES, MAX_SIGNAL_HOPS, MAX_SIGNAL_NAME_LEN, MAX_SNAPSHOT_HISTORY, MAX_UNDO_ENTRIES,
+    SESSION_CHECKPOINT_VERSION,
 };
 
 // Re-export the core types most generated code touches through the runtime prelude.

@@ -358,7 +358,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel act <node> <action> [arg]` — semantic action on a node (`click`, `set-text`, `set-value`, `select`)
 - `trel observe --since <rev>` — what changed since a revision
 - `trel expect state '<query>'` / `trel expect node <id> --value V` — assertions
-- `trel trace --last 5`, `trel wait`, `trel undo`, `trel stop`
+- `trel trace --last 5`, `trel wait`, `trel undo`, `trel redo`, `trel signal <name> '<json>'`, `trel checkpoint [--out FILE] [--compact]`, `trel restore FILE`, `trel stop`
 - `trel preview [--out FILE] [--open]` — render the current semantic tree as a self-contained HTML preview (Geist Light design tokens)
 - `trel preview --serve [--port 4173] [--open]` — interactive preview on loopback; clicks and typing drive the live session
 - `trel catalog [topic]`, `trel docs query <term>`, `trel explain <code>`

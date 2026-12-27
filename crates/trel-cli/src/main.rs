@@ -134,6 +134,25 @@ enum Command {
     Wait,
     /// Undo the most recent undoable operation
     Undo,
+    /// Redo the most recently undone operation
+    Redo,
+    /// Inject a named host signal into the running session
+    Signal {
+        name: String,
+        /// JSON payload (default: {})
+        payload: Option<String>,
+    },
+    /// Export a deterministic session checkpoint as JSON (or write it to a file)
+    Checkpoint {
+        /// Write the checkpoint to this file instead of stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Omit older semantic-tree history to keep the checkpoint small
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Restore the running session from a checkpoint JSON file
+    Restore { file: PathBuf },
     /// Stop the running session
     Stop,
     /// Render the current semantic tree as a self-contained HTML preview using the
@@ -464,6 +483,150 @@ fn run(cli: Cli) -> i32 {
             }
             Err(code) => code,
         },
+        Command::Redo => match session_call(&project, "redo", json!({}), pretty) {
+            Ok(payload) => {
+                client::emit(&merge_ok(payload), pretty);
+                0
+            }
+            Err(code) => code,
+        },
+        Command::Signal { name, payload } => {
+            let payload: Value = match payload {
+                None => json!({}),
+                Some(raw) => match serde_json::from_str(&raw) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        client::emit_error(
+                            &json!({
+                                "code": "input/invalid",
+                                "message": format!("payload is not valid JSON: {error}"),
+                                "field": "payload",
+                            }),
+                            pretty,
+                        );
+                        return 1;
+                    }
+                },
+            };
+            match session_call(
+                &project,
+                "signal",
+                json!({ "name": name, "payload": payload }),
+                pretty,
+            ) {
+                Ok(payload) => {
+                    client::emit(&merge_ok(payload), pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Checkpoint { out, compact } => {
+            let params = if compact {
+                json!({ "history": false })
+            } else {
+                json!({})
+            };
+            let checkpoint = match session_call(&project, "checkpoint", params, pretty) {
+                Ok(value) => value,
+                Err(code) => return code,
+            };
+            match out {
+                None => {
+                    client::emit(&merge_ok(checkpoint), pretty);
+                    0
+                }
+                Some(path) => {
+                    if let Some(parent) = path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            if let Err(error) = std::fs::create_dir_all(parent) {
+                                client::emit_error(
+                                    &json!({
+                                        "code": "checkpoint/io",
+                                        "message": format!("cannot create {}: {error}", parent.display()),
+                                    }),
+                                    pretty,
+                                );
+                                return 1;
+                            }
+                        }
+                    }
+                    let text = match serde_json::to_string_pretty(&checkpoint) {
+                        Ok(text) => text,
+                        Err(error) => {
+                            client::emit_error(
+                                &json!({
+                                    "code": "checkpoint/io",
+                                    "message": format!("cannot serialize checkpoint: {error}"),
+                                }),
+                                pretty,
+                            );
+                            return 1;
+                        }
+                    };
+                    if let Err(error) = std::fs::write(&path, &text) {
+                        client::emit_error(
+                            &json!({
+                                "code": "checkpoint/io",
+                                "message": format!("cannot write {}: {error}", path.display()),
+                            }),
+                            pretty,
+                        );
+                        return 1;
+                    }
+                    client::emit(
+                        &json!({
+                            "ok": true,
+                            "out": path.to_string_lossy(),
+                            "bytes": text.len(),
+                            "rev": checkpoint.get("rev").cloned().unwrap_or(Value::Null),
+                        }),
+                        pretty,
+                    );
+                    0
+                }
+            }
+        }
+        Command::Restore { file } => {
+            let text = match std::fs::read_to_string(&file) {
+                Ok(text) => text,
+                Err(error) => {
+                    client::emit_error(
+                        &json!({
+                            "code": "checkpoint/io",
+                            "message": format!("cannot read checkpoint {}: {error}", file.display()),
+                        }),
+                        pretty,
+                    );
+                    return 1;
+                }
+            };
+            let checkpoint: Value = match serde_json::from_str(&text) {
+                Ok(value) => value,
+                Err(error) => {
+                    client::emit_error(
+                        &json!({
+                            "code": "checkpoint/invalid",
+                            "message": format!("invalid checkpoint JSON in {}: {error}", file.display()),
+                        }),
+                        pretty,
+                    );
+                    return 1;
+                }
+            };
+            match session_call(
+                &project,
+                "restore",
+                json!({ "checkpoint": checkpoint }),
+                pretty,
+            ) {
+                Ok(payload) => {
+                    client::emit(&merge_ok(payload), pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
         Command::Explain { code } => match docs::explain_json(&code) {
             Some(rule) => {
                 if json_mode {

@@ -1,8 +1,9 @@
+use serde::{Deserialize, Serialize};
 use trel_core::{Actor, Uuid};
 
 /// Deterministic RNG (SplitMix64). Seeded per session so ids and any random behavior replay
 /// identically.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rng {
     state: u64,
 }
@@ -25,7 +26,7 @@ impl Rng {
 
 /// The caller on whose behalf a transition runs. Capability checks live here so hand-written
 /// hooks can ask `cx.principal().has("tasks.delete")`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Principal {
     id: String,
     caps: Vec<String>,

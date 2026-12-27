@@ -11,10 +11,10 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `crates/trel-render-html` — 语义树 → 自包含 HTML/CSS 渲染器（URL allowlist、交互脚本）；`examples/gallery.rs` 生成画廊与预览
   - `crates/trel-spec` — `app.toml` 解析、校验诊断（`TREL-SPEC-*`）与 `explain` 规则
   - `crates/trel-codegen` — `app.toml` → 可读 Rust、`capabilities.json`、默认测试与规格指纹
-  - `crates/trel-runtime` — `App` trait、确定性 `Session`、虚拟时钟、undo、事件日志、观察 diff 与查询
-  - `crates/trel-test` / `crates/trel-macros` — `TestApp` 无头测试驱动与 `#[trel::test]`
-  - `crates/trel-proto` — 本机 Unix socket 逐行 JSON 会话协议（每会话 token）
-  - `crates/trel-cli` — `trel` 二进制：`new/gen/check/test/bless/run/describe/tree/act/invoke/observe/expect/trace/wait/undo/stop/preview/explain/catalog/docs`
+  - `crates/trel-runtime` — `App` trait、确定性 `Session`、虚拟时钟、undo/redo、确定性检查点、Timer/Signal 效果、事件日志、观察 diff 与查询
+  - `crates/trel-test` / `crates/trel-macros` — `TestApp` 无头测试驱动（含 redo/signal/checkpoint）与 `#[trel::test]`
+  - `crates/trel-proto` — 本机 Unix socket 逐行 JSON 会话协议（每会话 token；含 redo/signal/checkpoint/restore）
+  - `crates/trel-cli` — `trel` 二进制：`new/gen/check/test/bless/run/describe/tree/act/invoke/observe/expect/trace/wait/undo/redo/signal/checkpoint/restore/stop/preview/explain/catalog/docs`
   - `examples/tasks` — 示例应用（`table` + `form`）；细节见 `examples/tasks/AGENTS.md`
   - `.github/workflows/ci.yml` — CI（rustfmt / clippy / 三平台测试 / rustdoc / MSRV / 示例与脚手架 e2e）
   - `scripts/check.sh` — 本地统一检查入口（fmt + clippy + 全量测试 + rustdoc + 示例门禁）

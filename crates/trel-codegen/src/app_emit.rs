@@ -262,6 +262,7 @@ fn on_event_body(g: &Gen) -> String {
                     }
                 }
             }
+            HostEvent::Signal { .. } => {}
         }
         Ok(TransitionOutcome::unit())"#
             .replace("@screen_snake@", &g.screen_snake)

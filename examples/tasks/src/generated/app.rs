@@ -104,6 +104,7 @@ impl App for TasksApp {
                     }
                 }
             }
+            HostEvent::Signal { .. } => {}
         }
         Ok(TransitionOutcome::unit())
     }

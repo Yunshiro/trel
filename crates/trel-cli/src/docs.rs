@@ -103,6 +103,41 @@ const RUNTIME_RULES: &[(&str, &str, &str, &str, &str)] = &[
         "trel undo",
     ),
     (
+        "redo/empty",
+        "Nothing to redo",
+        "The redo stack is empty, or a new undoable operation cleared it.",
+        "Redo only re-applies an operation that was just undone and not superseded by a new undoable operation.",
+        "trel redo",
+    ),
+    (
+        "runtime/signal-loop",
+        "Signal feedback loop",
+        "One command caused more than 64 chained host-signal deliveries (`Effect::Signal` -> `HostEvent::Signal` -> `Effect::Signal` ...). The whole command chain was rolled back, including logs and revisions.",
+        "Break the cycle: handle the signal without emitting the same signal again, or emit it from an explicit user action instead of from `on_event`.",
+        "trel signal ping '{\"n\":1}'",
+    ),
+    (
+        "checkpoint/invalid",
+        "Invalid session checkpoint",
+        "The checkpoint JSON is malformed, structurally inconsistent, or its app snapshot/state hash/semantic tree/capabilities do not match the running application.",
+        "Export the checkpoint from the same app with `Session::export_checkpoint` / `trel checkpoint` and restore it before changing the app code; check `state_hash` and `version`.",
+        "trel checkpoint --out .trel/checkpoint.json",
+    ),
+    (
+        "checkpoint/version",
+        "Unsupported checkpoint version",
+        "The checkpoint was written by a different checkpoint format version.",
+        "Re-export the checkpoint with the current runtime; restore is atomic and leaves the session unchanged on version mismatch.",
+        "trel restore .trel/checkpoint.json",
+    ),
+    (
+        "checkpoint/io",
+        "Checkpoint file error",
+        "The checkpoint file could not be read, written or serialized.",
+        "Check the path, permissions and free space; use `--out` with a writable directory.",
+        "trel checkpoint --out .trel/checkpoint.json",
+    ),
+    (
         "protocol/unauthorized",
         "Unauthorized session request",
         "The request token does not match the running session.",
@@ -296,7 +331,7 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
     (
         "workflow",
         "Agent workflow",
-        "workflow gen check test run describe invoke act observe expect trace undo",
+        "workflow gen check test run describe invoke act observe expect trace undo redo signal checkpoint restore",
         "1. Edit app.toml (facts) or src/rules.rs (logic). 2. `trel gen` rewrites src/generated and tests/generated_<screen>.rs. 3. `trel check` validates the spec, detects drift and runs cargo check. 4. `trel test` runs generated + hand-written tests. 5. `trel run --headless --detach --seed 7` starts a deterministic session. 6. Operate with `trel describe`, `trel tree`, `trel invoke`, `trel act`, `trel expect`, `trel trace`.",
     ),
     (
@@ -337,9 +372,21 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "determinism",
-        "Determinism, virtual clock and undo",
-        "determinism seed clock timer effect undo wait replay",
-        "Ids come from a seeded RNG (`cx.new_uuid()`). Timer effects are scheduled on a virtual clock and only fire when `trel wait` (or `TestApp::wait`) advances it. No real time, network or randomness is used by the headless runtime. Undoable intents snapshot the app; `trel undo` restores the snapshot and pending timers. Replaying the same seed and operations yields the same state hash and semantic tree.",
+        "Determinism, virtual clock, undo and redo",
+        "determinism seed clock timer effect undo redo wait replay checkpoint signal host signal",
+        "Ids come from a seeded RNG (`cx.new_uuid()`). Timer and host-signal effects run deterministically: timers fire only when `trel wait` (or `TestApp::wait`) advances the virtual clock; `Effect::Signal { name, payload }` is relayed back as `HostEvent::Signal` within a bounded chain (at most 64 hops per command, otherwise `runtime/signal-loop` rolls the whole chain back). Hosts can also inject signals with `Session::signal` / `trel signal <name> '<json>'`. Undoable intents snapshot the app; `trel undo` restores the snapshot, pending timers and taint, and records the discarded state on the redo stack; `trel redo` re-applies it until a new undoable operation clears redo. `Session::export_checkpoint`/`restore_checkpoint`/`from_checkpoint` (and `save_checkpoint`/`from_checkpoint_file`, `trel checkpoint`/`restore`) capture the complete deterministic state: seed, RNG, rev/clock, actor/principal, app snapshot, timers, undo/redo, taint, log, capabilities and tree snapshots. Replaying the same seed and operations, or continuing from a restored checkpoint, yields the same state hash, semantic tree and log as an uninterrupted session.",
+    ),
+    (
+        "checkpoint",
+        "Session checkpoints and restore",
+        "checkpoint restore save load export import persistence snapshot deterministic replay host signal",
+        "`Session::export_checkpoint()` returns a serializable `SessionCheckpoint` (version 1) with seed, RNG state, actor, principal, app snapshot, rev, virtual clock, bounded log, pending timers and timer/effect counters, undo/redo stacks, taint sources, capabilities and retained tree snapshots. `export_checkpoint_compact()` omits older tree snapshots (future behavior is identical; only `observe --since` for old revs is unavailable). Restore with `Session::restore_checkpoint` (atomic on validation errors), `Session::from_checkpoint`, `save_checkpoint`/`save_checkpoint_compact` + `from_checkpoint_file`/`load_checkpoint`, or RPC `checkpoint { history?: bool }` / `restore { checkpoint }`; CLI: `trel checkpoint [--out FILE] [--compact]`, `trel restore FILE`. Invalid JSON/structure/snapshot/hash/tree/capabilities -> `checkpoint/invalid`; unsupported version -> `checkpoint/version`; file errors -> `checkpoint/io`.",
+    ),
+    (
+        "signals",
+        "Host signals and redo",
+        "signal host_event effect signal redo undo history taint timer",
+        "`Effect::Signal { name, payload }` lets a transition emit a named host signal; the runtime logs it (status `dispatched`), feeds it back as `HostEvent::Signal { name, payload }` in the same command chain (each hop gets its own rev, log entry and delta), and caps the chain at 64 hops per command (`MAX_SIGNAL_HOPS`, exceeding it fails with `runtime/signal-loop` and rolls back the chain). External hosts call `Session::signal(name, payload)` / RPC `signal { name, payload? }` / `trel signal <name> '<json>'`; names must be 1..=128 non-whitespace characters (`input/invalid` otherwise). Signal and timer transitions are not undoable. `Session::redo` / `TestApp::redo` / RPC `redo` / `trel redo` re-applies the last undone operation (`redo/empty` when none) with its own log entry `CommandRecord::Redo`; a new undoable operation clears the redo stack.",
     ),
     (
         "origin",
@@ -351,7 +398,7 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "permissions",
         "Principals, capabilities and taint",
         "permission principal capability forbidden invoke confirm when_tainted taint trust",
-        "A `Session` runs with a `Principal` (`Session::launch`/`launch_as` default to admin; use `Session::launch_with_principal` or `Session::set_principal` for restricted callers). Every intent requires `IntentSpec::required_capability()`: its optional `capability` override (also settable in `app.toml`/`IntentSpec::capability`) or the intent name itself. Missing grants fail with code `forbidden` before confirmation, with `capability`, `intent` and `principal` in details. Taint comes from `Session::mark_tainted`, untrusted input passed via `Session::invoke_with_trust` (`user_content`/`agent_output`), or semantic-tree nodes whose origin trust is `user_content`/`agent_output`; `confirm = \"when_tainted\"` rejects unconfirmed calls with `confirm/required` (details `confirm: \"when_tainted\"`, `tainted: true`, `taint_sources`) and passes once confirmed. Explicit taint is restored by undo.",
+        "A `Session` runs with a `Principal` (`Session::launch`/`launch_as` default to admin; use `Session::launch_with_principal` or `Session::set_principal` for restricted callers). Every intent requires `IntentSpec::required_capability()`: its optional `capability` override (also settable in `app.toml`/`IntentSpec::capability`) or the intent name itself. Missing grants fail with code `forbidden` before confirmation, with `capability`, `intent` and `principal` in details. Taint comes from `Session::mark_tainted`, untrusted input passed via `Session::invoke_with_trust` (`user_content`/`agent_output`), or semantic-tree nodes whose origin trust is `user_content`/`agent_output`; `confirm = \"when_tainted\"` rejects unconfirmed calls with `confirm/required` (details `confirm: \"when_tainted\"`, `tainted: true`, `taint_sources`) and passes once confirmed. Explicit taint is restored by undo and redo; checkpoints preserve actor, principal, taint and capabilities. All session RPC methods (including `checkpoint`, `restore`, `signal` and `redo`) require the per-session token.",
     ),
     (
         "forbidden",

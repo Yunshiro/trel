@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Deterministic session checkpoints: `Session::export_checkpoint` /
+  `export_checkpoint_compact` / `restore_checkpoint` / `from_checkpoint` and
+  file helpers `save_checkpoint` / `save_checkpoint_compact` /
+  `from_checkpoint_file` / `load_checkpoint` serialize `SessionCheckpoint`
+  (version 1: seed, RNG state, rev/clock, actor/principal, app snapshot,
+  timers/counters, undo/redo stacks, taint, bounded log, capabilities and tree
+  snapshots). Restore is atomic on validation errors (`checkpoint/invalid`,
+  `checkpoint/version`, `checkpoint/io`) and continuing from a restored
+  checkpoint yields the same hashes, trees and logs as the uninterrupted
+  session. Protocol methods `checkpoint { history? }` / `restore { checkpoint }`
+  and CLI `trel checkpoint [--out FILE] [--compact]` / `trel restore FILE` are
+  available behind the existing per-session token.
+- Host signals: `Effect::Signal { name, payload }` and
+  `HostEvent::Signal { name, payload }`. Signal effects are logged
+  (`status: "dispatched"`) and relayed within the same command chain, each hop
+  with its own rev, log entry and delta; at most 64 hops (`MAX_SIGNAL_HOPS`) per
+  command, otherwise `runtime/signal-loop` rolls the whole chain back
+  atomically. Hosts can inject signals with `Session::signal`, RPC `signal`, or
+  `trel signal <name> '<json>'`; names are validated (`input/invalid`), signal
+  transitions are not undoable, and generated apps accept `HostEvent::Signal`.
+- Redo history: `Session::redo` / `TestApp::redo` re-apply the last undone
+  operation with a `CommandRecord::Redo` log entry (`redo/empty` when empty),
+  restoring app snapshots, pending timers and taint; a new undoable operation
+  clears the redo stack. Protocol `redo`, CLI `trel redo`, `undo_depth` /
+  `redo_depth` accessors, plus generated and example-app redo/signal tests.
 - Runtime principal enforcement: `Session::launch_with_principal` /
   `set_principal` configure the caller principal (existing `launch`/`launch_as`
   keep the admin default), `run_transition` passes the real principal to `Ctx`,

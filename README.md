@@ -13,7 +13,7 @@ Trel 是一个用 Rust 编写的**语义驱动 UI 组件库**：每个组件都�
 - **自包含 HTML 预览**：语义树 → 单个 HTML 文件（内联 CSS、零前端依赖、无打包器、默认不请求 Google Fonts 等外部字体），支持响应式布局、`prefers-reduced-motion`、`aria` 语义与稳定 `data-node` 挂点；可通过 `RenderOptions` 传入自定义主题 token、附加 CSS 或显式开启远程字体。
 - **交互式预览**：`trel preview --serve` 在本地 loopback 启动服务，浏览器里的点击、输入、排序、行内编辑、下拉切换会经 `POST /action → act RPC` 驱动同一个 Trel 会话，并实时更新页面、恢复焦点。
 - **规格驱动应用生成**：`app.toml` 只声明事实（类型、枚举、表格列、表单字段、意图元信息与风险策略），`trel gen` 生成可读 Rust（类型、状态、意图枚举、纯转移、能力清单 `capabilities.json`、默认测试），`trel check` 校验规格并检测手改生成文件的漂移。
-- **确定性运行时**：种子 RNG、虚拟时钟定时器、纯状态转移 + Effect 值、撤销快照、事件日志、增量观察与受限状态查询语言；同一 seed 与同一操作序列重放结果完全一致。
+- **确定性运行时**：种子 RNG、虚拟时钟定时器、纯状态转移 + Effect 值、宿主信号（`Effect::Signal` ↔ `HostEvent::Signal`，有界回灌并带回滚）、undo/redo 快照、完整检查点导出/恢复（JSON/文件）、事件日志、增量观察与受限状态查询语言；同一 seed 与同一操作序列重放结果完全一致，从检查点恢复后继续执行与未中断会话的 hash/tree/log 完全一致。
 - **CLI 与测试宏**：`trel` 一套命令覆盖生成、检查、测试、运行、观察、断言、预览；`#[trel::test(screen = "Tasks", seed = 7)]` + `TestApp` 支持无头交互测试、语义快照与 HTML 断言。
 
 ## 预览
@@ -218,10 +218,10 @@ cd examples/tasks
 | `trel-render-html` | 语义树 → 自包含 HTML/CSS 渲染器（含交互脚本与组件画廊示例） |
 | `trel-spec` | `app.toml` 事实模型、校验诊断（`TREL-SPEC-*`）、`trel explain` 规则表 |
 | `trel-codegen` | 规格 → 可读 Rust 代码、能力清单、默认测试、规格指纹 |
-| `trel-runtime` | 对象安全 `App` trait、确定性 `Session`、虚拟时钟、undo、事件日志、观察 diff、状态查询 |
-| `trel-test` / `trel-macros` | `TestApp` 无头测试驱动、语义快照、`#[trel::test]` |
-| `trel-proto` | 本机 Unix socket 逐行 JSON 会话协议（每会话 token） |
-| `trel-cli` | `trel` 二进制：`new/gen/check/test/bless/run/describe/tree/act/invoke/observe/expect/trace/wait/undo/stop/preview/explain/catalog/docs` |
+| `trel-runtime` | 对象安全 `App` trait、确定性 `Session`、虚拟时钟、Timer/Signal 效果、undo/redo、确定性检查点（`SessionCheckpoint`）、事件日志、观察 diff、状态查询 |
+| `trel-test` / `trel-macros` | `TestApp` 无头测试驱动（含 `redo`/`signal`/checkpoint）、语义快照、`#[trel::test]` |
+| `trel-proto` | 本机 Unix socket 逐行 JSON 会话协议（每会话 token；含 `redo`/`signal`/`checkpoint`/`restore`） |
+| `trel-cli` | `trel` 二进制：`new/gen/check/test/bless/run/describe/tree/act/invoke/observe/expect/trace/wait/undo/redo/signal/checkpoint/restore/stop/preview/explain/catalog/docs` |
 | `examples/tasks` | Tasks 示例应用：`table` + `form` 模式、`rules::seed_tasks` / `rules::clean_draft` 钩子、测试与 `previews/` |
 
 ## 开发与测试
@@ -244,14 +244,15 @@ cd examples/tasks
 
 - 组件库目前是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动），还不是 GPU 原生渲染器；原生窗口/GPU 渲染层、文本整形/布局引擎与 PNG 黄金截图流水线属于后续独立里程碑，不纳入 0.x HTML 预览层。`preview` 支持 `--theme light|dark`（暗色 token 集）、`--theme-file <path>`（自定义主题覆盖 `app.theme`）、`--rtl` 与 `--lang`；`app.toml` 的 `app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，不可读/非法主题报 `TREL-SPEC-0013`）。预览页面默认完全自包含，不输出任何 Google Fonts 外链，字体依赖 `font` token 的系统回退栈。
 - 规格生成器目前支持单个 `table` 屏 + 至多一个 `form` 对话框；数据保存在内存状态中（`app.store` 仅接受 `memory`，其他值会得到 `TREL-SPEC-0014` 诊断），尚未接入 SQLite 持久化；`confirm = "always"` 现已在运行时拦截 `invoke`（未确认返回 `confirm/required`，需 `trel invoke ... --confirm` / RPC `confirmed: true` / `TestApp::invoke_confirmed`），并新增 `confirm_dialog` 语义组件用于确认 UI；generated UI 自动编排确认弹窗与多屏路由栈属于后续平台里程碑。
-- 运行时默认以 `Principal::admin()` 启动（`Session::launch` / `launch_as` 行为不变），可用 `Session::launch_with_principal` / `set_principal` 限制调用方；每个 intent 需要 `IntentSpec::required_capability()`（可选 `capability` 覆盖，否则为 intent 名；`app.toml` 可写可选 `capability`），缺失时返回 `forbidden`（details 含 `capability` / `intent` / `principal`），且权限检查先于确认检查。`confirm = "when_tainted"` 具备真实污点语义：`mark_tainted` 显式来源、`invoke_with_trust` 的不可信输入、或语义树中 `origin.trust` 为 `user_content` / `agent_output` 的节点都会使会话带污点，未确认返回 `confirm/required`（details 含 `confirm: "when_tainted"` 与 `taint_sources`），显式污点随 undo 快照恢复。运行时热路径已做快照共享（`Arc`，transition/undo 不再克隆整棵语义树）、逐字段节点 diff（不再为每个节点序列化 JSON 签名）与流式 hash/令牌估算优化；真实多屏路由、持久化、异步 I/O、每次 transition 的全量 `App::snapshot`/`view`/`state` 开销与完整自定义 intent 白名单仍属后续边界。
+- 运行时默认以 `Principal::admin()` 启动（`Session::launch` / `launch_as` 行为不变），可用 `Session::launch_with_principal` / `set_principal` 限制调用方；每个 intent 需要 `IntentSpec::required_capability()`（可选 `capability` 覆盖，否则为 intent 名；`app.toml` 可写可选 `capability`），缺失时返回 `forbidden`（details 含 `capability` / `intent` / `principal`），且权限检查先于确认检查。`confirm = "when_tainted"` 具备真实污点语义：`mark_tainted` 显式来源、`invoke_with_trust` 的不可信输入、或语义树中 `origin.trust` 为 `user_content` / `agent_output` 的节点都会使会话带污点，未确认返回 `confirm/required`（details 含 `confirm: "when_tainted"` 与 `taint_sources`），显式污点随 undo/redo 快照恢复，也随检查点保存/恢复。
+- 运行时新增 **宿主信号**：`Effect::Signal { name, payload }` 让纯转移发出命名信号，运行时在同一命令链内回灌为 `HostEvent::Signal`（每次回灌各自记录 rev、日志与 diff，效果状态为 `dispatched`），单条命令最多 64 跳（`MAX_SIGNAL_HOPS`），超限返回结构化 `runtime/signal-loop` 并整体回滚状态/日志/revision；宿主也可用 `Session::signal(name, payload)`、RPC `signal` 或 `trel signal <name> '<json>'` 注入外部信号（名称 1..=128 非空白字符，信号转移不可撤销）。**redo** 栈与 undo 栈对称（上限 64 帧，保存 app 快照、timers 与 taint），`Session::redo` / `TestApp::redo` / RPC `redo` / `trel redo` 恢复被撤销的操作并记 `CommandRecord::Redo`，任何新的可撤销操作清空 redo，空栈返回 `redo/empty`。**检查点**：`Session::export_checkpoint`/`export_checkpoint_compact`/`restore_checkpoint`/`from_checkpoint`/`save_checkpoint`/`from_checkpoint_file` 与 `trel_proto` 的 `checkpoint { history? }` / `restore { checkpoint }`、CLI `trel checkpoint [--out FILE] [--compact]` / `trel restore FILE` 保存并恢复恢复所需的全部确定性状态（seed、RNG、rev/clock、actor/principal、app 快照、timers、undo/redo、taint、日志、能力、树快照）；校验失败原子返回 `checkpoint/invalid`/`checkpoint/version`/`checkpoint/io`，所有新协议方法仍要求有效会话 token。运行时热路径保持快照共享（`Arc`）、逐字段节点 diff 与流式 hash/令牌估算，信号回滚快照仅在转移确实发出 `Effect::Signal` 时才采集；真实多屏路由、SQLite/自动持久化、异步 I/O、每次 transition 的全量 `App::snapshot`/`view`/`state` 开销与完整自定义 intent 白名单仍属后续边界。
 - 虚拟滚动/列表虚拟化在预览层通过 `content-visibility: auto` 与分页切片实现；真正的窗口化渲染、列拖拽/分组聚合/导出等高级 data grid 能力属于后续里程碑。
 - Cupertino 风格组件、Map/WebView/Video 真实内容渲染器为占位/外部嵌入形态。
 - 会话协议仅支持 Unix domain socket（macOS / Linux）：`trel run`、`invoke`、`act`、`observe`、`preview --serve` 等会话命令在 Windows 上会明确报错，但 CLI 仍可在 Windows 编译并使用 `new` / `gen` / `check` / `test` / `explain` / `catalog` / `docs` 等静态命令。
 - `trel preview --serve` 为每个进程生成独立的预览 token（`X-Trel-Preview-Token`），校验 `Host` / `Origin` 与 `Content-Type`，限制请求体为 256 KiB，并设置 10 秒读写超时与防点击劫持响应头。
 - 会话协议为每个连接使用独立线程（请求串行进入同一会话线程），限制单行请求 1 MiB 并带 30 秒空闲超时，慢/空闲客户端不会阻塞其他客户端；CLI 的 RPC 也带 30 秒读写超时。
 - `trel run` 先通过 `cargo build --bin` 构建，再直接启动会话二进制（记录真实 pid），会自动清理崩溃遗留的 `.trel/session.json` 与 socket；`trel stop` 在 RPC 不可用时会按 pid 发送 TERM/KILL 兜底终止并清理陈旧文件。
-- 运行时保留最近 256 个 revision 的语义树快照用于 `observe --since`（更早的 revision 会返回 `validation/invalid`），事件日志保留最近 10,000 条。
+- 运行时保留最近 256 个 revision 的语义树快照用于 `observe --since`（更早的 revision 会返回 `validation/invalid`），事件日志保留最近 10,000 条，undo/redo 各保留最近 64 帧；检查点默认包含这些历史（大树上可能超过协议 1 MiB 单行请求上限，此时可用 `--compact` / `export_checkpoint_compact` / `history: false` 省略旧树快照，恢复后的未来行为仍完全一致，仅旧 revision 的 `observe --since` 不可用）。
 - 尚未发布到 crates.io，请使用 git 依赖并通过 tag / `rev` 锁定版本。
 
 ## 许可证
