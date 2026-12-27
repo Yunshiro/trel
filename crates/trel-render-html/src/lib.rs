@@ -38,6 +38,16 @@ pub struct RenderOptions {
     pub preview_token: Option<String>,
     /// Theme name: `Some("dark")` switches to the dark token set; `None`/`"light"` is default.
     pub theme: Option<String>,
+    /// Parsed custom light token set (for example loaded from `app.theme`). When `None`
+    /// the built-in Geist Light tokens are used; dark mode still applies the dark token set.
+    pub theme_tokens: Option<trel_theme::Theme>,
+    /// Extra CSS appended after the base stylesheet, for callers that need to override
+    /// individual rules or variables. `</` sequences are neutralized so the block cannot
+    /// terminate the inline `<style>` element.
+    pub extra_css: String,
+    /// Opt in to remote Google Fonts links. Defaults to `false`: rendered pages stay
+    /// self-contained and rely on the font stacks plus installed/system fallbacks.
+    pub external_fonts: bool,
     /// Text direction: `Some("rtl")` sets `dir="rtl"` on the document root.
     pub direction: Option<String>,
     /// Document language (`<html lang="...">`); defaults to `en`.
@@ -54,6 +64,9 @@ impl Default for RenderOptions {
             interactive: false,
             preview_token: None,
             theme: None,
+            theme_tokens: None,
+            extra_css: String::new(),
+            external_fonts: false,
             direction: None,
             lang: None,
         }
@@ -73,6 +86,11 @@ pub fn escape_html(input: &str) -> String {
         }
     }
     out
+}
+
+/// Keeps caller-supplied CSS from terminating the inline `<style>` element or injecting NULs.
+fn sanitize_extra_css(input: &str) -> String {
+    input.replace('\0', "").replace("</", "<\\/")
 }
 
 /// Renders a full, self-contained HTML document for the given semantic tree.
@@ -161,8 +179,6 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
     let confirm_html = confirm_dialog
         .map(render_confirm_dialog)
         .unwrap_or_default();
-    let fonts = "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&display=swap";
-
     let dark_theme = matches!(options.theme.as_deref(), Some("dark"));
     let rtl = matches!(options.direction.as_deref(), Some("rtl"));
     let lang = options.lang.as_deref().unwrap_or("en");
@@ -174,7 +190,11 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
         if rtl { " dir=\"rtl\"" } else { "" }
     );
     html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-    html.push_str("<meta name=\"color-scheme\" content=\"light\">\n");
+    if dark_theme {
+        html.push_str("<meta name=\"color-scheme\" content=\"dark\">\n");
+    } else {
+        html.push_str("<meta name=\"color-scheme\" content=\"light\">\n");
+    }
     if options.interactive {
         if let Some(token) = &options.preview_token {
             let _ = writeln!(
@@ -189,19 +209,32 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
         "<title>{} · Trel preview</title>",
         escape_html(&title)
     );
-    let _ = writeln!(
-        html,
-        "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"
-    );
-    let _ = writeln!(
-        html,
-        "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>"
-    );
-    let _ = writeln!(html, "<link rel=\"stylesheet\" href=\"{fonts}\">");
+    if options.external_fonts {
+        const FONTS_HREF: &str = "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&display=swap";
+        let _ = writeln!(
+            html,
+            "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"
+        );
+        let _ = writeln!(
+            html,
+            "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>"
+        );
+        let _ = writeln!(html, "<link rel=\"stylesheet\" href=\"{FONTS_HREF}\">");
+    }
+    let theme = options
+        .theme_tokens
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(trel_theme::Theme::light);
     html.push_str("<style>\n");
-    html.push_str(&trel_theme::css_variables());
+    html.push_str(&theme.css_variables());
     html.push_str(&trel_theme::css_variables_dark());
     html.push_str(BASE_CSS);
+    if !options.extra_css.trim().is_empty() {
+        html.push('\n');
+        html.push_str(&sanitize_extra_css(&options.extra_css));
+        html.push('\n');
+    }
     html.push_str("</style>\n</head>\n");
     let body_class = match (options.interactive, dark_theme) {
         (true, true) => "trel is-live trel--dark",

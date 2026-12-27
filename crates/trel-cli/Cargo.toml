@@ -22,6 +22,7 @@ trel-core.workspace = true
 trel-spec.workspace = true
 trel-codegen.workspace = true
 trel-render-html.workspace = true
+trel-theme.workspace = true
 
 [lints]
 workspace = true

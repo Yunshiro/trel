@@ -884,6 +884,9 @@ fn main() {
             interactive: false,
             preview_token: None,
             theme: None,
+            theme_tokens: None,
+            extra_css: String::new(),
+            external_fonts: false,
             direction: None,
             lang: None,
         };
@@ -897,6 +900,9 @@ fn main() {
             interactive: false,
             preview_token: None,
             theme: None,
+            theme_tokens: None,
+            extra_css: String::new(),
+            external_fonts: false,
             direction: None,
             lang: None,
         };
@@ -910,6 +916,9 @@ fn main() {
             interactive: false,
             preview_token: None,
             theme: None,
+            theme_tokens: None,
+            extra_css: String::new(),
+            external_fonts: false,
             direction: None,
             lang: None,
         };
@@ -923,6 +932,9 @@ fn main() {
             interactive: false,
             preview_token: None,
             theme: None,
+            theme_tokens: None,
+            extra_css: String::new(),
+            external_fonts: false,
             direction: None,
             lang: None,
         };

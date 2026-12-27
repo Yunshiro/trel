@@ -16,7 +16,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel observe --since <rev>` — what changed since a revision
 - `trel expect state '<query>'` / `trel expect node <id> --value V` — assertions
 - `trel trace --last 5`, `trel wait`, `trel undo`, `trel stop`
-- `trel preview [--out FILE] [--open]` — render the current semantic tree as a self-contained HTML preview (Geist Light design tokens: buttons, inputs, table, dialog, toast)
+- `trel preview [--out FILE] [--open] [--theme light|dark] [--theme-file FILE]` — render the current semantic tree as a self-contained HTML preview using `app.theme` tokens (default: Geist Light; `--theme-file` overrides `app.theme`; `--theme dark` switches to dark tokens; buttons, inputs, table, dialog, toast)
 - `trel preview --serve [--port 4173] [--open]` — interactive preview on loopback: clicks, typing, sorting and inline edits drive the live session through `/action` (POST `{node, action, arg?}` → `act`)
 - `trel catalog [topic]`, `trel docs query <term>`, `trel explain <code>`
 

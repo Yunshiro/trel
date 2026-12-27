@@ -197,7 +197,9 @@ undoable = true
     write(
         "design/tokens.toml",
         r##"# Design tokens for the built-in Geist Light theme (Trel's monochrome 1px-grid design language).
-# Encoded in code by crates/trel-theme and consumed by the HTML preview renderer (trel-render-html).
+# Loaded by crates/trel-theme and consumed by the HTML preview renderer (crates/trel-render-html).
+# A standalone theme declares every token; add `extends = "light"` at the top to make it a
+# partial override over the built-in Light token set.
 
 [color]
 canvas     = "#FFFFFF"
@@ -208,12 +210,15 @@ secondary  = "#666666"
 muted      = "#8F8F8F"
 hairline   = "#EAEAEA"
 strong     = "#D4D4D4"
+btn_bg     = "#171717"
+btn_ink    = "#FFFFFF"
+btn_hover  = "#383838"
 accent_dot = "#0070F3"
 
 [font]
-display = "Geist, Noto Sans SC, sans-serif"
-body    = "Geist, Noto Sans SC, sans-serif"
-mono    = "Geist Mono, monospace"
+display = "'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif"
+body    = "'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif"
+mono    = "'Geist Mono', ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace"
 
 [radius]
 sm = 6
@@ -228,13 +233,16 @@ lg = 16
 xl = 24
 
 [shadow]
-whisper = "0 1px 2px rgba(0, 0, 0, 0.03)"
+whisper    = "0 1px 2px rgba(0, 0, 0, 0.03)"
+dialog     = "0 1px 2px rgba(0, 0, 0, 0.03), 0 16px 40px rgba(23, 23, 23, 0.08)"
+focus_halo = "0 0 0 3px rgba(23, 23, 23, 0.08)"
 
 [motion]
 duration_fast    = 150
 duration_base    = 220
 spring_stiffness = 240
 spring_damping   = 28
+ease             = "cubic-bezier(0.2, 0.8, 0.2, 1)"
 "##
         .to_string(),
     )?;

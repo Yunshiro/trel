@@ -34,8 +34,30 @@ All notable changes to this project are documented in this file.
 - Bounded session history: the most recent 256 semantic-tree snapshots and
   10,000 log entries are retained to keep long-running sessions bounded.
 - Bounded session protocol reads: 1 MiB line limit and 30 second idle timeout.
-- Spec diagnostics for unsupported values: `TREL-SPEC-0013` (custom `app.theme`)
-  and `TREL-SPEC-0014` (non-`memory` `app.store`).
+- Theme model (`trel-theme`): parse design tokens from the TOML files declared by
+  `app.theme` (`[color]`, `[font]`, `[radius]`, `[space]`, `[shadow]`, `[motion]`),
+  with standalone themes requiring every token and `extends = "light"` partial
+  overrides. Unknown sections/keys, wrong value types, invalid colors/ranges,
+  unsafe CSS values and missing tokens are reported as structured diagnostics.
+  `Theme::light()`/`Theme::dark()`, `css_variables()` and `css_variables_dark()`
+  keep the existing built-in API.
+- Custom themes in projects: `app.theme` now accepts any project-relative `.toml`
+  path (no absolute paths, drive prefixes, backslashes or `.`/`..` components;
+  canonical targets must remain inside the project root). `trel_spec::load`
+  resolves, reads and validates the referenced theme file and reports failures as
+  `TREL-SPEC-0013` at `/app/theme`. `examples/tasks/design/tokens.toml` and the
+  `trel new` scaffold now contain the full token schema aligned with Geist Light.
+- Renderer theme hooks: `RenderOptions.theme_tokens` accepts a parsed `Theme` for
+  `:root` output (dark tokens still apply on `body.trel--dark`), `extra_css`
+  appends caller styles with `</` neutralized, and `external_fonts` optionally
+  restores remote Google Fonts links. Remote font links are off by default so
+  rendered previews are fully self-contained.
+- CLI `trel preview --theme-file <path>` overrides `app.theme` for both static and
+  `--serve` previews (relative paths resolve against the project directory);
+  `--theme` now validates `light`/`dark` and applies on top of the loaded light
+  tokens.
+- Spec diagnostics for unsupported values: `TREL-SPEC-0013` (invalid/unreadable
+  `app.theme` path or theme file) and `TREL-SPEC-0014` (non-`memory` `app.store`).
 - `route` is now exported in the generated `capabilities.json` manifest.
 - `CHANGELOG.md`.
 - Component prop schema layer in `trel-core`: `props::schema(role)` / `Role::schema()`
@@ -84,7 +106,8 @@ All notable changes to this project are documented in this file.
   expanded row details.
 - Interactive enhancements: modal focus trap/Esc close, Command palette
   `Ctrl/Cmd+K`, save `Ctrl/Cmd+S`, search result keyboard navigation.
-- Preview options: `--theme dark` (dark token set), `--rtl`, `--lang`.
+- Preview options: `--theme dark` (dark token set), `--rtl`, `--lang`, and
+  `--theme-file` for custom themes.
 - `Node::expanded(bool)` builder; dark theme tokens in `trel-theme`.
 
 ### Robustness (security & lifecycle)

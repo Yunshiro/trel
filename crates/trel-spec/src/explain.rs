@@ -69,9 +69,9 @@ pub static RULES: &[RuleDoc] = &[
     },
     RuleDoc {
         code: "TREL-SPEC-0013",
-        title: "Unsupported theme",
-        cause: "This build ships only the built-in Geist Light design tokens; `app.theme` points at a custom theme that would be ignored.",
-        fix: "Remove `theme` or set it to `design/tokens.toml`.",
+        title: "Invalid theme path or theme file",
+        cause: "`app.theme` must be a project-relative `.toml` path inside the project directory (no absolute paths or `..`), and the referenced theme file must be readable and valid (all tokens present unless `extends = \"light\"`, valid hex colors, integer radius/space/motion values, no unknown keys).",
+        fix: "Set `theme` to a relative `.toml` path inside the project such as `design/tokens.toml`, make the file readable and valid, or remove `theme` to use the built-in light tokens. Run `trel check` to see the failing token pointer.",
         example: "[app]\nname = \"Tasks\"\ntheme = \"design/tokens.toml\"",
     },
     RuleDoc {

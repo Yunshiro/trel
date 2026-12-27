@@ -11,6 +11,7 @@ keywords = ["ui", "theme", "design-tokens", "css"]
 categories = ["gui"]
 
 [dependencies]
+toml.workspace = true
 
 [lints]
 workspace = true

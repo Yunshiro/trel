@@ -136,7 +136,8 @@ enum Command {
     Undo,
     /// Stop the running session
     Stop,
-    /// Render the current semantic tree as a self-contained HTML preview (Geist Light theme)
+    /// Render the current semantic tree as a self-contained HTML preview using the
+    /// project's theme tokens (or the built-in Geist Light theme)
     Preview {
         /// Output HTML path (default: <project>/.trel/preview.html)
         #[arg(long)]
@@ -153,6 +154,10 @@ enum Command {
         /// Theme for the preview: light (default) | dark
         #[arg(long)]
         theme: Option<String>,
+        /// Custom theme TOML file for the preview (overrides app.theme; relative paths
+        /// resolve against the project directory)
+        #[arg(long)]
+        theme_file: Option<PathBuf>,
         /// Render the preview right-to-left (dir="rtl")
         #[arg(long)]
         rtl: bool,
@@ -269,9 +274,12 @@ fn run(cli: Cli) -> i32 {
             serve,
             port,
             theme,
+            theme_file,
             rtl,
             lang,
-        } => cmd_preview(&project, out, open, serve, port, pretty, theme, rtl, lang),
+        } => cmd_preview(
+            &project, out, open, serve, port, pretty, theme, theme_file, rtl, lang,
+        ),
         Command::Describe { budget } => {
             let mut params = Map::new();
             if let Some(budget) = budget {
@@ -509,6 +517,83 @@ fn run(cli: Cli) -> i32 {
     }
 }
 
+/// Validates `trel preview --theme`: `light` and `dark` are the supported values.
+fn normalize_theme_flag(theme: Option<&str>) -> Result<Option<String>, String> {
+    match theme {
+        None => Ok(None),
+        Some("light") => Ok(Some("light".to_string())),
+        Some("dark") => Ok(Some("dark".to_string())),
+        Some(other) => Err(format!(
+            "unsupported preview theme `{other}`: expected `light` or `dark`"
+        )),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ThemeSource {
+    Builtin,
+    Project(String),
+    File(PathBuf),
+}
+
+/// `--theme-file` wins over the project's `app.theme`, which wins over built-in tokens.
+fn select_theme_source(project_theme: Option<String>, theme_file: Option<&Path>) -> ThemeSource {
+    match (theme_file, project_theme) {
+        (Some(path), _) => ThemeSource::File(path.to_path_buf()),
+        (None, Some(relative)) => ThemeSource::Project(relative),
+        (None, None) => ThemeSource::Builtin,
+    }
+}
+
+fn load_project_theme_path(project: &Path) -> Result<Option<String>, String> {
+    let app_path = project.join("app.toml");
+    let source = std::fs::read_to_string(&app_path)
+        .map_err(|error| format!("cannot read {}: {error}", app_path.display()))?;
+    let spec = trel_spec::parse_str(&source, &app_path.display().to_string()).map_err(|diags| {
+        diags
+            .iter()
+            .map(|diag| {
+                format!(
+                    "[{}] {} at {}#{}",
+                    diag.code, diag.message, diag.location.file, diag.location.pointer
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    Ok(spec.app.theme)
+}
+
+/// Loads the token set selected by `--theme-file` or `app.theme` (if any). Returns
+/// `None` for the built-in light tokens. `--theme dark` is a separate render flag: it
+/// activates the dark token block on top of the selected light tokens.
+fn load_preview_theme(
+    project: &Path,
+    theme_file: Option<&Path>,
+    theme_flag: Option<&str>,
+) -> Result<Option<trel_theme::Theme>, String> {
+    normalize_theme_flag(theme_flag)?;
+    let project_theme = if theme_file.is_some() {
+        None
+    } else {
+        load_project_theme_path(project)?
+    };
+    match select_theme_source(project_theme, theme_file) {
+        ThemeSource::Builtin => Ok(None),
+        ThemeSource::Project(relative) => trel_spec::load_theme_file(project, &relative).map(Some),
+        ThemeSource::File(path) => {
+            let resolved = if path.is_absolute() {
+                path
+            } else {
+                project.join(path)
+            };
+            trel_theme::Theme::from_file(&resolved)
+                .map(Some)
+                .map_err(|error| format!("invalid theme file `{}`: {error}", resolved.display()))
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cmd_preview(
     project: &Path,
@@ -518,12 +603,49 @@ fn cmd_preview(
     port: u16,
     pretty: bool,
     theme: Option<String>,
+    theme_file: Option<PathBuf>,
     rtl: bool,
     lang: Option<String>,
 ) -> i32 {
     let direction = if rtl { Some("rtl".to_string()) } else { None };
+    // Session commands (including `--serve`) are Unix-only; keep the clear platform error
+    // without trying to read project theme files first.
+    #[cfg(not(unix))]
     if serve {
-        return serve_preview(project, port, open, pretty, theme, direction, lang);
+        return serve_preview(project, port, open, pretty, theme, None, direction, lang);
+    }
+    let theme_flag = match normalize_theme_flag(theme.as_deref()) {
+        Ok(flag) => flag,
+        Err(message) => {
+            client::emit_error(
+                &json!({ "code": "preview/theme", "message": message }),
+                pretty,
+            );
+            return 1;
+        }
+    };
+    let theme_tokens =
+        match load_preview_theme(project, theme_file.as_deref(), theme_flag.as_deref()) {
+            Ok(tokens) => tokens,
+            Err(message) => {
+                client::emit_error(
+                    &json!({ "code": "preview/theme", "message": message }),
+                    pretty,
+                );
+                return 1;
+            }
+        };
+    if serve {
+        return serve_preview(
+            project,
+            port,
+            open,
+            pretty,
+            theme_flag,
+            theme_tokens,
+            direction,
+            lang,
+        );
     }
     let snapshot = match session_call(project, "snapshot", json!({}), pretty) {
         Ok(value) => value,
@@ -543,7 +665,8 @@ fn cmd_preview(
         }
     };
     let options = trel_render_html::RenderOptions {
-        theme,
+        theme: theme_flag,
+        theme_tokens,
         direction,
         lang,
         ..trel_render_html::RenderOptions::default()
@@ -664,6 +787,7 @@ fn render_live_html(
     project: &Path,
     token: &str,
     theme: &Option<String>,
+    theme_tokens: &Option<trel_theme::Theme>,
     direction: &Option<String>,
     lang: &Option<String>,
 ) -> Result<String, String> {
@@ -687,6 +811,7 @@ fn render_live_html(
         interactive: true,
         preview_token: Some(token.to_string()),
         theme: theme.clone(),
+        theme_tokens: theme_tokens.clone(),
         direction: direction.clone(),
         lang: lang.clone(),
         ..trel_render_html::RenderOptions::default()
@@ -754,6 +879,7 @@ fn serve_preview(
     _open: bool,
     _pretty: bool,
     _theme: Option<String>,
+    _theme_tokens: Option<trel_theme::Theme>,
     _direction: Option<String>,
     _lang: Option<String>,
 ) -> i32 {
@@ -769,6 +895,7 @@ fn serve_preview(
     open: bool,
     pretty: bool,
     theme: Option<String>,
+    theme_tokens: Option<trel_theme::Theme>,
     direction: Option<String>,
     lang: Option<String>,
 ) -> i32 {
@@ -807,6 +934,7 @@ fn serve_preview(
         let token = token.clone();
         let allowed_hosts = allowed_hosts.clone();
         let theme = theme.clone();
+        let theme_tokens = theme_tokens.clone();
         let direction = direction.clone();
         let lang = lang.clone();
         std::thread::spawn(move || {
@@ -816,6 +944,7 @@ fn serve_preview(
                 &token,
                 &allowed_hosts,
                 &theme,
+                &theme_tokens,
                 &direction,
                 &lang,
             );
@@ -832,6 +961,7 @@ fn handle_preview_connection(
     token: &str,
     allowed_hosts: &[String],
     theme: &Option<String>,
+    theme_tokens: &Option<trel_theme::Theme>,
     direction: &Option<String>,
     lang: &Option<String>,
 ) -> std::io::Result<()> {
@@ -908,26 +1038,28 @@ fn handle_preview_connection(
 
     let path_only = path.split('?').next().unwrap_or("/");
     match (method.as_str(), path_only) {
-        ("GET", "/") => match render_live_html(project, token, theme, direction, lang) {
-            Ok(html) => http_respond(
-                &mut stream,
-                "200 OK",
-                "text/html; charset=utf-8",
-                html.as_bytes(),
-            ),
-            Err(message) => {
-                let page = format!(
+        ("GET", "/") => {
+            match render_live_html(project, token, theme, theme_tokens, direction, lang) {
+                Ok(html) => http_respond(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                ),
+                Err(message) => {
+                    let page = format!(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Trel preview offline</title></head><body style=\"font-family:ui-monospace,Menlo,monospace;padding:48px;max-width:720px;margin:0 auto\"><h1 style=\"letter-spacing:-0.03em\">Preview server cannot reach the session</h1><p>{}</p><p>Start a session first: <code>trel run --headless --detach --seed 7</code></p></body></html>",
                     html_escape(&message)
                 );
-                http_respond(
-                    &mut stream,
-                    "503 Service Unavailable",
-                    "text/html; charset=utf-8",
-                    page.as_bytes(),
-                )
+                    http_respond(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        "text/html; charset=utf-8",
+                        page.as_bytes(),
+                    )
+                }
             }
-        },
+        }
         ("POST", "/action") => {
             let content_type_ok = headers
                 .get("content-type")
@@ -995,7 +1127,7 @@ fn handle_preview_connection(
                     json!({ "code": "preview/session", "message": message }),
                 ),
             };
-            let html = render_live_html(project, token, theme, direction, lang).ok();
+            let html = render_live_html(project, token, theme, theme_tokens, direction, lang).ok();
             let response = action_response_value(ok, payload, html);
             http_respond(
                 &mut stream,
@@ -1080,6 +1212,104 @@ fn expect_call(project: &Path, params: Value, json_mode: bool, pretty: bool) -> 
             client::emit_error(&error, pretty);
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::{load_preview_theme, normalize_theme_flag, select_theme_source, ThemeSource};
+    use std::path::{Path, PathBuf};
+
+    fn temp_project(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "trel-cli-theme-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn theme_flag_accepts_only_light_and_dark() {
+        assert_eq!(normalize_theme_flag(None), Ok(None));
+        assert_eq!(
+            normalize_theme_flag(Some("light")),
+            Ok(Some("light".to_string()))
+        );
+        assert_eq!(
+            normalize_theme_flag(Some("dark")),
+            Ok(Some("dark".to_string()))
+        );
+        let error = normalize_theme_flag(Some("solarized")).unwrap_err();
+        assert!(error.contains("solarized"));
+    }
+
+    #[test]
+    fn theme_file_beats_project_theme_beats_builtin() {
+        assert_eq!(
+            select_theme_source(
+                Some("design/tokens.toml".into()),
+                Some(Path::new("night.toml"))
+            ),
+            ThemeSource::File(PathBuf::from("night.toml"))
+        );
+        assert_eq!(
+            select_theme_source(Some("design/tokens.toml".into()), None),
+            ThemeSource::Project("design/tokens.toml".into())
+        );
+        assert_eq!(select_theme_source(None, None), ThemeSource::Builtin);
+    }
+
+    #[test]
+    fn preview_loads_project_theme_and_theme_file_override() {
+        let project = temp_project("load");
+        let app = include_str!("../../../examples/tasks/app.toml").replace(
+            "theme   = \"design/tokens.toml\"",
+            "theme   = \"themes/custom.toml\"",
+        );
+        std::fs::write(project.join("app.toml"), app).unwrap();
+        std::fs::create_dir_all(project.join("themes")).unwrap();
+        std::fs::write(
+            project.join("themes/custom.toml"),
+            "extends = \"light\"\n[color]\ncanvas = \"#123456\"\n",
+        )
+        .unwrap();
+
+        let from_project = load_preview_theme(&project, None, None)
+            .unwrap()
+            .expect("project theme must load");
+        assert_eq!(from_project.get("--bg-canvas"), Some("#123456"));
+
+        std::fs::write(
+            project.join("themes/override.toml"),
+            "extends = \"light\"\n[color]\ncanvas = \"#ABCDEF\"\n",
+        )
+        .unwrap();
+        let from_file = load_preview_theme(
+            &project,
+            Some(Path::new("themes/override.toml")),
+            Some("dark"),
+        )
+        .unwrap()
+        .expect("theme file override must load");
+        assert_eq!(from_file.get("--bg-canvas"), Some("#ABCDEF"));
+
+        let error = load_preview_theme(&project, None, Some("solarized")).unwrap_err();
+        assert!(error.contains("light") && error.contains("dark"));
+
+        std::fs::write(
+            project.join("themes/broken.toml"),
+            "extends = \"light\"\n[color]\ncanvas = \"red\"\n",
+        )
+        .unwrap();
+        let error =
+            load_preview_theme(&project, Some(Path::new("themes/broken.toml")), None).unwrap_err();
+        assert!(error.contains("invalid color"));
+        let _ = std::fs::remove_dir_all(&project);
     }
 }
 

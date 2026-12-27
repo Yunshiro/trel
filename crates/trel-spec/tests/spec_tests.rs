@@ -194,21 +194,149 @@ fn invalid_toml_is_a_single_diagnostic() {
 }
 
 #[test]
-fn unsupported_store_and_theme_are_diagnosed() {
+fn unsupported_store_and_invalid_theme_paths_are_diagnosed() {
     let store_spec = tasks_spec().replace("store   = \"memory\"", "store   = \"sqlite\"");
     let diags = parse_str(&store_spec, "app.toml").unwrap_err();
     let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0014").unwrap();
     assert_eq!(diag.location.pointer, "/app/store");
     assert!(diag.message.contains("sqlite"));
 
-    let theme_spec = tasks_spec().replace(
+    // Relative `.toml` paths are no longer restricted to the built-in name; the
+    // project loading path validates readability separately.
+    let custom = tasks_spec().replace(
         "theme   = \"design/tokens.toml\"",
         "theme   = \"design/custom.toml\"",
     );
-    let diags = parse_str(&theme_spec, "app.toml").unwrap_err();
+    assert!(parse_str(&custom, "app.toml").is_ok());
+
+    for bad in [
+        "../outside.toml",
+        "/etc/theme.toml",
+        "design\\tokens.toml",
+        "C:/theme.toml",
+        "design/tokens.json",
+        "",
+    ] {
+        let theme_spec = tasks_spec().replace(
+            "theme   = \"design/tokens.toml\"",
+            &format!("theme   = \"{bad}\""),
+        );
+        let diags = parse_str(&theme_spec, "app.toml").unwrap_err();
+        let diag = diags
+            .iter()
+            .find(|d| d.code == "TREL-SPEC-0013")
+            .unwrap_or_else(|| panic!("missing TREL-SPEC-0013 for `{bad}`"));
+        assert_eq!(diag.location.pointer, "/app/theme");
+        assert!(
+            diag.message.contains("invalid theme path"),
+            "unexpected message for `{bad}`: {}",
+            diag.message
+        );
+    }
+}
+
+fn temp_project(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "trel-spec-theme-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn example_app_theme_file_loads_and_aligns_with_builtin_light() {
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tasks");
+    let app_path = project.join("app.toml");
+    let spec = trel_spec::load(&app_path).expect("example app must load with its theme");
+    let theme_path = spec
+        .app
+        .theme
+        .as_deref()
+        .expect("example declares app.theme");
+    assert_eq!(theme_path, "design/tokens.toml");
+    let theme = trel_spec::load_theme_file(&project, theme_path).unwrap();
+    assert_eq!(theme, trel_theme::Theme::light());
+}
+
+#[test]
+fn load_validates_theme_file_readability_and_contents() {
+    let project = temp_project("load");
+    let app = tasks_spec().replace(
+        "theme   = \"design/tokens.toml\"",
+        "theme   = \"themes/custom.toml\"",
+    );
+    std::fs::write(project.join("app.toml"), &app).unwrap();
+    let app_path = project.join("app.toml");
+
+    // Missing theme file -> structured TREL-SPEC-0013 at /app/theme.
+    let diags = trel_spec::load(&app_path).unwrap_err();
     let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0013").unwrap();
     assert_eq!(diag.location.pointer, "/app/theme");
-    assert!(diag.message.contains("custom"));
+    assert!(diag.message.contains("cannot read theme file"));
+    assert!(diag.message.contains("themes/custom.toml"));
+
+    std::fs::create_dir_all(project.join("themes")).unwrap();
+    std::fs::write(
+        project.join("themes/custom.toml"),
+        "extends = \"light\"\n[color]\ncanvas = \"#101010\"\n",
+    )
+    .unwrap();
+    let spec = trel_spec::load(&app_path).expect("readable valid theme must load");
+    assert_eq!(spec.app.theme.as_deref(), Some("themes/custom.toml"));
+
+    // Invalid token value -> TREL-SPEC-0013 with the token pointer in the message.
+    std::fs::write(
+        project.join("themes/custom.toml"),
+        "extends = \"light\"\n[color]\ncanvas = \"red\"\n",
+    )
+    .unwrap();
+    let diags = trel_spec::load(&app_path).unwrap_err();
+    let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0013").unwrap();
+    assert_eq!(diag.location.pointer, "/app/theme");
+    assert!(diag.message.contains("/color/canvas"));
+    assert!(diag.message.contains("invalid color"));
+
+    // Strict standalone theme with a missing token is rejected as well.
+    std::fs::write(
+        project.join("themes/custom.toml"),
+        "[color]\ncanvas = \"#101010\"\n",
+    )
+    .unwrap();
+    let diags = trel_spec::load(&app_path).unwrap_err();
+    let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0013").unwrap();
+    assert!(diag.message.contains("missing required token"));
+
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[cfg(unix)]
+#[test]
+fn theme_symlink_escaping_project_root_is_rejected() {
+    use std::os::unix::fs::symlink;
+    let project = temp_project("symlink");
+    let outside = temp_project("outside");
+    std::fs::write(
+        outside.join("theme.toml"),
+        "extends = \"light\"\n[color]\ncanvas = \"#101010\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join("themes")).unwrap();
+    symlink(outside.join("theme.toml"), project.join("themes/link.toml")).unwrap();
+    let app = tasks_spec().replace(
+        "theme   = \"design/tokens.toml\"",
+        "theme   = \"themes/link.toml\"",
+    );
+    std::fs::write(project.join("app.toml"), app).unwrap();
+    let diags = trel_spec::load(&project.join("app.toml")).unwrap_err();
+    let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0013").unwrap();
+    assert!(diag.message.contains("outside the project directory"));
+    let _ = std::fs::remove_dir_all(&project);
+    let _ = std::fs::remove_dir_all(&outside);
 }
 
 #[test]

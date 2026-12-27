@@ -39,7 +39,22 @@ pub fn load(path: &Path) -> Result<Spec, Vec<Diagnostic>> {
             "",
         )]
     })?;
-    parse_str(&source, &file)
+    let spec = parse_str(&source, &file)?;
+    if let Some(theme) = &spec.app.theme {
+        let project_dir = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if let Err(reason) = crate::theme::load_theme_file(project_dir, theme) {
+            let mut diag = Diagnostic::error("TREL-SPEC-0013", reason, file, "/app/theme");
+            diag.expected = Some(
+                "a valid theme TOML file inside the project, or remove `theme` to use the built-in light tokens"
+                    .to_string(),
+            );
+            return Err(vec![diag]);
+        }
+    }
+    Ok(spec)
 }
 
 pub fn parse_str(source: &str, file: &str) -> Result<Spec, Vec<Diagnostic>> {
@@ -350,14 +365,12 @@ impl Cx {
                 }
                 let theme = self.opt_str(t, "theme", "/app");
                 if let Some(theme) = &theme {
-                    if theme != "design/tokens.toml" {
+                    if let Err(reason) = crate::theme::validate_theme_path(theme) {
                         self.err_expected(
                             "TREL-SPEC-0013",
                             "/app/theme",
-                            format!(
-                                "unsupported theme `{theme}`: this build ships only the built-in Geist Light theme"
-                            ),
-                            "remove `theme` or use \"design/tokens.toml\"",
+                            format!("invalid theme path `{theme}`: {reason}"),
+                            "a project-relative `*.toml` path such as \"design/tokens.toml\"",
                         );
                     }
                 }

@@ -5,11 +5,13 @@ pub mod diagnostic;
 pub mod explain;
 pub mod model;
 pub mod parse;
+pub mod theme;
 
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use explain::{all_codes, explain, RuleDoc};
 pub use model::*;
 pub use parse::{load, parse_str};
+pub use theme::{load_theme_file, resolve_theme_path, validate_theme_path};
 pub use trel_core::{Confirm, Risk};
 
 use sha2::{Digest, Sha256};

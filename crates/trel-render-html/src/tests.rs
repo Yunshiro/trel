@@ -1243,3 +1243,59 @@ fn typed_builders_render_and_validate_a_full_component_tree() {
         assert!(live.contains("async function drain()"));
         assert!(live.contains("showError({ code: 'preview/client'"));
     }
+
+    #[test]
+    fn preview_is_self_contained_without_external_font_links() {
+        let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+        let html = render_document(&tree, &RenderOptions::default());
+        assert!(!html.contains("fonts.googleapis.com"));
+        assert!(!html.contains("fonts.gstatic.com"));
+        assert!(!html.contains("<link rel=\"preconnect\""));
+        assert!(html.contains("--font-body: 'Geist'"));
+        // Opting in restores the remote stylesheet links for callers that want them.
+        let linked = render_document(
+            &tree,
+            &RenderOptions {
+                external_fonts: true,
+                ..RenderOptions::default()
+            },
+        );
+        assert!(linked.contains("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"));
+        assert!(linked.contains("https://fonts.googleapis.com/css2?family=Geist"));
+    }
+
+    #[test]
+    fn custom_theme_tokens_and_extra_css_are_emitted() {
+        let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+        let custom = trel_theme::Theme::overrides_from_toml(
+            r##"
+[color]
+canvas = "#101010"
+accent_dot = "#FF5500"
+[font]
+display = "Georgia, serif"
+"##,
+        )
+        .unwrap();
+        let html = render_document(
+            &tree,
+            &RenderOptions {
+                theme_tokens: Some(custom),
+                extra_css: ".custom-rule { color: red; }\n</style><script>alert(1)</script>".into(),
+                ..RenderOptions::default()
+            },
+        );
+        assert!(html.contains("--bg-canvas: #101010;"));
+        assert!(html.contains("--accent-dot: #FF5500;"));
+        assert!(html.contains("--font-display: Georgia, serif;"));
+        assert!(html.contains("--bg-subtle: #FAFAFA;"));
+        // Dark variables still override the light set when body.trel--dark is active.
+        assert!(html.contains("body.trel--dark"));
+        assert!(html.contains("--bg-canvas: #0A0A0A;"));
+        // Extra CSS lands after the base stylesheet, with `</style>` neutralized.
+        assert!(html.contains(".custom-rule { color: red; }"));
+        assert!(html.contains("<\\/style><script>alert(1)<\\/script>"));
+        assert_eq!(html.matches("</style>").count(), 1);
+        assert!(!html.contains("</style><script>"));
+        assert!(html.find(".custom-rule").unwrap() > html.find(".page {").unwrap());
+    }
