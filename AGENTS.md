@@ -16,21 +16,23 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `crates/trel-proto` — 本机 Unix socket 逐行 JSON 会话协议（每会话 token）
   - `crates/trel-cli` — `trel` 二进制：`new/gen/check/test/bless/run/describe/tree/act/invoke/observe/expect/trace/wait/undo/stop/preview/explain/catalog/docs`
   - `examples/tasks` — 示例应用（`table` + `form`）；细节见 `examples/tasks/AGENTS.md`
-  - `.github/workflows/ci.yml` — CI（rustfmt / clippy / 三平台测试 / MSRV / 示例与脚手架 e2e）
-  - `scripts/check.sh` — 本地统一检查入口
+  - `.github/workflows/ci.yml` — CI（rustfmt / clippy / 三平台测试 / rustdoc / MSRV / 示例与脚手架 e2e）
+  - `scripts/check.sh` — 本地统一检查入口（fmt + clippy + 全量测试 + rustdoc + 示例门禁）
+  - `TESTING.md` — 测试分层、跨平台注意事项与新增测试约定
 
 ## Commands
 
 环境要求：Rust 1.85+（stable 即可，含 rustfmt 与 clippy）；POSIX sh（Windows 用 Git Bash 运行脚本）。
 
 ```sh
-sh scripts/check.sh                    # 统一完整检查：fmt + clippy + 全量测试 + 示例门禁
+sh scripts/check.sh                    # 统一完整检查：fmt + clippy + 全量测试 + rustdoc + 示例门禁
 cargo fetch --locked                   # 按 Cargo.lock 拉取依赖（构建/测试也会自动拉取）
 
 # 单独运行各项检查
 cargo fmt -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros -p trel-cli -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo test --workspace --locked --all-targets
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo build -p trel-cli --locked       # 构建 CLI → target/debug/trel
 (cd examples/tasks && ../../target/debug/trel check && ../../target/debug/trel test)
 ```

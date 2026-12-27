@@ -114,19 +114,22 @@ pub(crate) fn render_component(node: &Node) -> String {
         Role::List => render_list(node),
         Role::ListItem => render_list_item(node),
         Role::Row => format!(
-            r#"<div class="g-row">{}</div>"#,
+            r#"<div class="g-row" data-node="{}">{}</div>"#,
+            escape_html(&node.id),
             node.children
                 .iter()
                 .map(render_component)
                 .collect::<String>()
         ),
         Role::Heading => format!(
-            r#"<h3 class="group-title">{}</h3>"#,
+            r#"<h3 class="group-title" data-node="{}">{}</h3>"#,
+            escape_html(&node.id),
             escape_html(&node.label)
         ),
         Role::Text => render_text_node(node),
         Role::Status => format!(
-            r#"<div class="inline-status"><span class="empty-mark" aria-hidden="true"></span>{}</div>"#,
+            r#"<div class="inline-status" data-node="{}"><span class="empty-mark" aria-hidden="true"></span>{}</div>"#,
+            escape_html(&node.id),
             escape_html(&node.label)
         ),
         Role::Table => format!(r#"<div class="table-scroll">{}</div>"#, render_table(node)),
@@ -138,8 +141,9 @@ pub(crate) fn render_component(node: &Node) -> String {
 
 pub(crate) fn render_generic(node: &Node) -> String {
     let mut out = format!(
-        r#"<span class="gen-node" data-role="{}">{}"#,
+        r#"<span class="gen-node" data-role="{}" data-node="{}">{}"#,
         node.role.as_str(),
+        escape_html(&node.id),
         escape_html(&node.label)
     );
     if let Some(value) = &node.value {

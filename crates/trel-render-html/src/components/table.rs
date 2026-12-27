@@ -163,7 +163,11 @@ pub(crate) fn render_table(node: &Node) -> String {
         || pins.iter().any(|p| p.is_some());
 
     let mut out = String::new();
-    let _ = write!(out, r#"<table class="{table_classes}" role="grid">"#);
+    let _ = write!(
+        out,
+        r#"<table class="{table_classes}" role="grid" data-node="{}">"#,
+        escape_html(&node.id)
+    );
     if has_column_meta {
         out.push_str("<colgroup>");
         for &i in &visible {
@@ -212,9 +216,14 @@ pub(crate) fn render_table(node: &Node) -> String {
                 let style_attr = pins[i]
                     .map(|_| r#" style="pointer-events:auto""#)
                     .unwrap_or("");
+                let node_attr = if sortable {
+                    String::new()
+                } else {
+                    format!(r#" data-node="{}""#, escape_html(&header.id))
+                };
                 let _ = write!(
                     out,
-                    r#"<th scope="col" class="{th_class}"{style_attr}>{content}</th>"#
+                    r#"<th scope="col" class="{th_class}"{style_attr}{node_attr}>{content}</th>"#
                 );
             }
             None => {

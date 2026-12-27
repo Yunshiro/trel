@@ -243,7 +243,11 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
         (false, false) => "trel",
     };
     let _ = writeln!(html, "<body class=\"{body_class}\">");
-    html.push_str("<main class=\"page\">\n");
+    let _ = writeln!(
+        html,
+        r#"<main class="page" data-node="{}">"#,
+        escape_html(&window.id)
+    );
 
     // Top bar
     let _ = writeln!(
@@ -257,7 +261,14 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
     html.push_str("<section class=\"hero zone\">\n");
     html.push_str("<span class=\"crosshair crosshair--l\" aria-hidden=\"true\">+</span><span class=\"crosshair crosshair--r\" aria-hidden=\"true\">+</span>\n");
     html.push_str("<div class=\"pill\"><span class=\"dot dot--live\" aria-hidden=\"true\"></span>Semantic tree · live preview</div>\n");
-    let _ = writeln!(html, "<h1 class=\"display\">{}</h1>", escape_html(&title));
+    let heading_attr = heading
+        .map(|node| format!(r#" data-node="{}""#, escape_html(&node.id)))
+        .unwrap_or_default();
+    let _ = writeln!(
+        html,
+        "<h1 class=\"display\"{heading_attr}>{}</h1>",
+        escape_html(&title)
+    );
     let _ = writeln!(
         html,
         "<p class=\"lede\">{}</p>",
@@ -267,7 +278,10 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
     html.push_str("</section>\n");
 
     // Stage
-    html.push_str("<section class=\"stage zone\">\n");
+    let screen_attr = screen
+        .map(|node| format!(r#" data-node="{}""#, escape_html(&node.id)))
+        .unwrap_or_default();
+    let _ = writeln!(html, "<section class=\"stage zone\"{screen_attr}>");
     html.push_str("<span class=\"crosshair crosshair--l\" aria-hidden=\"true\">+</span><span class=\"crosshair crosshair--r\" aria-hidden=\"true\">+</span>\n");
     if toolbar.is_some() || table.is_some() {
         html.push_str(&toolbar_html);

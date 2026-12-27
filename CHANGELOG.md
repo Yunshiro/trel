@@ -24,8 +24,22 @@ All notable changes to this project are documented in this file.
   direct field-by-field node diffing without per-node JSON signatures, and
   allocation-free streaming state hashing/token estimation while preserving
   exact hashes and diff output.
+- Test matrix and quality gates: full 94-role HTML safety/escaping/accessibility
+  matrix (malicious text/ids, URL allowlist fallbacks for media/link roles,
+  duplicate ids/labels, gallery rendering), schema/builder/render consistency
+  checks, deterministic fixed-seed fuzz suites for spec/theme/query/schema/UUID/
+  Date parsing, runtime state-machine invariant tests (rev/log/snapshot bounds,
+  deterministic hashes and replay, undo/timer/taint restoration, permission
+  combinations), cross-platform CLI e2e (`new`/`gen`/`check --no-cargo`/
+  `explain`/`catalog`/`docs`, drift codes and CRLF normalization), all-platform
+  preview security pure-function tests, and a stable semantic structure digest
+  for key HTML preview components. Added `TESTING.md` (Chinese contributor
+  guide), `cargo test --workspace --locked --all-targets` and a
+  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` gate to
+  `scripts/check.sh` and CI.
 - Workspace-wide CI: formatting, clippy, tests on Linux/macOS/Windows, MSRV
-  check (Rust 1.85), example-app gate and `trel new` scaffold end-to-end check.
+  check (Rust 1.85), rustdoc warnings-as-errors, example-app gate and `trel new`
+  scaffold end-to-end check.
 - crates.io metadata (descriptions, keywords, categories, repository) and
   versioned workspace dependencies.
 - Per-process authentication token, same-origin `Host`/`Origin` checks,
@@ -144,6 +158,10 @@ All notable changes to this project are documented in this file.
   message instead of failing to compile.
 
 ### Fixed
+- HTML preview now emits escaped `data-node` attributes on all rendered
+  component nodes (including rows, headings, text, status, spacer, separator,
+  toolbar, tables and non-sortable table headers), and escapes drawer/dialog
+  eyebrow ids.
 - License metadata now consistently points to MIT (README, Cargo metadata,
   LICENSE).
 - Windows: drift checks, semantic snapshots and spec tests now normalize

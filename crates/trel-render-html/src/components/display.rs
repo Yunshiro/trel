@@ -261,7 +261,7 @@ pub(crate) fn render_card(node: &Node) -> String {
     )
 }
 
-pub(crate) fn render_text_node(node: &Node) -> String {
+fn text_content(node: &Node) -> String {
     let mut content = escape_html(&node.label);
     if let Some(value) = &node.value {
         if !value.is_empty() {
@@ -269,7 +269,15 @@ pub(crate) fn render_text_node(node: &Node) -> String {
             content.push_str(&escape_html(value));
         }
     }
-    format!(r#"<p class="body-text">{content}</p>"#)
+    content
+}
+
+pub(crate) fn render_text_node(node: &Node) -> String {
+    format!(
+        r#"<p class="body-text" data-node="{}">{}</p>"#,
+        escape_html(&node.id),
+        text_content(node)
+    )
 }
 
 pub(crate) fn render_list(node: &Node) -> String {
@@ -298,7 +306,7 @@ pub(crate) fn render_list_item(node: &Node) -> String {
         classes.push_str(" stack-item--swipe");
     }
     let inner = if node.children.is_empty() {
-        let mut html = render_text_node(node);
+        let mut html = format!(r#"<p class="body-text">{}</p>"#, text_content(node));
         if let Some(desc) = node.description.as_ref().filter(|d| {
             !d.split_whitespace()
                 .any(|token| token == "swipe" || token.starts_with("gap="))

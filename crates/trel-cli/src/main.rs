@@ -40,7 +40,7 @@ enum Command {
     /// Scaffold a new Trel project
     New {
         name: String,
-        /// Target directory (default: ./<name>)
+        /// Target directory (default: `./<name>`)
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Local path to the trel facade crate for development (default: crates.io version
@@ -48,7 +48,7 @@ enum Command {
         #[arg(long)]
         trel_path: Option<String>,
     },
-    /// Generate src/generated/* and tests/generated_<screen>.rs from app.toml
+    /// Generate `src/generated/*` and `tests/generated_<screen>.rs` from app.toml
     Gen,
     /// Validate the spec, detect generated-code drift and run cargo check
     Check {
@@ -139,13 +139,13 @@ enum Command {
     /// Render the current semantic tree as a self-contained HTML preview using the
     /// project's theme tokens (or the built-in Geist Light theme)
     Preview {
-        /// Output HTML path (default: <project>/.trel/preview.html)
+        /// Output HTML path (default: `<project>/.trel/preview.html`)
         #[arg(long)]
         out: Option<PathBuf>,
         /// Open the rendered file (or the live preview URL) in the default browser
         #[arg(long)]
         open: bool,
-        /// Serve an interactive preview on http://127.0.0.1:<port>; clicks and typing drive the live session
+        /// Serve an interactive preview on `http://127.0.0.1:<port>`; clicks and typing drive the live session
         #[arg(long)]
         serve: bool,
         /// Port for --serve
@@ -744,10 +744,10 @@ fn open_target(target: &str) -> std::io::Result<()> {
     }
 }
 
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 const MAX_PREVIEW_BODY: usize = 256 * 1024;
 
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn html_escape(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -756,7 +756,7 @@ fn html_escape(input: &str) -> String {
         .replace('"', "&quot;")
 }
 
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -768,18 +768,52 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn host_allowed(host: &str, allowed: &[String]) -> bool {
     allowed
         .iter()
         .any(|candidate| candidate.eq_ignore_ascii_case(host))
 }
 
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn origin_allowed(origin: &str, allowed: &[String]) -> bool {
     allowed
         .iter()
         .any(|host| format!("http://{host}").eq_ignore_ascii_case(origin))
+}
+
+/// Splits the request line and headers of an HTTP/1.1 request head. Header names are
+/// lowercased and values trimmed; malformed header lines without `:` are ignored.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_request_head(
+    header_text: &str,
+) -> (String, String, std::collections::HashMap<String, String>) {
+    let mut lines = header_text.split("\r\n");
+    let mut parts = lines.next().unwrap_or("").split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("/").to_string();
+    let mut headers = std::collections::HashMap::new();
+    for line in lines {
+        if let Some((key, value)) = line.split_once(':') {
+            headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+    (method, path, headers)
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn request_content_length(headers: &std::collections::HashMap<String, String>) -> usize {
+    headers
+        .get("content-length")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0)
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn content_type_is_json(value: Option<&str>) -> bool {
+    value
+        .map(|value| value.to_ascii_lowercase().starts_with("application/json"))
+        .unwrap_or(false)
 }
 
 #[cfg(unix)]
@@ -965,7 +999,6 @@ fn handle_preview_connection(
     direction: &Option<String>,
     lang: &Option<String>,
 ) -> std::io::Result<()> {
-    use std::collections::HashMap;
     use std::io::Read;
     use std::time::Duration;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -986,20 +1019,8 @@ fn handle_preview_connection(
         }
     };
     let header_text = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = header_text.split("\r\n");
-    let mut parts = lines.next().unwrap_or("").split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let path = parts.next().unwrap_or("/").to_string();
-    let mut headers: HashMap<String, String> = HashMap::new();
-    for line in lines {
-        if let Some((key, value)) = line.split_once(':') {
-            headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
-        }
-    }
-    let content_length = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
+    let (method, path, headers) = parse_request_head(&header_text);
+    let content_length = request_content_length(&headers);
     if content_length > MAX_PREVIEW_BODY {
         return preview_json_error(
             &mut stream,
@@ -1061,11 +1082,7 @@ fn handle_preview_connection(
             }
         }
         ("POST", "/action") => {
-            let content_type_ok = headers
-                .get("content-type")
-                .map(|v| v.to_ascii_lowercase().starts_with("application/json"))
-                .unwrap_or(false);
-            if !content_type_ok {
+            if !content_type_is_json(headers.get("content-type").map(String::as_str)) {
                 return preview_json_error(
                     &mut stream,
                     "415 Unsupported Media Type",
@@ -1174,13 +1191,21 @@ fn session_call(project: &Path, method: &str, params: Value, pretty: bool) -> Re
     }
 }
 
-#[cfg(all(test, unix))]
-mod preview_tests {
-    use super::{constant_time_eq, host_allowed, origin_allowed};
+#[cfg(test)]
+mod preview_security_tests {
+    use super::{
+        constant_time_eq, content_type_is_json, host_allowed, html_escape, origin_allowed,
+        parse_request_head, request_content_length,
+    };
+    use std::collections::HashMap;
+
+    fn allowed_hosts() -> Vec<String> {
+        vec!["127.0.0.1:4173".to_string(), "localhost:4173".to_string()]
+    }
 
     #[test]
     fn preview_rejects_foreign_hosts_origins_and_bad_tokens() {
-        let allowed = vec!["127.0.0.1:4173".to_string(), "localhost:4173".to_string()];
+        let allowed = allowed_hosts();
         assert!(host_allowed("127.0.0.1:4173", &allowed));
         assert!(host_allowed("LOCALHOST:4173", &allowed));
         assert!(!host_allowed("evil.example:4173", &allowed));
@@ -1191,6 +1216,198 @@ mod preview_tests {
         assert!(constant_time_eq(b"secret", b"secret"));
         assert!(!constant_time_eq(b"secret", b"secrex"));
         assert!(!constant_time_eq(b"secret", b"secre"));
+    }
+
+    #[test]
+    fn host_allowlist_rejects_malformed_and_suffixed_hosts() {
+        let allowed = allowed_hosts();
+        for host in [
+            "",
+            "localhost",
+            "localhost:41730",
+            "localhost:4173:extra",
+            "localhost:4173/",
+            "http://localhost:4173",
+            "localhost:4173, evil.example:4173",
+            "localhost:4173 ",
+            " localhost:4173",
+            "127.0.0.1:4173.evil.example",
+            "[::1]:4173",
+        ] {
+            assert!(!host_allowed(host, &allowed), "host `{host}` must fail");
+        }
+        assert!(host_allowed("LocalHost:4173", &allowed));
+        assert!(!host_allowed("localhost:4173", &[]));
+    }
+
+    #[test]
+    fn origin_allowlist_is_strict_about_scheme_port_and_full_value() {
+        let allowed = allowed_hosts();
+        for origin in [
+            "",
+            "null",
+            "http://localhost:4173/",
+            "http://localhost:4173/action",
+            "http://localhost:4173 ",
+            "http://localhost:4173\r\nX-Injected: 1",
+            "http://localhost:9999",
+            "http://localhost",
+            "https://localhost:4173",
+            "http://evil.example@localhost:4173",
+            "http://localhost:4173@evil.example",
+            "http://localhost:4173, http://evil.example",
+            "ws://localhost:4173",
+        ] {
+            assert!(
+                !origin_allowed(origin, &allowed),
+                "origin `{origin}` must fail"
+            );
+        }
+        // The existing check is an ASCII case-insensitive full-string comparison.
+        assert!(origin_allowed("HTTP://LOCALHOST:4173", &allowed));
+        assert!(!origin_allowed("http://127.0.0.1:4173", &[]));
+    }
+
+    #[test]
+    fn constant_time_eq_handles_empty_lengths_and_non_ascii_bytes() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(!constant_time_eq(b"", b"a"));
+        assert!(constant_time_eq("tökén".as_bytes(), "tökén".as_bytes()));
+        assert!(!constant_time_eq("tökén".as_bytes(), "token".as_bytes()));
+        assert!(!constant_time_eq(b"a\0b", b"a\0c"));
+        assert!(constant_time_eq(b"\0\0", b"\0\0"));
+        assert!(!constant_time_eq(b"\0", b"\0\0"));
+    }
+
+    #[test]
+    fn html_escape_covers_text_and_quote_breakers() {
+        assert_eq!(
+            html_escape(r#"<script>alert("x" & 'y')</script>"#),
+            "&lt;script&gt;alert(&quot;x&quot; &amp; 'y')&lt;/script&gt;"
+        );
+        assert_eq!(html_escape(""), "");
+        assert_eq!(
+            html_escape("line1\nline2\t<&>\"\0"),
+            "line1\nline2\t&lt;&amp;&gt;&quot;\0"
+        );
+        // Existing escaping is sufficient for HTML text interpolation; apostrophes are
+        // only emitted inside double-quoted attributes (or as text) in the preview shell.
+        assert!(!html_escape(r#""><img src=x onerror=alert(1)>"#).contains("\""));
+    }
+
+    #[test]
+    fn parse_request_head_handles_malformed_duplicate_and_unusual_headers() {
+        let (method, path, headers) = parse_request_head(
+            "POST /action?x=1 HTTP/1.1\r\n\
+             Host: evil.example:4173\r\n\
+             HOST : localhost:4173 \r\n\
+             Content-Type: Application/JSON; charset=utf-8\r\n\
+             Content-Length: 12\r\n\
+             X-Trel-Preview-Token: secret\r\n\
+             Malformed line without colon\r\n\
+             : empty-name\r\n\
+             X-Empty:\r\n\
+             X-Colon: a:b:c\r\n\
+             ",
+        );
+        assert_eq!(method, "POST");
+        assert_eq!(path, "/action?x=1");
+        assert_eq!(
+            headers.get("host").map(String::as_str),
+            Some("localhost:4173")
+        );
+        assert_eq!(
+            headers.get("content-type").map(String::as_str),
+            Some("Application/JSON; charset=utf-8")
+        );
+        assert_eq!(
+            headers.get("content-length").map(String::as_str),
+            Some("12")
+        );
+        assert_eq!(
+            headers.get("x-trel-preview-token").map(String::as_str),
+            Some("secret")
+        );
+        assert_eq!(headers.get("x-empty").map(String::as_str), Some(""));
+        assert_eq!(headers.get("x-colon").map(String::as_str), Some("a:b:c"));
+        assert!(!headers.contains_key("malformed line without colon"));
+        // Preserves the existing parser behavior for a malformed empty header name; the
+        // server never consults the empty key.
+        assert_eq!(headers.get("").map(String::as_str), Some("empty-name"));
+
+        let (method, path, headers) = parse_request_head("");
+        assert_eq!(method, "");
+        assert_eq!(path, "/");
+        assert!(headers.is_empty());
+
+        let (method, path, headers) = parse_request_head("GET / HTTP/1.1\nHost: localhost:4173");
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/");
+        assert!(headers.is_empty());
+
+        let (method, path, _) = parse_request_head("GET\r\n");
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/");
+    }
+
+    #[test]
+    fn content_length_and_content_type_edges() {
+        let mut headers = HashMap::new();
+        assert_eq!(request_content_length(&headers), 0);
+        for (raw, expected) in [
+            ("0", 0),
+            ("1", 1),
+            ("12", 12),
+            ("+12", 12),
+            ("-1", 0),
+            ("abc", 0),
+            ("12 34", 0),
+            (" 12", 0),
+            ("18446744073709551616", 0),
+            ("999999", 999_999),
+        ] {
+            headers.insert("content-length".to_string(), raw.to_string());
+            assert_eq!(request_content_length(&headers), expected, "raw `{raw}`");
+        }
+        headers.clear();
+        headers.insert("content-length".to_string(), " 12 ".to_string());
+        assert_eq!(request_content_length(&headers), 0);
+        headers.insert("content-length".to_string(), "12".to_string());
+        headers.insert("Content-Length".to_string(), "999".to_string());
+        // The HTTP parser lowercases header names before calling this helper.
+        assert_eq!(request_content_length(&headers), 12);
+        headers.insert("content-length".to_string(), "999".to_string());
+        assert_eq!(request_content_length(&headers), 999);
+
+        assert!(!content_type_is_json(None));
+        for value in [
+            "",
+            " ",
+            " application/json",
+            "text/plain",
+            "text/html",
+            "multipart/form-data",
+            "application/x-www-form-urlencoded",
+        ] {
+            assert!(
+                !content_type_is_json(Some(value)),
+                "content-type `{value}` must be rejected"
+            );
+        }
+        for value in [
+            "application/json",
+            "Application/JSON",
+            "application/json; charset=utf-8",
+            "APPLICATION/JSON;charset=utf-8",
+            // Prefix matching preserves the existing server behavior for vendor suffixes.
+            "application/json-v2",
+            "application/jsonish",
+        ] {
+            assert!(
+                content_type_is_json(Some(value)),
+                "content-type `{value}` must be accepted"
+            );
+        }
     }
 }
 

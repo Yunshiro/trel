@@ -12,6 +12,8 @@
 
   （环境要求 Rust 1.85+、rustfmt、clippy；Windows 请用 Git Bash 运行脚本。）
 
+  测试分层、跨平台注意事项与如何更新 HTML 结构摘要见 [TESTING.md](TESTING.md)。
+
 - 在 PR 描述中说明风险等级与回滚方式（revert 本 PR、禁用特性或重新发布上一版本）。
 - 欢迎 AI 生成的代码，但提交者必须理解代码并对其负责。AI 评审不能替代人类评审。
 - 安全漏洞：不要公开开 Issue。请私下向维护者报告（若仓库启用 GitHub 私密漏洞报告，请优先使用；见 `SECURITY.md`（若存在））。

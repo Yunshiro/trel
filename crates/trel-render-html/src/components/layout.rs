@@ -13,8 +13,9 @@ pub(crate) fn render_toolbar(node: &Node) -> String {
         }
     }
     format!(
-        r#"<div class="toolbar" role="toolbar" aria-label="{label}"><div class="toolbar-group">{left}</div><div class="toolbar-group toolbar-group--end">{right}</div></div>"#,
+        r#"<div class="toolbar" role="toolbar" aria-label="{label}" data-node="{id}"><div class="toolbar-group">{left}</div><div class="toolbar-group toolbar-group--end">{right}</div></div>"#,
         label = escape_html(&node.label),
+        id = escape_html(&node.id),
         left = left.join(""),
         right = right.join("")
     )
@@ -109,8 +110,11 @@ pub(crate) fn render_padding(node: &Node) -> String {
     )
 }
 
-pub(crate) fn render_spacer(_node: &Node) -> String {
-    r#"<div class="trel-spacer" aria-hidden="true"></div>"#.to_string()
+pub(crate) fn render_spacer(node: &Node) -> String {
+    format!(
+        r#"<div class="trel-spacer" aria-hidden="true" data-node="{}"></div>"#,
+        escape_html(&node.id)
+    )
 }
 
 pub(crate) fn render_scroll(node: &Node) -> String {
@@ -144,10 +148,12 @@ pub(crate) fn render_scroll(node: &Node) -> String {
 }
 
 pub(crate) fn render_separator(node: &Node) -> String {
+    let id = escape_html(&node.id);
     if node.parse_props().has_flag("vertical") {
-        r#"<span class="separator separator--v" role="separator" aria-orientation="vertical"></span>"#
-            .to_string()
+        format!(
+            r#"<span class="separator separator--v" role="separator" aria-orientation="vertical" data-node="{id}"></span>"#
+        )
     } else {
-        r#"<hr class="separator" role="separator">"#.to_string()
+        format!(r#"<hr class="separator" role="separator" data-node="{id}">"#)
     }
 }

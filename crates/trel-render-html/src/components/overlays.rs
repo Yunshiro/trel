@@ -63,11 +63,13 @@ pub(crate) fn render_drawer(node: &Node) -> String {
         "drawer-wrap"
     };
     let body: String = node.children.iter().map(render_component).collect();
-    let eyebrow = node
-        .id
-        .strip_prefix("drawer.")
-        .unwrap_or("drawer")
-        .to_ascii_uppercase();
+    let eyebrow = escape_html(
+        &node
+            .id
+            .strip_prefix("drawer.")
+            .unwrap_or("drawer")
+            .to_ascii_uppercase(),
+    );
     format!(
         r#"<div class="drawer-scrim" aria-hidden="true"></div><div class="{wrap_class}"><aside class="drawer" role="dialog" aria-modal="true" aria-label="{label}" data-node="{id}"><header class="drawer-head"><div class="drawer-eyebrow"><span class="square-mark" aria-hidden="true"></span>{eyebrow}</div><h2 class="drawer-title">{label}</h2></header><div class="drawer-body">{body}</div></aside></div>"#,
         label = escape_html(&node.label),
@@ -96,11 +98,13 @@ pub(crate) fn render_dialog(node: &Node) -> String {
             _ => fields.push_str(&render_component(child)),
         }
     }
-    let eyebrow = node
-        .id
-        .strip_prefix("dialog.")
-        .unwrap_or("dialog")
-        .to_ascii_uppercase();
+    let eyebrow = escape_html(
+        &node
+            .id
+            .strip_prefix("dialog.")
+            .unwrap_or("dialog")
+            .to_ascii_uppercase(),
+    );
     let mut buttons = secondary;
     buttons.extend(primary);
     format!(

@@ -1,0 +1,65 @@
+# 测试指南
+
+本文档说明 Trel 的测试分层、质量门禁、本地运行方式，以及新增测试时需要遵守的约定。
+
+## 统一质量门禁
+
+提交前运行：
+
+```sh
+sh scripts/check.sh
+```
+
+脚本与 CI（`.github/workflows/ci.yml`）保持一致，依次执行：
+
+1. `cargo fmt`（仅库与 CLI crate，不含 `examples/tasks` 生成代码）
+2. `cargo clippy --workspace --all-targets --locked -- -D warnings`
+3. `cargo test --workspace --locked --all-targets`（含集成测试、示例 target 与跨平台 CLI e2e）
+4. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
+5. 构建 `trel` CLI，并在 `examples/tasks` 中运行 `trel check` 与 `trel test`
+
+CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MSRV（Rust 1.85）`cargo check --workspace --all-targets --locked` 与脚手架 e2e。Windows 上会话类命令依赖 Unix domain socket，因此不运行 `trel run/invoke/preview --serve`；静态 CLI 命令与所有纯逻辑/渲染/解析测试均在 Windows 运行。Windows 本地请用 Git Bash 运行 `scripts/check.sh`。
+
+## 测试分层与位置
+
+| 范围 | 位置 | 关注点 |
+|---|---|---|
+| 单元测试 | 各 crate `src/` 内 `#[cfg(test)]` | 解析、布局/渲染片段、运行时策略、脚手架模板 |
+| 角色 schema 与构建器 | `crates/trel-core/tests/schema_consistency.rs` | 94 个 `Role` schema 完整性、token 约束边界、诊断、`validate_tree_props`、全部 typed builders |
+| 标识符/参数边界与模糊 | `crates/trel-core/tests/id_boundaries.rs` | `Uuid`/`Date` 严格解析、固定种子随机输入不 panic、`params` 任意 JSON |
+| 主题解析模糊 | `crates/trel-theme/tests/theme_fuzz.rs` | 随机/畸形 TOML 与结构化 token 文档不 panic；被接受的主题 CSS 不得注入声明 |
+| 规格解析模糊 | `crates/trel-spec/tests/spec_fuzz.rs` | `parse_str` 随机/变异 TOML 不 panic、诊断结构完整、`FieldType`/theme 路径边界 |
+| 运行时状态机不变量 | `crates/trel-runtime/tests/runtime_invariants.rs` | 随机操作序列下 rev 单调、日志/快照上限、state hash 可复现、失败操作不可观测、undo/timer/taint 恢复、权限+taint 组合、`observe` 与 `tree_diff` 一致、同脚本重放一致 |
+| 解析器/校验器模糊 | `crates/trel-runtime/tests/parser_fuzz.rs` | 状态查询词法/解析、JSON Schema `validate_with_defaults` 随机输入不 panic 与边界/默认值 |
+| 全角色 HTML 安全矩阵 | `crates/trel-render-html/tests/role_safety_matrix.rs` | 94 个 Role 的恶意文本/属性转义、`data-node` 覆盖、ARIA/语义标记、URL allowlist 回退（image/avatar/web_view/video/rich_text link）、重复节点 id/label、gallery 树全角色可渲染 |
+| HTML 稳定性 | `crates/trel-render-html/tests/html_stability.rs` | 关键组件树的确定性、语义/ARIA 断言、节点 id 列表与结构摘要（非全页字节快照） |
+| CLI 跨平台 e2e | `crates/trel-cli/tests/cli_e2e.rs` | `trel new`/`gen`/`check --no-cargo`/`explain`/`catalog`/`docs`，JSON/人类输出、退出码、诊断码、`gen` 幂等与漂移检测（`TREL-GEN-0001/0002/0003`）、CRLF 归一化、临时目录清理 |
+| 预览安全纯函数 | `crates/trel-cli/src/main.rs` 内 `preview_security_tests` | 跨平台（含 Windows）验证 `Host`/`Origin`/token 常量时间比较、HTML 转义、HTTP 请求头解析、`Content-Type` 与 `Content-Length` 边界 |
+| 示例应用 | `examples/tasks/tests/` | 手写流程、生成测试与语义快照、HTML 预览断言 |
+| 性能与规模 | `crates/trel-runtime/tests/runtime_perf.rs` | 大树 diff/observe/undo 正确性；忽略基准用 `cargo test -p trel-runtime --test runtime_perf -- --ignored --nocapture` 手动运行 |
+
+## 单独运行
+
+```sh
+cargo test --workspace --locked --all-targets
+cargo test -p trel-render-html --test role_safety_matrix --locked
+cargo test -p trel-cli --test cli_e2e --locked
+cargo test -p trel-runtime --test runtime_invariants --locked
+cargo test -p trel-spec --test spec_fuzz --locked
+cargo test -p trel-theme --test theme_fuzz --locked
+cargo test -p trel-core --test schema_consistency --test id_boundaries --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+
+cargo build -p trel-cli --locked
+(cd examples/tasks && ../../target/debug/trel check && ../../target/debug/trel test)
+```
+
+## 约定
+
+- **不引入新依赖**：模糊/属性式测试使用固定种子的本地伪随机数（xorshift），所有命令使用 `--locked`。
+- **确定性**：随机测试必须固定种子，失败可复现；不要使用真实时间、网络或未播种随机数。
+- **跨平台**：路径比较先归一化 `\`/`/`；文件内容比较先归一化 CRLF/LF；依赖 Unix domain socket 的测试保持 `#[cfg(unix)]`。标记为 cross-platform 的测试应在 Windows 可编译可运行。
+- **临时目录**：CLI e2e 在系统临时目录创建唯一目录并在 `Drop` 中清理；若测试中断，可手动删除名称以 `trel cli e2e-` 开头的残留目录。
+- **HTML 稳定性摘要**：`crates/trel-render-html/tests/html_stability.rs` 中的 `STABLE_STRUCTURE_HASH` 由 body 内语义标签、`data-node`、`role`/`aria-*`/`data-*` 及少量结构属性计算，忽略 `<style>`、文案与 `class`/`style` 展示属性。仅当有意修改组件标记/ARIA/节点结构时，运行测试并把断言输出中的新摘要更新到常量；主题、CSS 与纯文案改动不应改动它。
+- **生成文件**：不要手改 `examples/tasks/src/generated/**`、`examples/tasks/tests/generated_*.rs` 或 `previews/**`；修改规格或生成器后运行 `trel gen`，语义快照更新先审阅 diff 再 `trel bless`。
+- **缺陷修复**：先写失败的回归测试，再修复。高风险路径见 `REVIEW.md`。

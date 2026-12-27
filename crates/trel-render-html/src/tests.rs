@@ -497,7 +497,7 @@ fn renders_buttons_with_primary_secondary_and_disabled_states() {
     assert!(html.contains("class=\"btn btn--primary\""));
     assert!(html.contains("Create item</button>"));
     assert!(html.contains("class=\"btn btn--secondary\" type=\"button\" data-node=\"screens.Demo/toolbar/delete\" disabled"));
-    assert!(html.contains("<h1 class=\"display\">Demo</h1>"));
+    assert!(html.contains("<h1 class=\"display\" data-node=\"screens.Demo/heading\">Demo</h1>"));
     assert!(html.contains("--bg-canvas: #FFFFFF"));
     assert!(html.contains("--accent-dot: #0070F3"));
 }
@@ -738,7 +738,9 @@ fn renders_extended_component_set_from_node_state() {
         ),
     );
     let html = render_document(&tree, &RenderOptions::default());
-    assert!(html.contains("<h1 class=\"display\">Components</h1>"));
+    assert!(html.contains(
+        "<h1 class=\"display\" data-node=\"screens.Components/heading\">Components</h1>"
+    ));
     assert!(html.contains("class=\"card card--wide\""));
     assert!(html.contains("class=\"btn btn--primary is-loading\""));
     assert!(html.contains("class=\"btn-spinner\""));
@@ -1031,7 +1033,7 @@ fn typed_builders_render_and_validate_a_full_component_tree() {
     assert!(html.contains(r#"class="icon-btn icon-btn--primary""#));
     assert!(html.contains("grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;"));
     assert!(html.contains("padding:8px 8px 8px 8px;"));
-    assert!(html.contains(r#"<div class="g-row">"#));
+    assert!(html.contains(r#"<div class="g-row" data-node="layout-row">"#));
     assert!(html.contains("trel-badge--accent"));
     assert!(html.contains(r#"class="toast" role="status""#));
     assert!(html.contains(r#"class="dialog" role="dialog""#));

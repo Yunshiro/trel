@@ -10,7 +10,11 @@ cargo fmt \
   -p trel-cli -- --check
 
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+# --all-targets also builds integration tests and examples, including the
+# cross-platform CLI e2e tests and the gallery example.
+cargo test --workspace --locked --all-targets
+# Fails on broken intra-doc links or malformed rustdoc (e.g. unescaped HTML in CLI help).
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo build -p trel-cli --locked
 
 cd examples/tasks
