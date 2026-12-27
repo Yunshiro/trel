@@ -27,11 +27,13 @@ pub(crate) fn parse_text_field_options(node: &Node) -> TextFieldOptions {
         counter: props.has_flag("counter"),
         max_length: props.u32("maxlength"),
         prefix: props
-            .get("prefix")
+            .prop("prefix")
+            .map(|prop| prop.value)
             .filter(|value| !value.is_empty())
             .map(str::to_string),
         suffix: props
-            .get("suffix")
+            .prop("suffix")
+            .map(|prop| prop.value)
             .filter(|value| !value.is_empty())
             .map(str::to_string),
     }
@@ -250,7 +252,7 @@ pub(crate) fn render_slider(node: &Node) -> String {
         .filter(|value| value.is_finite())
         .unwrap_or(min)
         .clamp(min, max);
-    let suffix = tokens.get("suffix").unwrap_or("");
+    let suffix = tokens.prop("suffix").map(|prop| prop.value).unwrap_or("");
     let suffix_escaped = escape_html(suffix);
     let id = dom_id(node);
     let output = format!("{}{suffix_escaped}", fmt_num(value));
@@ -286,12 +288,22 @@ pub(crate) fn render_number_input(node: &Node) -> String {
         ""
     };
     let prefix = tokens
-        .get("prefix")
-        .map(|value| format!(r#"<span class="trel-affix">{}</span>"#, escape_html(value)))
+        .prop("prefix")
+        .map(|prop| {
+            format!(
+                r#"<span class="trel-affix">{}</span>"#,
+                escape_html(prop.value)
+            )
+        })
         .unwrap_or_default();
     let suffix = tokens
-        .get("suffix")
-        .map(|value| format!(r#"<span class="trel-affix">{}</span>"#, escape_html(value)))
+        .prop("suffix")
+        .map(|prop| {
+            format!(
+                r#"<span class="trel-affix">{}</span>"#,
+                escape_html(prop.value)
+            )
+        })
         .unwrap_or_default();
     let min_attr = tokens
         .f64("min")
@@ -424,7 +436,11 @@ pub(crate) fn render_date_picker(node: &Node) -> String {
     let selected = node.value.as_deref().and_then(Date::parse);
     let (year, month) = selected
         .map(|date| (date.year() as i32, date.month() as u32))
-        .or_else(|| tokens.get("month").and_then(parse_year_month))
+        .or_else(|| {
+            tokens
+                .prop("month")
+                .and_then(|prop| parse_year_month(prop.value))
+        })
         .unwrap_or((2026, 1));
     let (prev_year, prev_month) = shift_month(year, month, -1);
     let (next_year, next_month) = shift_month(year, month, 1);

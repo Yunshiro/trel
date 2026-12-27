@@ -48,17 +48,15 @@ pub(crate) fn render_tree_node(node: &Node) -> String {
     } else {
         format!(r#" aria-expanded="{}""#, node.state.expanded != Some(false))
     };
-    let desc = node
-        .description
-        .as_ref()
-        .filter(|text| !text.is_empty())
-        .map(|text| {
-            format!(
-                r#"<span class="trel-tree-desc">{}</span>"#,
-                escape_html(text)
-            )
-        })
-        .unwrap_or_default();
+    let tree_tokens = node.parse_props();
+    let desc = if tree_tokens.free_text.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<span class="trel-tree-desc">{}</span>"#,
+            escape_html(&tree_tokens.free_text)
+        )
+    };
     format!(
         r#"<li class="trel-tree-item" role="treeitem" data-node="{id}"{expanded_attr}><span class="trel-tree-label">{label}</span>{desc}{children}</li>"#,
         id = escape_html(&node.id),
@@ -90,17 +88,15 @@ pub(crate) fn render_stepper(node: &Node) -> String {
         } else {
             ""
         };
-        let desc = child
-            .description
-            .as_ref()
-            .filter(|text| !text.is_empty())
-            .map(|text| {
-                format!(
-                    r#"<span class="trel-step-desc">{}</span>"#,
-                    escape_html(text)
-                )
-            })
-            .unwrap_or_default();
+        let step_tokens = child.parse_props();
+        let desc = if step_tokens.free_text.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<span class="trel-step-desc">{}</span>"#,
+                escape_html(&step_tokens.free_text)
+            )
+        };
         let marker = if index < current {
             icon_svg("check", 13)
         } else {

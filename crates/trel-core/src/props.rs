@@ -8,11 +8,13 @@
 //! - which [`StateField`]s and [`Action`]s the component uses,
 //! - its ARIA role mapping and accessibility notes.
 //!
-//! The schema layer is additive: existing `Node` constructors keep working, and the
-//! renderer may share the parser while callers opt into [`Node::validate_props`] or
-//! [`validate_tree_props`] for structured diagnostics.
+//! The schema layer is additive: existing `Node` constructors keep working, the HTML
+//! renderer shares the parser, and callers can opt into [`Node::validate_props`],
+//! [`SemanticTree::validate_props`] or [`validate_tree_props`] for structured
+//! diagnostics. Schema descriptors implement `serde::Serialize` for external tooling
+//! such as `trel catalog schema:<role>`.
 
-use crate::{Action, Node, NodeState, Role, SemanticTree};
+use crate::{Action, Date, Node, NodeState, Role, SemanticTree};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -76,14 +78,15 @@ pub enum DescriptionMode {
 }
 
 /// A bare description token (a flag without a value), e.g. `small` or `vertical`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct FlagSpec {
     pub name: &'static str,
     pub doc: &'static str,
 }
 
 /// Constraint applied to a `key=value` description token.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ValueConstraint {
     /// Unsigned integer inside the inclusive range.
     Int { min: u32, max: u32 },
@@ -187,7 +190,7 @@ pub enum ConstraintFailure {
 }
 
 /// A `key=value` description token declaration.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct PropSpec {
     pub key: &'static str,
     pub constraint: ValueConstraint,
@@ -205,7 +208,8 @@ impl PropSpec {
 }
 
 /// Semantic kind of a node's `value` field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ValueKind {
     None,
     Text,
@@ -228,7 +232,7 @@ pub enum ValueKind {
 }
 
 /// Documentation and validation metadata for a node's `value` field.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct ValueSpec {
     pub kind: ValueKind,
     pub meaning: &'static str,
@@ -237,7 +241,7 @@ pub struct ValueSpec {
 }
 
 /// Schema for a component's `description` token grammar.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct DescriptionSchema {
     pub mode: DescriptionMode,
     pub flags: &'static [FlagSpec],
@@ -288,7 +292,7 @@ impl DescriptionSchema {
 }
 
 /// Full descriptor for one semantic [`Role`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct ComponentSchema {
     pub role: Role,
     pub summary: &'static str,
@@ -532,6 +536,13 @@ impl Node {
     }
 }
 
+impl SemanticTree {
+    /// Validates every node in the tree against its component schema.
+    pub fn validate_props(&self) -> Vec<PropIssue> {
+        validate_tree_props(self)
+    }
+}
+
 /// Parses a description with an explicit schema, collecting structured diagnostics.
 pub fn parse_description<'a>(
     role: Role,
@@ -674,16 +685,23 @@ fn validate_node_with_schema(schema: &ComponentSchema, node: &Node) -> Vec<PropD
             message: format!("missing required field `value` for {}", role.as_str()),
         });
     }
-    if let (ValueKind::Enum(allowed), Some(value)) = (schema.value.kind, node.value.as_deref()) {
-        if !allowed.contains(&value) {
-            let expected = format!("one of {}", allowed.join("|"));
-            diagnostics.push(PropDiagnostic {
-                role,
-                kind: PropDiagnosticKind::InvalidValue {
+    if let Some(value) = node.value.as_deref() {
+        if let Err((failure, expected)) = validate_value_kind(schema.value.kind, value) {
+            let kind = match failure {
+                ConstraintFailure::OutOfRange => PropDiagnosticKind::OutOfRange {
                     key: "value".to_string(),
                     value: value.to_string(),
                     expected: expected.clone(),
                 },
+                ConstraintFailure::Malformed => PropDiagnosticKind::InvalidValue {
+                    key: "value".to_string(),
+                    value: value.to_string(),
+                    expected: expected.clone(),
+                },
+            };
+            diagnostics.push(PropDiagnostic {
+                role,
+                kind,
                 message: format!(
                     "invalid value `{value}` for `value` on {}: expected {expected}",
                     role.as_str()
@@ -715,6 +733,101 @@ fn validate_node_with_schema(schema: &ComponentSchema, node: &Node) -> Vec<PropD
         }
     }
     diagnostics
+}
+
+/// Validates a node `value` against the structural constraints implied by its
+/// [`ValueKind`]. Documentation-only kinds (`Text`, `IconName`, media URLs, ...) are
+/// accepted as-is because the renderer handles their fallbacks.
+fn validate_value_kind(kind: ValueKind, raw: &str) -> Result<(), (ConstraintFailure, String)> {
+    let malformed = |expected: &str| (ConstraintFailure::Malformed, expected.to_string());
+    match kind {
+        ValueKind::Integer => raw
+            .trim()
+            .parse::<i64>()
+            .map(|_| ())
+            .map_err(|_| malformed("integer")),
+        ValueKind::Number => raw
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(|_| ())
+            .ok_or_else(|| malformed("finite number")),
+        ValueKind::Percent => {
+            let trimmed = raw.trim();
+            let number = trimmed.strip_suffix('%').unwrap_or(trimmed).trim();
+            let value = number
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| malformed("percentage 0..=100"))?;
+            if !(0.0..=100.0).contains(&value) {
+                return Err((
+                    ConstraintFailure::OutOfRange,
+                    "percentage 0..=100".to_string(),
+                ));
+            }
+            Ok(())
+        }
+        ValueKind::Date => Date::parse(raw.trim())
+            .map(|_| ())
+            .ok_or_else(|| malformed("date in YYYY-MM-DD form")),
+        ValueKind::Time => validate_time(raw.trim())
+            .then_some(())
+            .ok_or_else(|| malformed("time in HH:MM form")),
+        ValueKind::CsvNumbers => {
+            for part in raw.split(',') {
+                let part = part.trim();
+                if part.is_empty() {
+                    continue;
+                }
+                if part
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .is_none()
+                {
+                    return Err(malformed("comma-separated finite numbers"));
+                }
+            }
+            Ok(())
+        }
+        ValueKind::Color => validate_hex_color(raw.trim())
+            .then_some(())
+            .ok_or_else(|| malformed("hex color #RGB or #RRGGBB")),
+        ValueKind::Enum(allowed) => {
+            if allowed.contains(&raw) {
+                Ok(())
+            } else {
+                Err(malformed(&format!("one of {}", allowed.join("|"))))
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_time(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .enumerate()
+        .all(|(i, byte)| i == 2 || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let hours = raw[0..2].parse::<u32>().ok();
+    let minutes = raw[3..5].parse::<u32>().ok();
+    matches!(hours, Some(0..=23)) && matches!(minutes, Some(0..=59))
+}
+
+fn validate_hex_color(raw: &str) -> bool {
+    let Some(hex) = raw.strip_prefix('#') else {
+        return false;
+    };
+    (hex.len() == 3 || hex.len() == 6) && hex.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
 fn active_state_fields(state: &NodeState) -> Vec<StateField> {
@@ -868,7 +981,9 @@ impl DescriptionBuilder {
 // Shared state/action slices used by the schema table.
 // ---------------------------------------------------------------------------
 
-const S_NONE: &[StateField] = &[];
+// `enabled` is honored generically (parents can disable their subtree), so every role
+// schema accepts it even when the role itself has no other state fields.
+const S_NONE: &[StateField] = &[StateField::Enabled];
 const S_ENABLED_FOCUSED: &[StateField] = &[StateField::Enabled, StateField::Focused];
 const S_BUTTON: &[StateField] = &[
     StateField::Enabled,
@@ -913,11 +1028,11 @@ const S_EXPANDABLE: &[StateField] = &[
     StateField::Expanded,
     StateField::Focused,
 ];
-const S_EXPANDED: &[StateField] = &[StateField::Expanded];
-const S_FOCUSED: &[StateField] = &[StateField::Focused];
-const S_SELECTED: &[StateField] = &[StateField::Selected];
-const S_INVALID: &[StateField] = &[StateField::Invalid];
-const S_BUSY: &[StateField] = &[StateField::Busy];
+const S_EXPANDED: &[StateField] = &[StateField::Enabled, StateField::Expanded];
+const S_FOCUSED: &[StateField] = &[StateField::Enabled, StateField::Focused];
+const S_SELECTED: &[StateField] = &[StateField::Enabled, StateField::Selected];
+const S_INVALID: &[StateField] = &[StateField::Enabled, StateField::Invalid];
+const S_BUSY: &[StateField] = &[StateField::Enabled, StateField::Busy];
 const S_MULTISELECT: &[StateField] = &[
     StateField::Enabled,
     StateField::Focused,
@@ -926,7 +1041,7 @@ const S_MULTISELECT: &[StateField] = &[
     StateField::ReadOnly,
     StateField::Invalid,
 ];
-const S_SCROLLBAR: &[StateField] = &[];
+const S_SCROLLBAR: &[StateField] = &[StateField::Enabled];
 
 const A_NONE: &[Action] = &[];
 const A_CLICK_FOCUS_KEY: &[Action] = &[Action::Click, Action::Focus, Action::Key];
@@ -1090,7 +1205,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
             &[FlagSpec { name: "small", doc: "Compact button height." }],
             &[],
         ),
-        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the button caption is the label.", required: false },
+        value: ValueSpec { kind: ValueKind::IconName, meaning: "Optional icon name when rendered as a NavigationBar/NavigationRail/NavigationDrawer item; otherwise unused (the caption is the label).", required: false },
         state: S_BUTTON,
         actions: A_CLICK_FOCUS_KEY,
         aria_role: "button",
@@ -1512,7 +1627,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         role: Role::Tab,
         summary: "Selectable tab button.",
         description: DescriptionSchema::free_text(),
-        value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the tab caption is the label.", required: false },
+        value: ValueSpec { kind: ValueKind::IconName, meaning: "Optional icon name when used as a navigation item; otherwise unused (the tab caption is the label).", required: false },
         state: S_SELECTABLE,
         actions: A_CLICK_SELECT_FOCUS_KEY,
         aria_role: "tab",
@@ -2304,7 +2419,77 @@ mod tests {
             let looked_up = role.schema();
             assert_eq!(looked_up.role, *role);
             assert_eq!(std::ptr::addr_of!(*looked_up), std::ptr::addr_of!(*schema));
+            assert!(
+                schema.supports_state(StateField::Enabled),
+                "{} must accept generic enabled state",
+                role.as_str()
+            );
         }
+    }
+
+    #[test]
+    fn component_schemas_serialize_for_external_catalogs() {
+        let value = serde_json::to_value(Role::Grid.schema()).unwrap();
+        assert_eq!(value["role"], "grid");
+        assert_eq!(value["description"]["mode"], "tokens");
+        assert_eq!(value["description"]["props"][0]["key"], "cols");
+        assert_eq!(
+            value["description"]["props"][0]["constraint"]["int"]["min"],
+            1
+        );
+        assert_eq!(
+            value["description"]["props"][0]["constraint"]["int"]["max"],
+            12
+        );
+        assert_eq!(value["value"]["kind"], "integer");
+        assert_eq!(value["state"][0], "enabled");
+        assert_eq!(value["aria_role"], "group");
+        let all = serde_json::to_value(all_schemas()).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 94);
+    }
+
+    #[test]
+    fn node_value_kinds_validate_formats() {
+        let cases = [
+            (Role::Progress, "61", true),
+            (Role::Progress, "61%", true),
+            (Role::Progress, "101", false),
+            (Role::Progress, "abc", false),
+            (Role::DatePicker, "2026-12-25", true),
+            (Role::DatePicker, "2026-02-29", false),
+            (Role::TimePicker, "09:30", true),
+            (Role::TimePicker, "24:00", false),
+            (Role::ColorPicker, "#0070F3", true),
+            (Role::ColorPicker, "#000", true),
+            (Role::ColorPicker, "blue", false),
+            (Role::Chart, "1, 2.5, 3", true),
+            (Role::Chart, "1, nope", false),
+            (Role::Grid, "3", true),
+            (Role::Grid, "three", false),
+            (Role::Slider, "2.5", true),
+            (Role::Slider, "NaN", false),
+        ];
+        for (role, value, valid) in cases {
+            let node = Node::new("node", role, "Label").value(value);
+            let diagnostics = node.validate_props();
+            assert_eq!(
+                diagnostics.is_empty(),
+                valid,
+                "{} value `{value}` diagnostics: {diagnostics:?}",
+                role.as_str()
+            );
+        }
+        let bad = Node::new("date", Role::DatePicker, "Date").value("not-a-date");
+        let diagnostic = &bad.validate_props()[0];
+        assert_eq!(diagnostic.code(), "props/invalid-value");
+        let percentile = Node::new("ring", Role::Progress, "Done").value("120");
+        assert_eq!(percentile.validate_props()[0].code(), "props/out-of-range");
+
+        // Generic `enabled` state is accepted on containers and display roles used by generated views.
+        let heading = Node::new("heading", Role::Heading, "Title").enabled(false);
+        assert!(heading.validate_props().is_empty());
+        let cell = Node::new("cell", Role::Cell, "Cell").enabled(false);
+        assert!(cell.validate_props().is_empty());
     }
 
     #[test]

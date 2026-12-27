@@ -125,7 +125,16 @@ fn main() {
 
 #### 组件 schema、校验与类型化构建器
 
-全部 94 个 `Role` 都有结构化组件描述符（`trel_core::props::schema(role)` / `Role::schema()`），声明允许的 `description` token 与取值范围、`value` 含义、可用 `NodeState` 字段、可交互 `Action`、ARIA 角色与映射说明。校验 API 返回结构化诊断：
+全部 94 个 `Role` 都有结构化组件描述符（`trel_core::props::schema(role)` / `Role::schema()`），声明允许的 `description` token 与取值范围、`value` 含义与格式约束、可用 `NodeState` 字段（`enabled` 为所有角色通用的子树禁用状态）、可交互 `Action`、ARIA 角色与映射说明。`ComponentSchema`、`FlagSpec`、`PropSpec`、`ValueSpec` 等描述类型均可 `serde` 序列化，CLI 也可直接按角色查询：
+
+```bash
+trel catalog schemas            # 全部 94 个角色的完整 schema
+trel catalog schema:button      # 按角色查询（避免与 table/form 等既有 topic 冲突）
+trel catalog grid               # 非 topic 角色可直接用角色名
+trel catalog button --json      # 全局 JSON 模式下可管道处理
+```
+
+渲染器与校验共用 `ParsedProps` / schema 解析；校验 API 返回结构化诊断：
 
 ```rust
 use trel::prelude::*;
@@ -139,9 +148,20 @@ for diagnostic in bad.validate_props() {
 
 let tree = SemanticTree::new(Node::new("app", Role::Window, "Demo"));
 let issues = trel::props::validate_tree_props(&tree); // 逐节点收集 issue
+let issues: Vec<PropIssue> = tree.validate_props(); // 等价的树级便捷方法
 ```
 
-常用组件提供 schema 驱动的类型化构建器（`trel::components::*`，同时通过 `trel::prelude::*` 导出），方法名与 schema token 对应，数值自动收敛到合法范围，`try_build()` 运行完整校验：
+`RenderOptions` 默认保持兼容的宽容渲染；可通过 `strict_props = true` 或 `render_document_checked` 启用严格校验，非法 props 会返回结构化 `PropIssue` 列表或输出带 `data-trel-prop-diagnostics` / `data-code` 的 HTML 诊断页：
+
+```rust
+use trel::render_html::{render_document, render_document_checked, RenderOptions};
+
+let options = RenderOptions { strict_props: true, ..RenderOptions::default() };
+let html = render_document(&tree, &options); // 合法时与默认渲染一致，非法时输出诊断页
+let checked = render_document_checked(&tree, &RenderOptions::default()); // Err(Vec<PropIssue>)
+```
+
+每个角色都有专用构建器（`trel::components::*`，同时通过 `trel::prelude::*` 导出）以及通用入口 `Role::builder(id, label) -> ComponentBuilder`；所有构建器都实现 `Into<Node>` 并提供 `build()` / `try_build()`。常用交互组件保留强类型方法，方法名与 schema token 对应，数值自动收敛到合法范围，`try_build()` 运行完整校验：
 
 ```rust
 use trel::prelude::*;
@@ -164,9 +184,16 @@ let dialog = DialogBuilder::new("dialog.Task", "Create task")
     .save_button("Save")
     .try_build()
     .expect("valid dialog props");
+
+let slider = SliderBuilder::new("form/budget", "Budget")
+    .min(0.0).max(100.0).step(5.0).suffix("%").value(40)
+    .on_change()
+    .try_build()
+    .expect("valid slider props");
+let tooltip = Role::Tooltip.builder("toolbar/info", "Info").flag("bottom").try_build().unwrap();
 ```
 
-已内置构建器：`ButtonBuilder`、`IconButtonBuilder`、`TextInputBuilder`、`TextareaBuilder`、`CheckboxBuilder`、`RadioBuilder`、`SwitchBuilder`、`ComboboxBuilder`、`TableBuilder`、`ColumnHeaderBuilder`、`RowBuilder`、`CellBuilder`、`DialogBuilder`、`ToastBuilder`、`BadgeBuilder`、`StackBuilder`、`PositionedBuilder`、`GridBuilder`、`WrapBuilder`、`PaddingBuilder`。
+已内置 94 个角色的专用构建器，覆盖既有核心组件（`ButtonBuilder`、`IconButtonBuilder`、`TextInputBuilder`、`TextareaBuilder`、`CheckboxBuilder`、`RadioBuilder`、`SwitchBuilder`、`ComboboxBuilder`、`TableBuilder`、`ColumnHeaderBuilder`、`RowBuilder`、`CellBuilder`、`DialogBuilder`、`ToastBuilder`、`BadgeBuilder`、`StackBuilder`、`PositionedBuilder`、`GridBuilder`、`WrapBuilder`、`PaddingBuilder`）及 `SliderBuilder`、`NumberInputBuilder`、`DatePickerBuilder`、`ChipBuilder`、`CardBuilder`、`IconBuilder`、`ImageBuilder`、`CodeViewerBuilder`、`PaginationBuilder` 等其余角色。gallery 的四个预览语义树与 `examples/tasks` 生成的视图均有测试断言全部节点通过 `validate_tree_props`，`TestApp::tree_json()` 在 debug 构建中也会自动断言当前语义树 schema 合法。
 
 ### 5. 克隆仓库跑示例
 
@@ -184,7 +211,7 @@ cd examples/tasks
 
 ## 组件
 
-所有组件由 `Role` + 节点字段驱动；可运行 `trel catalog preview_roles` 查看每个角色的状态参数，`trel docs query <词>` 检索内嵌文档。
+所有组件由 `Role` + 节点字段驱动；可运行 `trel catalog preview_roles` 查看每个角色的渲染参数，`trel catalog schema:<role>` / `trel catalog schemas` 查询组件 schema、props 与 actions，`trel docs query <词>` 检索内嵌文档。
 
 | 分类 | 组件（Role） | 常用状态 / 参数 |
 |---|---|---|

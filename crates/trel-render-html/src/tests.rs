@@ -1,4 +1,7 @@
-use crate::{escape_html, render_document, RenderOptions};
+use crate::{
+    escape_html, render_document, render_document_checked, render_prop_diagnostics_html,
+    RenderOptions,
+};
 use trel_core::{
     validate_tree_props, Action, BadgeBuilder, ButtonBuilder, CellBuilder, CheckboxBuilder,
     ColumnHeaderBuilder, ComboboxBuilder, DialogBuilder, GridBuilder, IconButtonBuilder, Node,
@@ -1445,4 +1448,124 @@ fn base_stylesheet_uses_theme_variables_instead_of_literal_colors() {
     ] {
         assert!(css.contains(needle), "missing `{needle}` in base CSS");
     }
+}
+
+#[test]
+fn gallery_preview_trees_all_pass_schema_validation() {
+    for (name, tree) in crate::gallery::all_trees() {
+        let issues = validate_tree_props(&tree);
+        assert!(
+            issues.is_empty(),
+            "gallery tree `{name}` has schema issues: {issues:#?}"
+        );
+        let html = render_document(&tree, &RenderOptions::default());
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(!html.contains("data-trel-prop-diagnostics"));
+        assert!(
+            render_document_checked(&tree, &RenderOptions::default()).is_ok(),
+            "checked render rejected gallery tree `{name}`"
+        );
+    }
+}
+
+#[test]
+fn strict_props_reports_structured_diagnostics_without_changing_default_rendering() {
+    let invalid = SemanticTree::new(node("app", Role::Window, "Demo").child(
+        node("screen", Role::Screen, "Demo").children(vec![
+                node("grid", Role::Grid, "Grid")
+                    .description("cols=99 bogus=1 <script>alert(1)</script>"),
+                node("button", Role::Button, ""),
+            ]),
+    ));
+    // Default mode stays tolerant and byte-compatible with earlier releases.
+    let default_options = RenderOptions::default();
+    assert!(!default_options.strict_props);
+    let default_html = render_document(&invalid, &default_options);
+    assert!(default_html.contains("<!DOCTYPE html>"));
+    assert!(default_html.contains("grid-template-columns:repeat(12,minmax(0,1fr));"));
+    assert!(!default_html.contains("data-trel-prop-diagnostics"));
+
+    // Checked rendering returns the structured issue list instead of page HTML.
+    let issues = render_document_checked(&invalid, &default_options).unwrap_err();
+    let codes: Vec<_> = issues.iter().map(|issue| issue.diagnostic.code()).collect();
+    assert!(codes.contains(&"props/out-of-range"));
+    assert!(codes.contains(&"props/unknown-prop"));
+    assert!(codes.contains(&"props/unknown-token"));
+    assert!(codes.contains(&"props/missing-field"));
+
+    // Strict mode renders a self-contained diagnostics document with escaped content.
+    let strict_html = render_document(
+        &invalid,
+        &RenderOptions {
+            strict_props: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(strict_html.contains("data-trel-prop-diagnostics=\"true\""));
+    assert!(strict_html.contains("data-code=\"props/out-of-range\""));
+    assert!(strict_html.contains("data-code=\"props/unknown-prop\""));
+    assert!(strict_html.contains("data-code=\"props/unknown-token\""));
+    assert!(strict_html.contains("data-code=\"props/missing-field\""));
+    assert!(!strict_html.contains("grid-template-columns:repeat(12"));
+    assert!(!strict_html.contains("<script>alert(1)</script>"));
+    assert!(strict_html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+
+    let rendered_diagnostics = render_prop_diagnostics_html(&issues);
+    assert!(rendered_diagnostics.contains("data-role=\"grid\""));
+    assert!(rendered_diagnostics.contains("data-node-id=\"button\""));
+
+    // Valid trees have identical default/strict output and pass checked rendering.
+    let valid = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screen", Role::Screen, "Demo")
+                .child(node("grid", Role::Grid, "Grid").description("cols=3 gap=8")),
+        ),
+    );
+    let default_valid = render_document(&valid, &RenderOptions::default());
+    let strict_valid = render_document(
+        &valid,
+        &RenderOptions {
+            strict_props: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert_eq!(default_valid, strict_valid);
+    assert_eq!(
+        render_document_checked(&valid, &RenderOptions::default()).unwrap(),
+        default_valid
+    );
+}
+
+#[test]
+fn renderer_token_parsing_matches_schema_flags_and_mixed_free_text() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo").child(
+        node("screen", Role::Screen, "Demo").children(vec![
+            node("button", Role::Button, "Small").description("small ⌘E"),
+            node("list-item", Role::ListItem, "Row").description("swipe gap=8 detail copy"),
+            node("card", Role::Card, "Card").description("wide"),
+            node("separator", Role::Separator, "").description("vertical"),
+        ]),
+    ));
+    assert!(validate_tree_props(&tree).is_empty());
+    // `small` is a declared Button flag even when menu meta free text follows it.
+    assert_eq!(
+        node("button", Role::Button, "Small")
+            .description("small ⌘E")
+            .parse_props()
+            .flags,
+        vec!["small"]
+    );
+    let list_item_node =
+        node("list-item", Role::ListItem, "Row").description("swipe gap=8 detail copy");
+    let list_item = list_item_node.parse_props();
+    assert_eq!(list_item.free_text, "detail copy");
+    assert!(list_item.has_flag("swipe"));
+    assert_eq!(list_item.u32("gap"), Some(8));
+
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains("btn btn--secondary btn--sm"));
+    assert!(html.contains("stack-item stack-item--swipe"));
+    assert!(html.contains("<p class=\"stack-item-desc\">detail copy</p>"));
+    assert!(html.contains("card card--wide"));
+    assert!(html.contains("separator separator--v"));
 }

@@ -4,7 +4,7 @@ use super::*;
 use crate::icons::*;
 use crate::util::*;
 pub(crate) fn render_button(node: &Node, small: bool) -> String {
-    let small = small || node.description.as_deref() == Some("small");
+    let small = small || node.parse_props().has_flag("small");
     let primary = is_primary(node);
     let mut classes = String::from("btn");
     classes.push_str(if primary {
@@ -94,7 +94,7 @@ pub(crate) fn render_icon_button(node: &Node) -> String {
 /// Custom scrollbar track + thumb. `value` is the thumb position ratio in `0..1`
 /// (`description = "horizontal"` switches orientation).
 pub(crate) fn render_scrollbar(node: &Node) -> String {
-    let horizontal = node.description.as_deref() == Some("horizontal");
+    let horizontal = node.parse_props().has_flag("horizontal");
     let ratio = node
         .value
         .as_deref()

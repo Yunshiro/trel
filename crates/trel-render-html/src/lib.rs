@@ -7,10 +7,11 @@
 //! control, state and disabled/selected/checked flag comes straight from the semantic nodes.
 
 use std::fmt::Write as _;
-use trel_core::{Node, Role, SemanticTree};
+use trel_core::{validate_tree_props, Node, PropIssue, Role, SemanticTree};
 
 mod components;
 mod css;
+pub mod gallery;
 mod icons;
 mod js;
 mod markdown;
@@ -55,6 +56,11 @@ pub struct RenderOptions {
     pub direction: Option<String>,
     /// Document language (`<html lang="...">`); defaults to `en`.
     pub lang: Option<String>,
+    /// When true, validates every node against its component schema before rendering.
+    /// Invalid trees render a structured diagnostics document instead of page HTML.
+    /// Defaults to false so legacy callers keep tolerant rendering. Use
+    /// [`render_document_checked`] to receive the `PropIssue` list directly.
+    pub strict_props: bool,
 }
 
 impl Default for RenderOptions {
@@ -72,6 +78,7 @@ impl Default for RenderOptions {
             external_fonts: false,
             direction: None,
             lang: None,
+            strict_props: false,
         }
     }
 }
@@ -97,7 +104,64 @@ fn sanitize_extra_css(input: &str) -> String {
 }
 
 /// Renders a full, self-contained HTML document for the given semantic tree.
+///
+/// With `options.strict_props = true`, the tree is validated with
+/// [`trel_core::validate_tree_props`] first; invalid props produce a structured
+/// diagnostics document (see [`render_prop_diagnostics_html`]) instead of page HTML.
+/// With the default options (`strict_props = false`) rendering stays tolerant and
+/// byte-compatible with earlier releases.
 pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
+    if options.strict_props {
+        let issues = validate_tree_props(tree);
+        if !issues.is_empty() {
+            return render_prop_diagnostics_html(&issues);
+        }
+    }
+    render_document_unchecked(tree, options)
+}
+
+/// Renders a document only when every node passes schema validation.
+///
+/// Returns the same HTML as [`render_document`] on success, or the ordered list of
+/// structured [`PropIssue`] diagnostics on failure. This check runs regardless of
+/// `options.strict_props`.
+pub fn render_document_checked(
+    tree: &SemanticTree,
+    options: &RenderOptions,
+) -> Result<String, Vec<PropIssue>> {
+    let issues = validate_tree_props(tree);
+    if issues.is_empty() {
+        Ok(render_document_unchecked(tree, options))
+    } else {
+        Err(issues)
+    }
+}
+
+/// Renders a self-contained HTML diagnostics page for invalid component props.
+///
+/// Each issue is emitted as a list item carrying `data-node-id`, `data-role` and
+/// `data-code` attributes plus the escaped diagnostic message, so callers and tests can
+/// inspect structured failures without parsing page markup.
+pub fn render_prop_diagnostics_html(issues: &[PropIssue]) -> String {
+    let mut items = String::new();
+    for issue in issues {
+        let _ = write!(
+            items,
+            r#"<li data-node-id="{}" data-role="{}" data-code="{}">{}: {}</li>"#,
+            escape_html(&issue.node_id),
+            escape_html(issue.role.as_str()),
+            escape_html(issue.diagnostic.code()),
+            escape_html(&issue.node_id),
+            escape_html(&issue.diagnostic.to_string())
+        );
+    }
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Invalid component props · Trel preview</title>\n<style>body{{font-family:system-ui,sans-serif;margin:2rem;color:#111;background:#fff}}h1{{font-size:1.25rem}}ul{{padding-left:1.25rem}}li{{margin:.35rem 0;font-family:ui-monospace,monospace;font-size:.85rem}}</style>\n</head>\n<body>\n<main class=\"prop-diagnostics\" data-trel-prop-diagnostics=\"true\" role=\"alert\">\n<h1>Invalid component props</h1>\n<p>{} issue(s) found while validating the semantic tree against component schemas.</p>\n<ul>\n{items}</ul>\n</main>\n</body>\n</html>\n",
+        issues.len()
+    )
+}
+
+fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> String {
     let window = &tree.root;
     let screen = window.children.iter().find(|c| c.role == Role::Screen);
     let dialog = window

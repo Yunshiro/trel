@@ -30,6 +30,31 @@ All notable changes to this project are documented in this file.
   restoring app snapshots, pending timers and taint; a new undoable operation
   clears the redo stack. Protocol `redo`, CLI `trel redo`, `undo_depth` /
   `redo_depth` accessors, plus generated and example-app redo/signal tests.
+- Full builder coverage for all 94 roles: dedicated `*Builder` types for every
+  `Role` plus generic `Role::builder(id, label) -> ComponentBuilder` (schema-aware
+  flags/props/free text/value/state helpers), all implementing `Into<Node>` with
+  `build()`/`try_build()`; strongly typed methods added for sliders, number/time/
+  search/date/calendar inputs, chips, lists, scroll, cards, icons, images, tags,
+  tooltips, progress/spinner/skeleton/avatar/banner, drawers/menus, pagination,
+  rating, OTP/color/tag/masked inputs, multi-select, code viewer and rich text.
+- Schema-driven strict rendering: `RenderOptions.strict_props` (default `false`,
+  tolerant rendering unchanged), `render_document_checked` returning
+  `Result<String, Vec<PropIssue>>`, and `render_prop_diagnostics_html` emitting
+  structured `data-code`/`data-role`/`data-node-id` diagnostics. The renderer now
+  routes every declared description flag/prop through `ParsedProps` (Button,
+  Scrollbar, Tag, Spinner, Skeleton, Avatar, Banner, Card, Drawer, ListItem,
+  Stack/Positioned, CodeViewer, Table headers, input affixes and dates); all role
+  schemas accept the generic `enabled` state, and value kinds validate integer,
+  number, percentage, date, time, color and CSV numeric formats.
+- Serializable component schemas (`ComponentSchema`, `DescriptionSchema`,
+  `FlagSpec`, `PropSpec`, `ValueSpec`, `ValueKind`, `ValueConstraint`) and CLI
+  catalog queries: `trel catalog schemas` (all 94), `trel catalog schema:<role>`
+  (also `component:`/`role:` prefixes) and direct non-topic role names, with
+  embedded `trel docs query` coverage.
+- `SemanticTree::validate_props`, `TestApp::validate_props` /
+  `assert_valid_props`, debug-build schema assertions in `TestApp::tree_json`,
+  and gallery/tasks tests proving every generated preview tree passes
+  `validate_tree_props`.
 - Runtime principal enforcement: `Session::launch_with_principal` /
   `set_principal` configure the caller principal (existing `launch`/`launch_as`
   keep the admin default), `run_transition` passes the real principal to `Ctx`,

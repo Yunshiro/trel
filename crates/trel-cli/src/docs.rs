@@ -1,6 +1,7 @@
 //! Static documentation surfaces: `trel explain`, `trel catalog`, `trel docs query`.
 
 use serde_json::{json, Value};
+use trel_core::Role;
 use trel_spec::explain;
 
 const RUNTIME_RULES: &[(&str, &str, &str, &str, &str)] = &[
@@ -171,6 +172,42 @@ pub fn explain_json(code: &str) -> Option<Value> {
     )
 }
 
+fn schema_value(role: Role) -> Value {
+    let schema = role.schema();
+    let mut value = serde_json::to_value(schema).unwrap_or(Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        // Surface the most queried description fields at the top level as well as under
+        // `description` for ergonomic CLI/JSON consumption.
+        if let Some(description) = object.get("description").cloned() {
+            if let Some(description) = description.as_object() {
+                for key in ["mode", "flags", "props"] {
+                    if let Some(field) = description.get(key) {
+                        object.insert(key.to_string(), field.clone());
+                    }
+                }
+            }
+        }
+    }
+    value
+}
+
+const SCHEMA_PREFIXES: [&str; 6] = [
+    "schema:",
+    "schema/",
+    "component:",
+    "components:",
+    "role:",
+    "role/",
+];
+
+fn resolve_schema_role(topic: &str) -> Option<Role> {
+    let key = topic.to_ascii_lowercase();
+    let name = SCHEMA_PREFIXES
+        .iter()
+        .find_map(|prefix| key.strip_prefix(prefix))?;
+    Role::parse(&name.replace('-', "_"))
+}
+
 pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
     let full = json!({
         "schema": 1,
@@ -331,6 +368,31 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
         None => Ok(full),
         Some(topic) => {
             let key = topic.to_ascii_lowercase();
+            let has_schema_prefix = SCHEMA_PREFIXES.iter().any(|prefix| key.starts_with(prefix));
+            if has_schema_prefix {
+                return resolve_schema_role(&key)
+                    .map(|role| {
+                        json!({
+                            "topic": topic,
+                            "role": role.as_str(),
+                            "value": schema_value(role),
+                        })
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "unknown component role `{topic}`; use `trel catalog roles` for all 94 role names"
+                        )
+                    });
+            }
+            if key == "schemas" || key == "component_schemas" {
+                let schemas: Vec<Value> =
+                    Role::ALL.iter().map(|role| schema_value(*role)).collect();
+                return Ok(json!({
+                    "topic": topic,
+                    "count": schemas.len(),
+                    "schemas": schemas,
+                }));
+            }
             if let Some(value) = full.get(&key) {
                 return Ok(json!({ "topic": topic, "value": value.clone() }));
             }
@@ -339,8 +401,15 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
                     return Ok(json!({ "topic": topic, "value": value.clone() }));
                 }
             }
+            if let Some(role) = Role::parse(&key.replace('-', "_")) {
+                return Ok(json!({
+                    "topic": topic,
+                    "role": role.as_str(),
+                    "value": schema_value(role),
+                }));
+            }
             Err(format!(
-                "unknown catalog topic `{topic}`; try one of: patterns, table, form, actions, roles, components, preview_roles, value_types, hooks, example_spec, theme"
+                "unknown catalog topic `{topic}`; try one of: patterns, table, form, actions, roles, components, preview_roles, value_types, hooks, example_spec, theme, schemas, schema:<role>, <role>"
             ))
         }
     }
@@ -438,6 +507,12 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "Themes are TOML files referenced by `app.theme` (project-relative `.toml`) or `trel preview --theme-file <path>`: `[color]`, `[font]`, `[radius]`, `[space]`, `[shadow]`, `[motion]` and `[effect]` define light tokens; a standalone theme requires every required token while `extends = \"light\"` allows partial overrides. Optional semantic tokens (`accent_ink`, `video`, extra shadows, all `[effect]` values) default to built-in values so older theme files keep working. `[dark.color]`, `[dark.font]`, `[dark.radius]`, `[dark.space]`, `[dark.shadow]`, `[dark.motion]` and `[dark.effect]` override the built-in dark token set for that theme; omitted dark tokens inherit Geist Dark, and `Theme::get_dark` reads them. `[css] name = \"value\"` adds safe custom properties emitted as `--trel-<name>` on `:root` (`[dark.css]` for dark mode). `[component.<key>] property = \"value\"` emits whitelisted component-level CSS overrides (keys such as button, icon_button, input, checkbox, switch, table, badge, card, banner, dialog, drawer, toast, tabs, ...; properties background/color/border_color/border_radius/border_width/shadow/padding/gap/font/font_size/font_weight/letter_spacing); `[dark.component.<key>]` applies under `body.trel--dark` and the auto media query. All custom values reject `;`, `{}`, markup, comments and `url()`, and generated theme CSS is sanitized before embedding. `trel preview --theme light|dark|auto` selects explicit dark, default light, or auto: both token sets with `@media (prefers-color-scheme: dark)` and `<meta name=\"color-scheme\" content=\"light dark\">`. Run `trel catalog theme` for the structured schema and `trel explain TREL-SPEC-0013` for diagnostic details.",
     ),
     (
+        "components",
+        "Component schemas, props and builders",
+        "component components schema props flags actions state aria role builder validate strict catalog",
+        "Every Role has a ComponentSchema (Role::schema() / trel_core::props::schema): description mode with declared flags and constrained key=value props, value kind and meaning, supported NodeState fields, Action list and ARIA mapping. Query one role with `trel catalog schema:<role>` (or `trel catalog <role>` for roles that are not already catalog topics) and all 94 with `trel catalog schemas`. Validate nodes with `Node::validate_props` / `validate_tree_props`; typed builders live in `trel::components` (plus generic `Role::builder(id, label) -> ComponentBuilder`), and every builder implements Into<Node> with build()/try_build(). RenderOptions.strict_props (or render_document_checked) rejects invalid props with structured PropIssue diagnostics.",
+    ),
+    (
         "preview",
         "Visual HTML preview",
         "preview html visual design screenshot theme geist button input table dialog toast switch radio tag progress spinner skeleton avatar tabs banner card icon drawer tooltip scrollbar empty",
@@ -486,6 +561,7 @@ pub fn docs_query(term: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{catalog, docs_query};
+    use serde_json::json;
 
     #[test]
     fn catalog_exposes_theme_schema_and_topics() {
@@ -522,5 +598,64 @@ mod tests {
                     .unwrap()
                     .contains("[dark.component.<key>]")
         }));
+    }
+
+    #[test]
+    fn catalog_queries_component_schemas_by_role() {
+        let button = catalog(Some("button")).unwrap();
+        assert_eq!(button["role"], "button");
+        assert_eq!(button["value"]["role"], "button");
+        assert_eq!(button["value"]["aria_role"], "button");
+        assert_eq!(button["value"]["mode"], "mixed");
+        assert_eq!(button["value"]["actions"], json!(["click", "focus", "key"]));
+        assert!(button["value"]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag["name"] == "small"));
+        assert_eq!(
+            button["value"]["description"]["props"],
+            button["value"]["props"]
+        );
+
+        let grid = catalog(Some("schema:grid")).unwrap();
+        assert_eq!(grid["role"], "grid");
+        assert_eq!(grid["value"]["props"][0]["key"], "cols");
+        assert_eq!(grid["value"]["props"][0]["constraint"]["int"]["max"], 12);
+        let hyphenated = catalog(Some("component:icon-button")).unwrap();
+        assert_eq!(hyphenated["role"], "icon_button");
+        assert_eq!(catalog(Some("components:table")).unwrap()["role"], "table");
+
+        let all = catalog(Some("schemas")).unwrap();
+        assert_eq!(all["count"], 94);
+        let schemas = all["schemas"].as_array().unwrap();
+        assert_eq!(schemas.len(), 94);
+        assert!(schemas.iter().any(|schema| schema["role"] == "window"));
+
+        assert!(catalog(Some("schema:not_a_role")).is_err());
+        assert!(catalog(Some("definitely-not-a-topic")).is_err());
+    }
+
+    #[test]
+    fn catalog_topics_remain_backward_compatible() {
+        let table_pattern = catalog(Some("table")).unwrap();
+        assert!(table_pattern["value"]["builtin_capabilities"].is_array());
+        let table_schema = catalog(Some("schema:table")).unwrap();
+        assert_eq!(table_schema["value"]["role"], "table");
+        assert_eq!(table_schema["value"]["aria_role"], "grid");
+
+        let components = catalog(Some("components")).unwrap();
+        assert!(components["value"]["preview_roles"].is_object());
+        let roles = catalog(Some("roles")).unwrap();
+        assert_eq!(roles["value"].as_array().unwrap().len(), 94);
+    }
+
+    #[test]
+    fn embedded_docs_cover_component_schemas_and_strict_rendering() {
+        let result = docs_query("schema");
+        let results = result["results"].as_array().unwrap();
+        assert!(results
+            .iter()
+            .any(|entry| entry["anchor"] == "trel://docs/components"));
     }
 }

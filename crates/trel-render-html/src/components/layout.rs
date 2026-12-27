@@ -24,7 +24,7 @@ pub(crate) fn render_toolbar(node: &Node) -> String {
 pub(crate) fn render_stack(node: &Node) -> String {
     let tokens = node.parse_props();
     let (align_items, justify_items) = tokens
-        .raw_tokens()
+        .flags
         .iter()
         .find_map(|token| alignment_pair(token))
         .unwrap_or(("start", "start"));
@@ -39,7 +39,7 @@ pub(crate) fn render_stack(node: &Node) -> String {
 pub(crate) fn render_positioned(node: &Node) -> String {
     let tokens = node.parse_props();
     let (align_self, justify_self) = tokens
-        .raw_tokens()
+        .flags
         .iter()
         .find_map(|token| alignment_pair(token))
         .unwrap_or(("start", "start"));

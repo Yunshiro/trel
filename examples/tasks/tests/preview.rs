@@ -1,6 +1,6 @@
 use serde_json::json;
 use trel::prelude::*;
-use trel::render_html::{render_document, RenderOptions};
+use trel::render_html::{render_document_checked, RenderOptions};
 use trel::test::TestApp;
 use tasks_app::TasksTestApp;
 
@@ -9,7 +9,23 @@ const TASK_2: &str = "00000000-0000-0000-0000-000000000002";
 
 fn render(app: &TestApp) -> String {
     let tree: SemanticTree = serde_json::from_value(app.tree_json()).unwrap();
-    render_document(&tree, &RenderOptions::default())
+    render_document_checked(&tree, &RenderOptions::default())
+        .unwrap_or_else(|issues| panic!("generated view has invalid component props: {issues:#?}"))
+}
+
+#[trel::test(screen = "Tasks", seed = 7)]
+fn generated_views_pass_component_schema_validation(app: &mut TestApp) {
+    app.assert_valid_props();
+    app.act("screens.Tasks/toolbar/new", "click");
+    app.assert_valid_props();
+    app.act("dialog.TaskForm/primary", "click");
+    app.assert_valid_props();
+    app.act("dialog.TaskForm/cancel", "click");
+    app.invoke("tasks_complete", json!({ "ids": [TASK_1] }));
+    app.assert_valid_props();
+    app.invoke_confirmed("tasks_delete", json!({ "ids": [TASK_2] }));
+    app.assert_valid_props();
+    let _ = render(app);
 }
 
 #[trel::test(screen = "Tasks", seed = 7)]

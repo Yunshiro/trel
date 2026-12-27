@@ -152,6 +152,207 @@ macro_rules! builder_common {
     };
 }
 
+/// Generic schema-backed builder that works for every [`Role`].
+///
+/// [`Role::builder`] returns this builder for all roles; dedicated builders such as
+/// [`ButtonBuilder`] or [`TableBuilder`] add strongly typed methods for common
+/// components. All token helpers assert that the flag/prop is declared by the role's
+/// [`crate::props::ComponentSchema`], and `try_build` runs full schema validation.
+pub struct ComponentBuilder {
+    core: BuilderCore,
+}
+
+impl ComponentBuilder {
+    pub fn new(role: Role, id: impl Into<String>, label: impl Into<String>) -> Self {
+        let mut core = BuilderCore::new(role, id, label);
+        if role == Role::IconButton {
+            // Match IconButtonBuilder's renderer default so generic builds stay valid.
+            core.node.value = Some("plus".to_string());
+        }
+        Self { core }
+    }
+
+    pub fn role(&self) -> Role {
+        self.core.node.role
+    }
+
+    /// Adds a schema-declared bare flag.
+    pub fn flag(mut self, name: &'static str) -> Self {
+        self.core = self.core.flag(name);
+        self
+    }
+
+    /// Sets a schema-declared `key=value` prop.
+    pub fn prop(mut self, key: &'static str, value: impl Into<String>) -> Self {
+        self.core = self.core.prop(key, value);
+        self
+    }
+
+    /// Removes a previously added flag.
+    pub fn without_flag(mut self, name: &str) -> Self {
+        self.core = self.core.without_flag(name);
+        self
+    }
+
+    /// Removes a previously added prop.
+    pub fn without_prop(mut self, key: &str) -> Self {
+        self.core = self.core.without_prop(key);
+        self
+    }
+
+    /// Appends free-form description text.
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.core = self.core.text(text);
+        self
+    }
+
+    /// Sets the node `value` field.
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.core.node.value = Some(value.into());
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.core.node = self.core.node.selected(selected);
+        self
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.core.node = self.core.node.checked(checked);
+        self
+    }
+
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.core.node = self.core.node.expanded(expanded);
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.core.node.state.read_only = read_only;
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.core.node = self.core.node.busy(busy);
+        self
+    }
+}
+
+builder_common!(ComponentBuilder);
+
+impl Role {
+    /// Starts a generic schema-backed builder for this role.
+    pub fn builder(self, id: impl Into<String>, label: impl Into<String>) -> ComponentBuilder {
+        ComponentBuilder::new(self, id, label)
+    }
+}
+
+macro_rules! role_builder_base {
+    ($name:ident => $role:ident) => {
+        #[doc = concat!("Builder for [`Role::", stringify!($role), "`] backed by its component schema.")]
+        pub struct $name {
+            core: BuilderCore,
+        }
+
+        impl $name {
+            pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+                Self {
+                    core: BuilderCore::new(Role::$role, id, label),
+                }
+            }
+
+            pub fn role(&self) -> Role {
+                self.core.node.role
+            }
+        }
+
+        builder_common!($name);
+    };
+}
+
+macro_rules! simple_role_builder {
+    ($name:ident => $role:ident) => {
+        role_builder_base!($name => $role);
+
+        impl $name {
+            pub fn flag(mut self, name: &'static str) -> Self {
+                self.core = self.core.flag(name);
+                self
+            }
+
+            pub fn prop(mut self, key: &'static str, value: impl Into<String>) -> Self {
+                self.core = self.core.prop(key, value);
+                self
+            }
+
+            pub fn text(mut self, text: impl Into<String>) -> Self {
+                self.core = self.core.text(text);
+                self
+            }
+
+            pub fn value(mut self, value: impl Into<String>) -> Self {
+                self.core.node.value = Some(value.into());
+                self
+            }
+
+            pub fn selected(mut self, selected: bool) -> Self {
+                self.core.node = self.core.node.selected(selected);
+                self
+            }
+
+            pub fn checked(mut self, checked: bool) -> Self {
+                self.core.node = self.core.node.checked(checked);
+                self
+            }
+
+            pub fn expanded(mut self, expanded: bool) -> Self {
+                self.core.node = self.core.node.expanded(expanded);
+                self
+            }
+
+            pub fn required(mut self, required: bool) -> Self {
+                self.core.node = self.core.node.required(required);
+                self
+            }
+
+            pub fn read_only(mut self, read_only: bool) -> Self {
+                self.core.node.state.read_only = read_only;
+                self
+            }
+
+            pub fn invalid(mut self, message: impl Into<String>) -> Self {
+                self.core.node.state.invalid = Some(message.into());
+                self
+            }
+
+            pub fn clear_invalid(mut self) -> Self {
+                self.core.node.state.invalid = None;
+                self
+            }
+
+            pub fn busy(mut self, busy: bool) -> Self {
+                self.core.node = self.core.node.busy(busy);
+                self
+            }
+        }
+    };
+}
+
 /// Alignment token shared by [`StackBuilder`], [`PositionedBuilder`] and layout CSS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Alignment {
@@ -1299,6 +1500,996 @@ impl PaddingBuilder {
 
 builder_common!(PaddingBuilder);
 
+// ---------------------------------------------------------------------------
+// Dedicated builders for the remaining roles.
+// ---------------------------------------------------------------------------
+
+simple_role_builder!(WindowBuilder => Window);
+simple_role_builder!(ScreenBuilder => Screen);
+simple_role_builder!(ToolbarBuilder => Toolbar);
+simple_role_builder!(HeadingBuilder => Heading);
+simple_role_builder!(TextBuilder => Text);
+simple_role_builder!(ScrollbarBuilder => Scrollbar);
+impl ScrollbarBuilder {
+    pub fn horizontal(mut self) -> Self {
+        self.core = self.core.flag("horizontal");
+        self
+    }
+}
+simple_role_builder!(StatusBuilder => Status);
+simple_role_builder!(EmptyBuilder => Empty);
+simple_role_builder!(TabListBuilder => TabList);
+simple_role_builder!(TabBuilder => Tab);
+simple_role_builder!(SeparatorBuilder => Separator);
+impl SeparatorBuilder {
+    pub fn vertical(mut self) -> Self {
+        self.core = self.core.flag("vertical");
+        self
+    }
+}
+simple_role_builder!(SpacerBuilder => Spacer);
+simple_role_builder!(SegmentedButtonBuilder => SegmentedButton);
+simple_role_builder!(BottomSheetBuilder => BottomSheet);
+simple_role_builder!(LoadingOverlayBuilder => LoadingOverlay);
+simple_role_builder!(ConfirmDialogBuilder => ConfirmDialog);
+simple_role_builder!(FormBuilder => Form);
+simple_role_builder!(FormFieldBuilder => FormField);
+simple_role_builder!(ExpansionTileBuilder => ExpansionTile);
+simple_role_builder!(BreadcrumbBuilder => Breadcrumb);
+simple_role_builder!(TreeViewBuilder => TreeView);
+simple_role_builder!(StepperBuilder => Stepper);
+simple_role_builder!(UploadBuilder => Upload);
+simple_role_builder!(TimelineBuilder => Timeline);
+simple_role_builder!(CarouselBuilder => Carousel);
+simple_role_builder!(StatisticBuilder => Statistic);
+simple_role_builder!(ChartBuilder => Chart);
+simple_role_builder!(HeatmapBuilder => Heatmap);
+simple_role_builder!(TabPanelBuilder => TabPanel);
+simple_role_builder!(PopoverBuilder => Popover);
+simple_role_builder!(HoverCardBuilder => HoverCard);
+simple_role_builder!(CommandPaletteBuilder => CommandPalette);
+simple_role_builder!(ContextMenuBuilder => ContextMenu);
+simple_role_builder!(RefreshIndicatorBuilder => RefreshIndicator);
+simple_role_builder!(AppBarBuilder => AppBar);
+simple_role_builder!(NavigationBarBuilder => NavigationBar);
+simple_role_builder!(NavigationRailBuilder => NavigationRail);
+simple_role_builder!(NavigationDrawerBuilder => NavigationDrawer);
+simple_role_builder!(ScaffoldBuilder => Scaffold);
+simple_role_builder!(MapBuilder => Map);
+simple_role_builder!(WebViewBuilder => WebView);
+simple_role_builder!(VideoBuilder => Video);
+simple_role_builder!(CanvasBuilder => Canvas);
+
+role_builder_base!(SliderBuilder => Slider);
+impl SliderBuilder {
+    pub fn value(mut self, value: impl ToString) -> Self {
+        self.core.node.value = Some(value.to_string());
+        self
+    }
+
+    pub fn min(mut self, min: f64) -> Self {
+        self.core = self.core.prop("min", min.clamp(-1.0e9, 1.0e9).to_string());
+        self
+    }
+
+    pub fn max(mut self, max: f64) -> Self {
+        self.core = self.core.prop("max", max.clamp(-1.0e9, 1.0e9).to_string());
+        self
+    }
+
+    pub fn step(mut self, step: f64) -> Self {
+        self.core = self
+            .core
+            .prop("step", step.clamp(0.000_001, 1.0e9).to_string());
+        self
+    }
+
+    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
+        let suffix = suffix.into();
+        self.core = if suffix.is_empty() {
+            self.core.without_prop("suffix")
+        } else {
+            self.core.prop("suffix", suffix)
+        };
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_change(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetValue);
+        self
+    }
+}
+
+role_builder_base!(NumberInputBuilder => NumberInput);
+impl NumberInputBuilder {
+    pub fn value(mut self, value: impl ToString) -> Self {
+        self.core.node.value = Some(value.to_string());
+        self
+    }
+
+    pub fn min(mut self, min: f64) -> Self {
+        self.core = self.core.prop("min", min.clamp(-1.0e9, 1.0e9).to_string());
+        self
+    }
+
+    pub fn max(mut self, max: f64) -> Self {
+        self.core = self.core.prop("max", max.clamp(-1.0e9, 1.0e9).to_string());
+        self
+    }
+
+    pub fn step(mut self, step: f64) -> Self {
+        self.core = self
+            .core
+            .prop("step", step.clamp(0.000_001, 1.0e9).to_string());
+        self
+    }
+
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+        let prefix = prefix.into();
+        self.core = if prefix.is_empty() {
+            self.core.without_prop("prefix")
+        } else {
+            self.core.prop("prefix", prefix)
+        };
+        self
+    }
+
+    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
+        let suffix = suffix.into();
+        self.core = if suffix.is_empty() {
+            self.core.without_prop("suffix")
+        } else {
+            self.core.prop("suffix", suffix)
+        };
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.core.node.state.read_only = read_only;
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_change(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetValue);
+        self
+    }
+}
+
+role_builder_base!(SearchBuilder => Search);
+impl SearchBuilder {
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.core.node.value = Some(value.into());
+        self
+    }
+
+    pub fn hint(mut self, text: impl Into<String>) -> Self {
+        self.core = self.core.text(text);
+        self
+    }
+
+    pub fn placeholder(self, text: impl Into<String>) -> Self {
+        self.hint(text)
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_change(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetText);
+        self
+    }
+}
+
+role_builder_base!(DatePickerBuilder => DatePicker);
+impl DatePickerBuilder {
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.core.node.value = Some(value.into());
+        self
+    }
+
+    pub fn month(mut self, month: impl Into<String>) -> Self {
+        self.core = self.core.prop("month", month);
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_select(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetValue);
+        self
+    }
+}
+
+role_builder_base!(CalendarBuilder => Calendar);
+impl CalendarBuilder {
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.core.node.value = Some(value.into());
+        self
+    }
+
+    pub fn month(mut self, month: impl Into<String>) -> Self {
+        self.core = self.core.prop("month", month);
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn on_select(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetValue);
+        self
+    }
+}
+
+role_builder_base!(TimePickerBuilder => TimePicker);
+impl TimePickerBuilder {
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.core.node.value = Some(value.into());
+        self
+    }
+
+    pub fn step(mut self, seconds: u32) -> Self {
+        self.core = self.core.prop("step", seconds.clamp(1, 3600).to_string());
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_change(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetValue);
+        self
+    }
+}
+
+role_builder_base!(ChipBuilder => Chip);
+impl ChipBuilder {
+    fn clear_variants(mut self) -> Self {
+        for variant in ["filter", "choice", "input", "action"] {
+            self.core = self.core.without_flag(variant);
+        }
+        self
+    }
+
+    pub fn filter(self) -> Self {
+        self.clear_variants().flag_variant("filter")
+    }
+
+    pub fn choice(self) -> Self {
+        self.clear_variants().flag_variant("choice")
+    }
+
+    pub fn input_chip(self) -> Self {
+        self.clear_variants().flag_variant("input")
+    }
+
+    pub fn action_chip(self) -> Self {
+        self.clear_variants().flag_variant("action")
+    }
+
+    fn flag_variant(mut self, name: &'static str) -> Self {
+        self.core = self.core.flag(name);
+        self
+    }
+
+    pub fn dismissible(mut self) -> Self {
+        self.core = self.core.flag("dismissible");
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.core.node = self.core.node.selected(selected);
+        self
+    }
+
+    pub fn on_click(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::Click);
+        self
+    }
+}
+
+role_builder_base!(ListBuilder => List);
+impl ListBuilder {
+    pub fn virtualized(mut self) -> Self {
+        self.core = self.core.flag("virtual");
+        self
+    }
+
+    pub fn max_height(mut self, height: u32) -> Self {
+        self.core = self.core.prop("max-h", height.clamp(32, 4096).to_string());
+        self
+    }
+}
+
+role_builder_base!(ListItemBuilder => ListItem);
+impl ListItemBuilder {
+    pub fn swipe(mut self) -> Self {
+        self.core = self.core.flag("swipe");
+        self
+    }
+
+    pub fn gap(mut self, gap: u32) -> Self {
+        self.core = self.core.prop("gap", gap.clamp(0, 96).to_string());
+        self
+    }
+
+    pub fn detail(mut self, text: impl Into<String>) -> Self {
+        self.core = self.core.text(text);
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.core.node = self.core.node.selected(selected);
+        self
+    }
+
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.core.node = self.core.node.expanded(expanded);
+        self
+    }
+
+    pub fn on_click(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::Click);
+        self
+    }
+
+    pub fn on_select(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::Select);
+        self
+    }
+}
+
+role_builder_base!(ScrollBuilder => Scroll);
+impl ScrollBuilder {
+    pub fn horizontal(mut self) -> Self {
+        self.core = self.core.flag("horizontal");
+        self
+    }
+
+    pub fn max_width(mut self, width: u32) -> Self {
+        self.core = self.core.prop("max-w", width.clamp(32, 4096).to_string());
+        self
+    }
+
+    pub fn max_height(mut self, height: u32) -> Self {
+        self.core = self.core.prop("max-h", height.clamp(32, 4096).to_string());
+        self
+    }
+}
+
+role_builder_base!(CardBuilder => Card);
+impl CardBuilder {
+    pub fn wide(mut self) -> Self {
+        self.core = self.core.flag("wide");
+        self
+    }
+}
+
+role_builder_base!(IconBuilder => Icon);
+impl IconBuilder {
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.core.node.value = Some(icon.into());
+        self
+    }
+
+    pub fn small(mut self) -> Self {
+        self.core = self.core.flag("sm").without_flag("lg");
+        self
+    }
+
+    pub fn large(mut self) -> Self {
+        self.core = self.core.flag("lg").without_flag("sm");
+        self
+    }
+
+    pub fn muted(mut self) -> Self {
+        self.core = self.core.flag("muted").without_flag("accent");
+        self
+    }
+
+    pub fn accent(mut self) -> Self {
+        self.core = self.core.flag("accent").without_flag("muted");
+        self
+    }
+}
+
+role_builder_base!(ImageBuilder => Image);
+impl ImageBuilder {
+    pub fn src(mut self, src: impl Into<String>) -> Self {
+        self.core.node.value = Some(src.into());
+        self
+    }
+
+    pub fn small(mut self) -> Self {
+        for flag in ["sm", "md", "lg"] {
+            self.core = self.core.without_flag(flag);
+        }
+        self.core = self.core.flag("sm");
+        self
+    }
+
+    pub fn medium(mut self) -> Self {
+        for flag in ["sm", "md", "lg"] {
+            self.core = self.core.without_flag(flag);
+        }
+        self.core = self.core.flag("md");
+        self
+    }
+
+    pub fn large(mut self) -> Self {
+        for flag in ["sm", "md", "lg"] {
+            self.core = self.core.without_flag(flag);
+        }
+        self.core = self.core.flag("lg");
+        self
+    }
+
+    pub fn rounded(mut self) -> Self {
+        self.core = self.core.flag("rounded");
+        self
+    }
+
+    pub fn circle(mut self) -> Self {
+        self.core = self.core.flag("circle");
+        self
+    }
+
+    pub fn contain(mut self) -> Self {
+        self.core = self.core.flag("contain");
+        self
+    }
+
+    pub fn width(mut self, width: u32) -> Self {
+        self.core = self.core.prop("w", width.clamp(16, 640).to_string());
+        self
+    }
+
+    pub fn height(mut self, height: u32) -> Self {
+        self.core = self.core.prop("h", height.clamp(16, 640).to_string());
+        self
+    }
+}
+
+role_builder_base!(TagBuilder => Tag);
+impl TagBuilder {
+    fn tone(mut self, name: &'static str) -> Self {
+        for candidate in ["ink", "slate", "low", "live"] {
+            self.core = self.core.without_flag(candidate);
+        }
+        self.core = self.core.flag(name);
+        self
+    }
+
+    pub fn ink(self) -> Self {
+        self.tone("ink")
+    }
+
+    pub fn slate(self) -> Self {
+        self.tone("slate")
+    }
+
+    pub fn low(self) -> Self {
+        self.tone("low")
+    }
+
+    pub fn live(self) -> Self {
+        self.tone("live")
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.core.node = self.core.node.selected(selected);
+        self
+    }
+
+    pub fn on_click(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::Click);
+        self
+    }
+}
+
+role_builder_base!(TooltipBuilder => Tooltip);
+impl TooltipBuilder {
+    fn placement(mut self, name: &'static str) -> Self {
+        for candidate in ["top", "bottom", "left", "right"] {
+            self.core = self.core.without_flag(candidate);
+        }
+        self.core = self.core.flag(name);
+        self
+    }
+
+    pub fn top(self) -> Self {
+        self.placement("top")
+    }
+
+    pub fn bottom(self) -> Self {
+        self.placement("bottom")
+    }
+
+    pub fn left(self) -> Self {
+        self.placement("left")
+    }
+
+    pub fn right(self) -> Self {
+        self.placement("right")
+    }
+
+    pub fn body(mut self, body: impl Into<String>) -> Self {
+        self.core.node.value = Some(body.into());
+        self
+    }
+}
+
+role_builder_base!(ProgressBuilder => Progress);
+impl ProgressBuilder {
+    pub fn value(mut self, value: impl ToString) -> Self {
+        self.core.node.value = Some(value.to_string());
+        self
+    }
+
+    pub fn percent(mut self, percent: f64) -> Self {
+        self.core.node.value = Some(percent.clamp(0.0, 100.0).to_string());
+        self
+    }
+
+    pub fn circular(mut self) -> Self {
+        self.core = self.core.flag("circular");
+        self
+    }
+}
+
+role_builder_base!(SpinnerBuilder => Spinner);
+impl SpinnerBuilder {
+    fn size(mut self, flag: &'static str) -> Self {
+        for candidate in ["sm", "md", "lg"] {
+            self.core = self.core.without_flag(candidate);
+        }
+        self.core = self.core.flag(flag);
+        self
+    }
+
+    pub fn small(self) -> Self {
+        self.size("sm")
+    }
+
+    pub fn medium(self) -> Self {
+        self.size("md")
+    }
+
+    pub fn large(self) -> Self {
+        self.size("lg")
+    }
+}
+
+role_builder_base!(SkeletonBuilder => Skeleton);
+impl SkeletonBuilder {
+    fn shape(mut self, flag: &'static str) -> Self {
+        for candidate in ["line", "title", "circle", "pill", "block"] {
+            self.core = self.core.without_flag(candidate);
+        }
+        self.core = self.core.flag(flag);
+        self
+    }
+
+    pub fn line(self) -> Self {
+        self.shape("line")
+    }
+
+    pub fn title(self) -> Self {
+        self.shape("title")
+    }
+
+    pub fn circle(self) -> Self {
+        self.shape("circle")
+    }
+
+    pub fn pill(self) -> Self {
+        self.shape("pill")
+    }
+
+    pub fn block(self) -> Self {
+        self.shape("block")
+    }
+
+    pub fn width(mut self, width: impl Into<String>) -> Self {
+        self.core.node.value = Some(width.into());
+        self
+    }
+}
+
+role_builder_base!(AvatarBuilder => Avatar);
+impl AvatarBuilder {
+    fn size(mut self, flag: &'static str) -> Self {
+        for candidate in ["sm", "md", "lg"] {
+            self.core = self.core.without_flag(candidate);
+        }
+        self.core = self.core.flag(flag);
+        self
+    }
+
+    fn status(mut self, flag: &'static str) -> Self {
+        for candidate in ["online", "away", "offline"] {
+            self.core = self.core.without_flag(candidate);
+        }
+        self.core = self.core.flag(flag);
+        self
+    }
+
+    pub fn small(self) -> Self {
+        self.size("sm")
+    }
+
+    pub fn medium(self) -> Self {
+        self.size("md")
+    }
+
+    pub fn large(self) -> Self {
+        self.size("lg")
+    }
+
+    pub fn online(self) -> Self {
+        self.status("online")
+    }
+
+    pub fn away(self) -> Self {
+        self.status("away")
+    }
+
+    pub fn offline(self) -> Self {
+        self.status("offline")
+    }
+
+    pub fn image(mut self, src: impl Into<String>) -> Self {
+        self.core.node.value = Some(src.into());
+        self
+    }
+}
+
+role_builder_base!(BannerBuilder => Banner);
+impl BannerBuilder {
+    pub fn inverse(mut self) -> Self {
+        self.core = self.core.flag("inverse");
+        self
+    }
+
+    pub fn body(mut self, body: impl Into<String>) -> Self {
+        self.core.node.value = Some(body.into());
+        self
+    }
+
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.core.node = self.core.node.busy(busy);
+        self
+    }
+}
+
+role_builder_base!(DrawerBuilder => Drawer);
+impl DrawerBuilder {
+    pub fn left(mut self) -> Self {
+        self.core = self.core.flag("left");
+        self
+    }
+}
+
+role_builder_base!(PopupMenuBuilder => PopupMenu);
+impl PopupMenuBuilder {
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.core.node = self.core.node.expanded(expanded);
+        self
+    }
+}
+
+role_builder_base!(PaginationBuilder => Pagination);
+impl PaginationBuilder {
+    pub fn pages(mut self, pages: u32) -> Self {
+        self.core = self
+            .core
+            .prop("pages", pages.clamp(1, 1_000_000).to_string());
+        self
+    }
+
+    pub fn current(mut self, current: u32) -> Self {
+        self.core.node.value = Some(current.max(1).to_string());
+        self
+    }
+
+    pub fn on_select(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetValue);
+        self
+    }
+}
+
+role_builder_base!(RatingBuilder => Rating);
+impl RatingBuilder {
+    pub fn value(mut self, value: impl ToString) -> Self {
+        self.core.node.value = Some(value.to_string());
+        self
+    }
+
+    pub fn max(mut self, max: u32) -> Self {
+        self.core = self.core.prop("max", max.clamp(1, 10).to_string());
+        self
+    }
+
+    pub fn on_select(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetValue);
+        self
+    }
+}
+
+role_builder_base!(OtpInputBuilder => OtpInput);
+impl OtpInputBuilder {
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.core.node.value = Some(value.into());
+        self
+    }
+
+    pub fn length(mut self, length: u32) -> Self {
+        self.core = self.core.prop("length", length.clamp(4, 10).to_string());
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_change(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetText);
+        self
+    }
+}
+
+role_builder_base!(ColorPickerBuilder => ColorPicker);
+impl ColorPickerBuilder {
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.core.node.value = Some(value.into());
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_change(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetValue);
+        self
+    }
+}
+
+role_builder_base!(TagInputBuilder => TagInput);
+impl TagInputBuilder {
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.core.node.value = Some(value.into());
+        self
+    }
+
+    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+        self.core = self.core.text(text);
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.core.node.state.read_only = read_only;
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_change(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetText);
+        self
+    }
+}
+
+role_builder_base!(MaskedInputBuilder => MaskedInput);
+impl MaskedInputBuilder {
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.core.node.value = Some(value.into());
+        self
+    }
+
+    pub fn mask(mut self, mask: impl Into<String>) -> Self {
+        self.core = self.core.text(mask);
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_change(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetText);
+        self
+    }
+}
+
+role_builder_base!(MultiSelectBuilder => MultiSelect);
+impl MultiSelectBuilder {
+    pub fn hint(mut self, text: impl Into<String>) -> Self {
+        self.core = self.core.text(text);
+        self
+    }
+
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.core.node = self.core.node.expanded(expanded);
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.core.node = self.core.node.required(required);
+        self
+    }
+
+    pub fn invalid(mut self, message: impl Into<String>) -> Self {
+        self.core.node.state.invalid = Some(message.into());
+        self
+    }
+
+    pub fn clear_invalid(mut self) -> Self {
+        self.core.node.state.invalid = None;
+        self
+    }
+
+    pub fn on_select(mut self) -> Self {
+        self.core.node = self.core.node.action(Action::SetValue);
+        self
+    }
+}
+
+role_builder_base!(CodeViewerBuilder => CodeViewer);
+impl CodeViewerBuilder {
+    pub fn code(mut self, code: impl Into<String>) -> Self {
+        self.core.node.value = Some(code.into());
+        self
+    }
+
+    pub fn diff(mut self, diff: bool) -> Self {
+        self.core = if diff {
+            self.core.flag("diff")
+        } else {
+            self.core.without_flag("diff")
+        };
+        self
+    }
+
+    pub fn lang(mut self, lang: impl Into<String>) -> Self {
+        let lang = lang.into();
+        self.core = if lang.is_empty() {
+            self.core.without_prop("lang")
+        } else {
+            self.core.prop("lang", lang)
+        };
+        self
+    }
+}
+
+role_builder_base!(RichTextBuilder => RichText);
+impl RichTextBuilder {
+    pub fn markdown(mut self, markdown: impl Into<String>) -> Self {
+        self.core.node.value = Some(markdown.into());
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1676,5 +2867,216 @@ mod tests {
         assert_eq!(PinSide::parse("left"), Some(PinSide::Left));
         assert_eq!(PinSide::parse("right"), Some(PinSide::Right));
         assert_eq!(PinSide::parse("middle"), None);
+    }
+
+    #[test]
+    fn role_builder_covers_all_roles_with_schema_valid_defaults() {
+        for role in Role::ALL {
+            assert_eq!(role.builder("test/node", "Label").role(), role);
+            let node = role.builder("test/node", "Label").build();
+            assert_eq!(node.role, role);
+            let diagnostics = node.validate_props();
+            assert!(
+                diagnostics.is_empty(),
+                "Role::{} generic builder produced invalid props: {diagnostics:?}",
+                role.as_str()
+            );
+            assert!(
+                role.builder("test/node", "Label").try_build().is_ok(),
+                "Role::{} try_build failed",
+                role.as_str()
+            );
+            let via_into: Node = role.builder("test/node", "Label").into();
+            assert_eq!(via_into.role, role);
+        }
+        let icon = Role::IconButton.builder("icon", "Add").build();
+        assert_eq!(icon.value.as_deref(), Some("plus"));
+        assert!(icon.validate_props().is_empty());
+
+        let table = Role::Table
+            .builder("table", "Tasks")
+            .flag("sticky")
+            .prop("page-size", "10")
+            .child(Role::Status.builder("empty", "No rows"))
+            .try_build()
+            .unwrap();
+        assert_eq!(table.description.as_deref(), Some("sticky page-size=10"));
+        assert_eq!(table.children.len(), 1);
+    }
+
+    #[test]
+    fn every_dedicated_builder_has_valid_default_props() {
+        macro_rules! check {
+            ($($builder:ident),* $(,)?) => {
+                $({
+                    let node = $builder::new("test", "Label").build();
+                    let diagnostics = node.validate_props();
+                    assert!(
+                        diagnostics.is_empty(),
+                        "{} default build invalid: {diagnostics:?}",
+                        stringify!($builder)
+                    );
+                    let from_into: Node = $builder::new("test", "Label").into();
+                    assert_eq!(from_into.role, node.role);
+                })*
+            };
+        }
+        check!(
+            AppBarBuilder,
+            AvatarBuilder,
+            BadgeBuilder,
+            BannerBuilder,
+            BottomSheetBuilder,
+            BreadcrumbBuilder,
+            ButtonBuilder,
+            CalendarBuilder,
+            CanvasBuilder,
+            CardBuilder,
+            CarouselBuilder,
+            CellBuilder,
+            ChartBuilder,
+            CheckboxBuilder,
+            ChipBuilder,
+            CodeViewerBuilder,
+            ColorPickerBuilder,
+            ColumnHeaderBuilder,
+            ComboboxBuilder,
+            CommandPaletteBuilder,
+            ConfirmDialogBuilder,
+            ContextMenuBuilder,
+            DatePickerBuilder,
+            DialogBuilder,
+            DrawerBuilder,
+            EmptyBuilder,
+            ExpansionTileBuilder,
+            FormBuilder,
+            FormFieldBuilder,
+            GridBuilder,
+            HeadingBuilder,
+            HeatmapBuilder,
+            HoverCardBuilder,
+            IconBuilder,
+            IconButtonBuilder,
+            ImageBuilder,
+            ListBuilder,
+            ListItemBuilder,
+            LoadingOverlayBuilder,
+            MapBuilder,
+            MaskedInputBuilder,
+            MultiSelectBuilder,
+            NavigationBarBuilder,
+            NavigationDrawerBuilder,
+            NavigationRailBuilder,
+            NumberInputBuilder,
+            OtpInputBuilder,
+            PaddingBuilder,
+            PaginationBuilder,
+            PopupMenuBuilder,
+            PopoverBuilder,
+            PositionedBuilder,
+            ProgressBuilder,
+            RadioBuilder,
+            RatingBuilder,
+            RefreshIndicatorBuilder,
+            RichTextBuilder,
+            RowBuilder,
+            ScaffoldBuilder,
+            ScreenBuilder,
+            ScrollBuilder,
+            ScrollbarBuilder,
+            SearchBuilder,
+            SegmentedButtonBuilder,
+            SeparatorBuilder,
+            SkeletonBuilder,
+            SliderBuilder,
+            SpacerBuilder,
+            SpinnerBuilder,
+            StackBuilder,
+            StatisticBuilder,
+            StatusBuilder,
+            StepperBuilder,
+            SwitchBuilder,
+            TabBuilder,
+            TabListBuilder,
+            TabPanelBuilder,
+            TableBuilder,
+            TagBuilder,
+            TagInputBuilder,
+            TextBuilder,
+            TextInputBuilder,
+            TextareaBuilder,
+            TimePickerBuilder,
+            TimelineBuilder,
+            ToastBuilder,
+            ToolbarBuilder,
+            TooltipBuilder,
+            TreeViewBuilder,
+            UploadBuilder,
+            VideoBuilder,
+            WebViewBuilder,
+            WindowBuilder,
+            WrapBuilder,
+        );
+    }
+
+    #[test]
+    fn extended_typed_builders_cover_common_controls_and_constraints() {
+        let slider = SliderBuilder::new("slider", "Progress")
+            .value(40)
+            .min(-10.0)
+            .max(110.0)
+            .step(5.0)
+            .suffix("%")
+            .required(true)
+            .invalid("Pick a value")
+            .on_change()
+            .try_build()
+            .unwrap();
+        assert_eq!(slider.value.as_deref(), Some("40"));
+        assert_eq!(
+            slider.description.as_deref(),
+            Some("min=-10 max=110 step=5 suffix=%")
+        );
+
+        let date = DatePickerBuilder::new("date", "Due date")
+            .value("2026-12-25")
+            .month("2026-12")
+            .required(true)
+            .on_select()
+            .try_build()
+            .unwrap();
+        assert_eq!(date.value.as_deref(), Some("2026-12-25"));
+        assert_eq!(date.description.as_deref(), Some("month=2026-12"));
+
+        let chip = ChipBuilder::new("chip", "Open")
+            .filter()
+            .selected(true)
+            .on_click()
+            .try_build()
+            .unwrap();
+        assert_eq!(chip.description.as_deref(), Some("filter"));
+
+        let list_item = ListItemBuilder::new("item", "Row")
+            .swipe()
+            .gap(8)
+            .detail("Meta")
+            .on_select()
+            .try_build()
+            .unwrap();
+        assert_eq!(list_item.description.as_deref(), Some("swipe gap=8 Meta"));
+
+        let code = CodeViewerBuilder::new("code", "Patch")
+            .code("+let a = 1;")
+            .diff(true)
+            .lang("rust")
+            .try_build()
+            .unwrap();
+        assert_eq!(code.description.as_deref(), Some("diff lang=rust"));
+
+        let invalid = DatePickerBuilder::new("bad", "Bad")
+            .month("not-a-month")
+            .try_build()
+            .unwrap_err();
+        assert_eq!(invalid[0].code(), "props/invalid-value");
     }
 }

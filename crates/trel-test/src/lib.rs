@@ -4,7 +4,7 @@
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
-use trel_core::{Action, Actor, UserError};
+use trel_core::{validate_tree_props, Action, Actor, PropIssue, UserError};
 use trel_runtime::{App, AppInit, EffectRecord, LogEntry, NodeCheck, Session};
 
 /// Headless test harness. Non-generic: it drives the generated app through the object-safe
@@ -169,7 +169,35 @@ impl TestApp {
         self.session.state_hash().to_string()
     }
 
+    /// Validates the current semantic tree against every node's component schema.
+    pub fn validate_props(&self) -> Vec<PropIssue> {
+        validate_tree_props(self.session.tree())
+    }
+
+    /// Panics with structured diagnostics if any node in the current semantic tree uses
+    /// undeclared props, an unsupported state/action, an invalid value or a missing field.
+    pub fn assert_valid_props(&mut self) -> &mut Self {
+        let issues = self.validate_props();
+        if !issues.is_empty() {
+            panic!(
+                "semantic tree has invalid component props:\n{}",
+                format_issues(&issues)
+            );
+        }
+        self
+    }
+
     pub fn tree_json(&self) -> Value {
+        #[cfg(debug_assertions)]
+        {
+            let issues = self.validate_props();
+            if !issues.is_empty() {
+                panic!(
+                    "semantic tree has invalid component props:\n{}",
+                    format_issues(&issues)
+                );
+            }
+        }
         self.session.tree_json()
     }
 
@@ -229,6 +257,14 @@ impl TestApp {
             }
         }
     }
+}
+
+fn format_issues(issues: &[PropIssue]) -> String {
+    issues
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn truncate(text: &str, max: usize) -> String {

@@ -56,7 +56,7 @@ pub(crate) fn render_tooltip(node: &Node) -> String {
 
 /// Side sheet overlay. `description = "left"` anchors it to the left; default is right.
 pub(crate) fn render_drawer(node: &Node) -> String {
-    let left = node.description.as_deref() == Some("left");
+    let left = node.parse_props().has_flag("left");
     let wrap_class = if left {
         "drawer-wrap drawer-wrap--left"
     } else {
@@ -132,11 +132,15 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
     for child in &node.children {
         match child.role {
             Role::Button => {
-                let meta = child
-                    .description
-                    .as_ref()
-                    .map(|d| format!(r#"<span class="trel-menu-meta">{}</span>"#, escape_html(d)))
-                    .unwrap_or_default();
+                let meta_text = child.parse_props().free_text;
+                let meta = if meta_text.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        r#"<span class="trel-menu-meta">{}</span>"#,
+                        escape_html(&meta_text)
+                    )
+                };
                 let _ = write!(
                     items,
                     r#"<button class="trel-menu-item" type="button" role="menuitem" data-node="{}"{}><span>{}</span>{meta}</button>"#,
@@ -146,11 +150,15 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
                 );
             }
             Role::ListItem => {
-                let meta = child
-                    .description
-                    .as_ref()
-                    .map(|d| format!(r#"<span class="trel-menu-meta">{}</span>"#, escape_html(d)))
-                    .unwrap_or_default();
+                let meta_text = child.parse_props().free_text;
+                let meta = if meta_text.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        r#"<span class="trel-menu-meta">{}</span>"#,
+                        escape_html(&meta_text)
+                    )
+                };
                 let _ = write!(
                     items,
                     r#"<div class="trel-menu-item trel-menu-item--static" role="menuitem"><span>{}</span>{meta}</div>"#,
@@ -263,15 +271,24 @@ pub(crate) fn render_popover(node: &Node, hover_card: bool) -> String {
 }
 
 pub(crate) fn render_command_palette(node: &Node) -> String {
-    let placeholder = node.description.as_deref().unwrap_or("Type a command…");
+    let palette_tokens = node.parse_props();
+    let placeholder = if palette_tokens.free_text.is_empty() {
+        "Type a command…"
+    } else {
+        palette_tokens.free_text.as_str()
+    };
     let mut list = String::new();
     for child in &node.children {
         if child.role == Role::Button {
-            let meta = child
-                .description
-                .as_ref()
-                .map(|d| format!(r#"<span class="trel-menu-meta">{}</span>"#, escape_html(d)))
-                .unwrap_or_default();
+            let meta_text = child.parse_props().free_text;
+            let meta = if meta_text.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    r#"<span class="trel-menu-meta">{}</span>"#,
+                    escape_html(&meta_text)
+                )
+            };
             let _ = write!(
                 list,
                 r#"<button class="trel-menu-item" type="button" role="menuitem" data-node="{}"{}><span>{}</span>{meta}</button>"#,

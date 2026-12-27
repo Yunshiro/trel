@@ -150,7 +150,7 @@ pub(crate) fn render_table(node: &Node) -> String {
         let tokens = header.parse_props();
         hidden[i] = tokens.has_flag("hidden");
         widths[i] = tokens.u32("w");
-        pins[i] = match tokens.get("pin") {
+        pins[i] = match tokens.prop("pin").map(|prop| prop.value) {
             Some("left") => Some("left"),
             Some("right") => Some("right"),
             _ => None,

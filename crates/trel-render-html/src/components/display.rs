@@ -45,17 +45,22 @@ pub(crate) fn render_empty(node: &Node) -> String {
 }
 
 pub(crate) fn render_tag(node: &Node) -> String {
+    let tokens = node.parse_props();
     let selected = node.state.selected;
     let mut classes = String::from("tag");
     if selected {
         classes.push_str(" is-selected");
     }
-    let tone = match node.description.as_deref() {
-        Some("ink") => "ink",
-        Some("slate") => "slate",
-        Some("low") => "low",
-        Some("live") => "live",
-        _ => "",
+    let tone = if tokens.has_flag("ink") {
+        "ink"
+    } else if tokens.has_flag("slate") {
+        "slate"
+    } else if tokens.has_flag("low") {
+        "low"
+    } else if tokens.has_flag("live") {
+        "live"
+    } else {
+        ""
     };
     let dot = if tone.is_empty() {
         String::new()
@@ -119,10 +124,13 @@ pub(crate) fn render_progress(node: &Node) -> String {
 }
 
 pub(crate) fn render_spinner(node: &Node) -> String {
-    let size = match node.description.as_deref() {
-        Some("sm") => " spinner--sm",
-        Some("lg") => " spinner--lg",
-        _ => "",
+    let tokens = node.parse_props();
+    let size = if tokens.has_flag("sm") {
+        " spinner--sm"
+    } else if tokens.has_flag("lg") {
+        " spinner--lg"
+    } else {
+        ""
     };
     format!(
         r#"<span class="spinner{size}" role="progressbar" aria-label="{}" data-node="{}"></span>"#,
@@ -132,12 +140,17 @@ pub(crate) fn render_spinner(node: &Node) -> String {
 }
 
 pub(crate) fn render_skeleton(node: &Node) -> String {
-    let shape = match node.description.as_deref() {
-        Some("title") => " skeleton--title",
-        Some("circle") => " skeleton--circle",
-        Some("pill") => " skeleton--pill",
-        Some("block") => " skeleton--block",
-        _ => " skeleton--line",
+    let tokens = node.parse_props();
+    let shape = if tokens.has_flag("title") {
+        " skeleton--title"
+    } else if tokens.has_flag("circle") {
+        " skeleton--circle"
+    } else if tokens.has_flag("pill") {
+        " skeleton--pill"
+    } else if tokens.has_flag("block") {
+        " skeleton--block"
+    } else {
+        " skeleton--line"
     };
     let style = node
         .value
@@ -161,9 +174,10 @@ pub(crate) fn render_avatar(node: &Node) -> String {
         ""
     };
     let status = tokens
-        .raw_tokens()
+        .flags
         .iter()
-        .find(|token| matches!(**token, "online" | "away" | "offline"))
+        .copied()
+        .find(|token| matches!(*token, "online" | "away" | "offline"))
         .map(|token| {
             format!(
                 r#"<span class="avatar-status avatar-status--{token}" aria-hidden="true"></span>"#
@@ -191,7 +205,7 @@ pub(crate) fn render_avatar(node: &Node) -> String {
 }
 
 pub(crate) fn render_banner(node: &Node) -> String {
-    let inverse = node.description.as_deref() == Some("inverse");
+    let inverse = node.parse_props().has_flag("inverse");
     let mut classes = String::from("banner");
     if inverse {
         classes.push_str(" banner--inverse");
@@ -251,7 +265,7 @@ pub(crate) fn render_tab_list(node: &Node) -> String {
 }
 
 pub(crate) fn render_card(node: &Node) -> String {
-    let wide = node.description.as_deref() == Some("wide");
+    let wide = node.parse_props().has_flag("wide");
     let class = if wide { "card card--wide" } else { "card" };
     let body: String = node.children.iter().map(render_component).collect();
     format!(
@@ -306,14 +320,11 @@ pub(crate) fn render_list_item(node: &Node) -> String {
         classes.push_str(" stack-item--swipe");
     }
     let inner = if node.children.is_empty() {
-        let mut html = format!(r#"<p class="body-text">{}</p>"#, text_content(node));
-        if let Some(desc) = node.description.as_ref().filter(|d| {
-            !d.split_whitespace()
-                .any(|token| token == "swipe" || token.starts_with("gap="))
-        }) {
+        let mut html = render_text_node(node);
+        if !tokens.free_text.is_empty() {
             html.push_str(&format!(
                 r#"<p class="stack-item-desc">{}</p>"#,
-                escape_html(desc)
+                escape_html(&tokens.free_text)
             ));
         }
         html
@@ -517,7 +528,7 @@ pub(crate) fn render_heatmap(node: &Node) -> String {
 pub(crate) fn render_code_viewer(node: &Node) -> String {
     let tokens = node.parse_props();
     let diff = tokens.has_flag("diff");
-    let lang = tokens.get("lang").unwrap_or("");
+    let lang = tokens.prop("lang").map(|prop| prop.value).unwrap_or("");
     let code = node.value.clone().unwrap_or_else(|| node.label.clone());
     let lines: String = code
         .lines()
