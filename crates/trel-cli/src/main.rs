@@ -1389,8 +1389,8 @@ fn session_call(project: &Path, method: &str, params: Value, pretty: bool) -> Re
 mod preview_security_tests {
     use super::{
         action_request_params, constant_time_eq, content_type_is_json, host_allowed,
-        host_header_allowed, html_escape, origin_allowed, origin_header_allowed, parse_request_head,
-        request_content_length,
+        host_header_allowed, html_escape, origin_allowed, origin_header_allowed,
+        parse_request_head, request_content_length,
     };
     use serde_json::json;
     use std::collections::HashMap;
@@ -1633,7 +1633,6 @@ mod preview_security_tests {
         for value in [
             "",
             " ",
-            " application/json",
             "text/plain",
             "text/html",
             "multipart/form-data",

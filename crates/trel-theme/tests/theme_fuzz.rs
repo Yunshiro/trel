@@ -56,12 +56,17 @@ fn assert_css_is_safe(theme: &Theme) {
                 "control character in {name}"
             );
         }
-        // Every accepted theme fills all 31 token slots.
+        // Every accepted theme fills the same complete token set as the built-in light theme.
         let token_lines = body
             .lines()
             .filter(|line| line.trim_start().starts_with("--"))
             .count();
-        assert_eq!(token_lines, 31);
+        let expected = Theme::light()
+            .css_variables()
+            .lines()
+            .filter(|line| line.trim_start().starts_with("--"))
+            .count();
+        assert_eq!(token_lines, expected);
     }
 }
 

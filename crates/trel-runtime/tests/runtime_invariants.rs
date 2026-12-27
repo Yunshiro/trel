@@ -233,9 +233,10 @@ impl App for InvariantApp {
         event: HostEvent,
         _cx: &mut Ctx,
     ) -> Result<TransitionOutcome, UserError> {
-        let HostEvent::TimerFired { name } = event;
-        if name == format!("clear:{}", self.timer_id) {
-            self.toast = None;
+        if let HostEvent::TimerFired { name } = event {
+            if name == format!("clear:{}", self.timer_id) {
+                self.toast = None;
+            }
         }
         Ok(TransitionOutcome::unit())
     }

@@ -7,7 +7,7 @@ use trel_render_html::{render_document, RenderOptions};
 /// attributes, so theme/CSS tweaks and copy edits do not change it. When component markup,
 /// semantics, `data-node` hooks or ARIA attributes are changed intentionally, run this test
 /// and update `STABLE_STRUCTURE_HASH` with the reported value from the assertion output.
-const STABLE_STRUCTURE_HASH: &str = "5441aa1d87dcf747";
+const STABLE_STRUCTURE_HASH: &str = "a30648fe8a3225a5";
 
 fn node(id: &str, role: Role, label: &str) -> Node {
     Node::new(id, role, label)
