@@ -198,8 +198,13 @@ undoable = true
         "design/tokens.toml",
         r##"# Design tokens for the built-in Geist Light theme (Trel's monochrome 1px-grid design language).
 # Loaded by crates/trel-theme and consumed by the HTML preview renderer (crates/trel-render-html).
-# A standalone theme declares every token; add `extends = "light"` at the top to make it a
-# partial override over the built-in Light token set.
+# A standalone theme declares every required token; add `extends = "light"` at the top to make it a
+# partial override over the built-in Light token set. Optional semantic tokens (color.accent_ink,
+# color.video, extra shadows, [effect] values) fall back to built-in defaults, so older files stay valid.
+# Dark mode shows the built-in Geist Dark tokens by default; add `[dark.color]`, `[dark.shadow]`,
+# `[dark.effect]`, ... to override just the dark values this theme needs.
+# Safe extensions: `[css] name = "value"` emits `--trel-<name>` custom properties; `[component.button]`
+# (and other keys from `trel catalog theme`) applies whitelisted component-level overrides.
 
 [color]
 canvas     = "#FFFFFF"
@@ -243,6 +248,22 @@ duration_base    = 220
 spring_stiffness = 240
 spring_damping   = 28
 ease             = "cubic-bezier(0.2, 0.8, 0.2, 1)"
+
+# Example custom dark override: these values match the built-in Geist Dark colors.
+# Keep only the tokens you want to change; omitted dark tokens inherit built-in dark values.
+[dark.color]
+canvas     = "#0A0A0A"
+subtle     = "#111111"
+hover      = "#1C1C1C"
+ink        = "#EDEDED"
+secondary  = "#A1A1A1"
+muted      = "#737373"
+hairline   = "#262626"
+strong     = "#3F3F3F"
+btn_bg     = "#EDEDED"
+btn_ink    = "#0A0A0A"
+btn_hover  = "#D4D4D4"
+accent_dot = "#3B9EFF"
 "##
         .to_string(),
     )?;
@@ -359,7 +380,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel observe --since <rev>` — what changed since a revision
 - `trel expect state '<query>'` / `trel expect node <id> --value V` — assertions
 - `trel trace --last 5`, `trel wait`, `trel undo`, `trel redo`, `trel signal <name> '<json>'`, `trel checkpoint [--out FILE] [--compact]`, `trel restore FILE`, `trel stop`
-- `trel preview [--out FILE] [--open]` — render the current semantic tree as a self-contained HTML preview (Geist Light design tokens)
+- `trel preview [--out FILE] [--open] [--theme light|dark|auto] [--theme-file FILE]` — render the current semantic tree as a self-contained HTML preview (project theme tokens, built-in Geist Light, `--theme dark` or `auto`)
 - `trel preview --serve [--port 4173] [--open]` — interactive preview on loopback; clicks and typing drive the live session
 - `trel catalog [topic]`, `trel docs query <term>`, `trel explain <code>`
 

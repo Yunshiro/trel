@@ -93,8 +93,28 @@ All notable changes to this project are documented in this file.
   rendered previews are fully self-contained.
 - CLI `trel preview --theme-file <path>` overrides `app.theme` for both static and
   `--serve` previews (relative paths resolve against the project directory);
-  `--theme` now validates `light`/`dark` and applies on top of the loaded light
-  tokens.
+  `--theme` validates `light`/`dark`/`auto`, where `dark` activates the selected
+  theme's dark tokens and `auto` emits both sets behind
+  `@media (prefers-color-scheme: dark)` with `<meta name="color-scheme" content="light dark">`.
+- Per-theme dark tokens and safe theme extension points (`trel-theme`):
+  `[dark.color]`/`[dark.font]`/`[dark.radius]`/`[dark.space]`/`[dark.shadow]`/
+  `[dark.motion]`/`[dark.effect]` override the built-in Geist Dark token set for that
+  theme (omitted dark tokens inherit built-in dark values; existing theme files keep
+  working); `Theme::get`/`Theme::get_dark` expose light/dark token queries, and the
+  renderer's `body.trel--dark` block now uses the custom theme's dark tokens.
+  `[css] name = "value"` declares safe custom properties emitted as `--trel-<name>`
+  on `:root`, `[dark.css]` overrides them in dark mode, and `[component.<key>]`
+  (`[dark.component.<key>]`) emits validated component-level overrides for a fixed
+  selector/property whitelist (`trel catalog theme` documents keys). Unsafe values
+  (`url()`, comments, markup, `;`, braces, backslashes) are rejected with structured
+  diagnostics and generated theme CSS is sanitized before embedding.
+- Theme completeness in `trel-render-html`: all built-in CSS colors, shadows,
+  scrims, focus rings, accent highlights and gap spacing now resolve through theme
+  variables; optional semantic tokens (`color.accent_ink`, `color.video`, extra
+  `[shadow]` tokens and `[effect]` values) fall back to built-in defaults so older
+  theme files stay valid. `trel catalog theme` and `trel docs query theme` expose
+  the schema, `trel explain TREL-SPEC-0013` documents validation, and the scaffold
+  plus `examples/tasks/design/tokens.toml` include commented `[dark.color]` examples.
 - Spec diagnostics for unsupported values: `TREL-SPEC-0013` (invalid/unreadable
   `app.theme` path or theme file) and `TREL-SPEC-0014` (non-`memory` `app.store`).
 - `route` is now exported in the generated `capabilities.json` manifest.

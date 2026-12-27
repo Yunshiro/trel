@@ -170,7 +170,7 @@ enum Command {
         /// Port for --serve
         #[arg(long, default_value_t = 4173)]
         port: u16,
-        /// Theme for the preview: light (default) | dark
+        /// Theme for the preview: light (default) | dark | auto (follow prefers-color-scheme)
         #[arg(long)]
         theme: Option<String>,
         /// Custom theme TOML file for the preview (overrides app.theme; relative paths
@@ -680,14 +680,15 @@ fn run(cli: Cli) -> i32 {
     }
 }
 
-/// Validates `trel preview --theme`: `light` and `dark` are the supported values.
+/// Validates `trel preview --theme`: `light`, `dark` and `auto` are supported.
 fn normalize_theme_flag(theme: Option<&str>) -> Result<Option<String>, String> {
     match theme {
         None => Ok(None),
         Some("light") => Ok(Some("light".to_string())),
         Some("dark") => Ok(Some("dark".to_string())),
+        Some("auto") => Ok(Some("auto".to_string())),
         Some(other) => Err(format!(
-            "unsupported preview theme `{other}`: expected `light` or `dark`"
+            "unsupported preview theme `{other}`: expected `light`, `dark` or `auto`"
         )),
     }
 }
@@ -728,8 +729,10 @@ fn load_project_theme_path(project: &Path) -> Result<Option<String>, String> {
 }
 
 /// Loads the token set selected by `--theme-file` or `app.theme` (if any). Returns
-/// `None` for the built-in light tokens. `--theme dark` is a separate render flag: it
-/// activates the dark token block on top of the selected light tokens.
+/// `None` for the built-in light tokens. `--theme dark` activates the dark token block
+/// on top of the selected light tokens; `--theme auto` emits both sets plus a
+/// `prefers-color-scheme` media query. Both the light and dark sets come from the
+/// loaded theme (custom `[dark.*]` tokens, or the built-in dark fallback).
 fn load_preview_theme(
     project: &Path,
     theme_file: Option<&Path>,
@@ -1614,7 +1617,7 @@ mod theme_tests {
     }
 
     #[test]
-    fn theme_flag_accepts_only_light_and_dark() {
+    fn theme_flag_accepts_light_dark_and_auto() {
         assert_eq!(normalize_theme_flag(None), Ok(None));
         assert_eq!(
             normalize_theme_flag(Some("light")),
@@ -1624,8 +1627,46 @@ mod theme_tests {
             normalize_theme_flag(Some("dark")),
             Ok(Some("dark".to_string()))
         );
+        assert_eq!(
+            normalize_theme_flag(Some("auto")),
+            Ok(Some("auto".to_string()))
+        );
         let error = normalize_theme_flag(Some("solarized")).unwrap_err();
         assert!(error.contains("solarized"));
+        assert!(error.contains("auto"));
+    }
+
+    #[test]
+    fn preview_theme_accepts_auto_and_custom_dark_tokens() {
+        let project = temp_project("auto-dark");
+        let app = include_str!("../../../examples/tasks/app.toml").replace(
+            "theme   = \"design/tokens.toml\"",
+            "theme   = \"theme.toml\"",
+        );
+        std::fs::write(project.join("app.toml"), app).unwrap();
+        std::fs::write(
+            project.join("theme.toml"),
+            "extends = \"light\"\n[color]\ncanvas = \"#FDFDFD\"\n[dark.color]\ncanvas = \"#020202\"\n",
+        )
+        .unwrap();
+        let theme = load_preview_theme(&project, None, Some("auto"))
+            .unwrap()
+            .expect("project theme must load");
+        assert_eq!(theme.get("--bg-canvas"), Some("#FDFDFD"));
+        assert_eq!(theme.get_dark("--bg-canvas"), Some("#020202"));
+        assert_eq!(
+            load_preview_theme(&project, None, Some("auto")).unwrap(),
+            Some(theme)
+        );
+        std::fs::write(
+            project.join("theme.toml"),
+            "extends = \"light\"\n[dark.color]\ncanvas = \"nope\"\n",
+        )
+        .unwrap();
+        let error = load_preview_theme(&project, None, Some("dark")).unwrap_err();
+        assert!(error.contains("/dark/color/canvas"));
+        assert!(error.contains("invalid color"));
+        let _ = std::fs::remove_dir_all(&project);
     }
 
     #[test]

@@ -48,7 +48,7 @@ pub fn load(path: &Path) -> Result<Spec, Vec<Diagnostic>> {
         if let Err(reason) = crate::theme::load_theme_file(project_dir, theme) {
             let mut diag = Diagnostic::error("TREL-SPEC-0013", reason, file, "/app/theme");
             diag.expected = Some(
-                "a valid theme TOML file inside the project, or remove `theme` to use the built-in light tokens"
+                "a valid theme TOML file inside the project (including safe dark tokens and extension keys), or remove `theme` to use the built-in light/dark tokens"
                     .to_string(),
             );
             return Err(vec![diag]);

@@ -306,7 +306,26 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
             "app.init": "fn(cx: &mut Ctx) -> Vec<Record>; seeds initial rows",
             "intents.create/edit.handler": "fn(draft: RecordDraft, cx: &mut Ctx) -> Result<Record, UserError>; omit for the default text-trimming cleaner"
         },
-        "example_spec": "[types.Task]\nid = \"Uuid\"\ntitle = \"Text(1..=80)\"\ndone = \"Bool\"\npriority = \"Priority\"\ndue = \"Date?\""
+        "example_spec": "[types.Task]\nid = \"Uuid\"\ntitle = \"Text(1..=80)\"\ndone = \"Bool\"\npriority = \"Priority\"\ndue = \"Date?\"",
+        "theme": {
+            "file": "project-relative .toml path in app.theme (or trel preview --theme-file <path>); no absolute paths, backslashes or `..`",
+            "sections": {
+                "color": "canvas, subtle, hover, ink, secondary, muted, hairline, strong, btn_bg, btn_ink, btn_hover, accent_dot required hex; accent_ink and video optional hex",
+                "font": "display | body | mono CSS font stacks",
+                "radius": "sm | md | lg non-negative integer pixels",
+                "space": "xs | sm | md | lg | xl non-negative integer pixels",
+                "shadow": "whisper | dialog | focus_halo required CSS shadows; toast | tooltip | float | drawer | drawer_left | sheet | knob optional",
+                "motion": "duration_fast | duration_base ms integers; spring_stiffness | spring_damping numbers; ease CSS easing",
+                "effect": "accent_halo | accent_soft | focus_ring | scrim | inverse_muted | spinner_track | spinner_inverse | ink_soft optional safe CSS values"
+            },
+            "mode": "standalone (no extends) requires every required light token; `extends = \"light\"` makes omitted light tokens inherit built-in Geist Light; optional semantic tokens always default when omitted",
+            "dark": "[dark.color], [dark.font], [dark.radius], [dark.space], [dark.shadow], [dark.motion], [dark.effect] override the built-in Geist Dark token set; omitted dark tokens keep built-in dark values; [dark.css] and [dark.component.<key>] scope overrides to dark mode",
+            "css": "[css] name = \"value\" declares safe custom properties emitted as --trel-<name> on :root (name: ASCII letter/_ then letters/digits/-/_); values reject url(), comments, markup, `;`, `{}` and backslashes",
+            "component": "[component.<key>] property = \"value\" emits safe component CSS overrides; keys: page, topbar, button, icon_button, input, checkbox, radio, switch, table, badge, tag, chip, card, banner, tooltip, dialog, drawer, sheet, toast, tabs, empty, scrollbar, statistic, chart, code_viewer, popover, menu, confirm, form; properties: background, color, border_color, border_radius, border_width, shadow, padding, gap, font, font_size, font_weight, letter_spacing; [dark.component.<key>] overrides apply in dark mode",
+            "preview": "trel preview --theme light|dark|auto; light is default, dark sets body.trel--dark, auto emits both sets behind @media (prefers-color-scheme: dark) and color-scheme: light dark",
+            "precedence": "trel preview --theme-file <path> > app.theme > built-in Geist Light; dark tokens always come from the selected theme (custom [dark.*] overrides or built-in dark fallback)",
+            "example": "extends = \"light\"\n[color]\ncanvas = \"#F7F1E3\"\n[dark.color]\ncanvas = \"#0B0B0C\"\n[css]\nbrand = \"#B45309\"\n[component.button]\nborder_radius = \"10px\"\n[dark.component.button]\nbackground = \"#B45309\""
+        }
     });
     match topic {
         None => Ok(full),
@@ -321,7 +340,7 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
                 }
             }
             Err(format!(
-                "unknown catalog topic `{topic}`; try one of: patterns, table, form, actions, roles, components, preview_roles, value_types, hooks, example_spec"
+                "unknown catalog topic `{topic}`; try one of: patterns, table, form, actions, roles, components, preview_roles, value_types, hooks, example_spec, theme"
             ))
         }
     }
@@ -413,10 +432,16 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "Run `trel explain <code>` for any code. Spec diagnostics look like TREL-SPEC-0142 and include a JSON Pointer location and an `expected` hint. Drift diagnostics are TREL-GEN-0001/0002/0003. Runtime errors (node/disabled, expect/failed, ...) are returned as `{\"ok\":false,\"error\":{...}}` with a structured `code`.",
     ),
     (
+        "theme",
+        "Theme tokens, dark mode and extension points",
+        "theme tokens dark light auto custom css component variables theme-file prefers-color-scheme preview",
+        "Themes are TOML files referenced by `app.theme` (project-relative `.toml`) or `trel preview --theme-file <path>`: `[color]`, `[font]`, `[radius]`, `[space]`, `[shadow]`, `[motion]` and `[effect]` define light tokens; a standalone theme requires every required token while `extends = \"light\"` allows partial overrides. Optional semantic tokens (`accent_ink`, `video`, extra shadows, all `[effect]` values) default to built-in values so older theme files keep working. `[dark.color]`, `[dark.font]`, `[dark.radius]`, `[dark.space]`, `[dark.shadow]`, `[dark.motion]` and `[dark.effect]` override the built-in dark token set for that theme; omitted dark tokens inherit Geist Dark, and `Theme::get_dark` reads them. `[css] name = \"value\"` adds safe custom properties emitted as `--trel-<name>` on `:root` (`[dark.css]` for dark mode). `[component.<key>] property = \"value\"` emits whitelisted component-level CSS overrides (keys such as button, icon_button, input, checkbox, switch, table, badge, card, banner, dialog, drawer, toast, tabs, ...; properties background/color/border_color/border_radius/border_width/shadow/padding/gap/font/font_size/font_weight/letter_spacing); `[dark.component.<key>]` applies under `body.trel--dark` and the auto media query. All custom values reject `;`, `{}`, markup, comments and `url()`, and generated theme CSS is sanitized before embedding. `trel preview --theme light|dark|auto` selects explicit dark, default light, or auto: both token sets with `@media (prefers-color-scheme: dark)` and `<meta name=\"color-scheme\" content=\"light dark\">`. Run `trel catalog theme` for the structured schema and `trel explain TREL-SPEC-0013` for diagnostic details.",
+    ),
+    (
         "preview",
         "Visual HTML preview",
         "preview html visual design screenshot theme geist button input table dialog toast switch radio tag progress spinner skeleton avatar tabs banner card icon drawer tooltip scrollbar empty",
-        "`trel preview [--out FILE] [--open] [--theme light|dark] [--theme-file FILE] [--rtl] [--lang xx]` snapshots the running session's semantic tree and renders it as a self-contained HTML page (no remote font links by default) styled with the project's `app.theme` tokens, `--theme-file` override, or the built-in Geist Light tokens plus the built-in dark token set when `--theme dark` is passed (trel-theme + trel-render-html). Components: buttons, icon buttons, inputs (with password/clear/counter/mono/prefix/suffix options), textarea, selects, checkboxes, radios, switches, tags, chips, avatars (image/status), progress (linear/circular), spinners, skeletons, scrollbars (real scroll container), tabs + tab panels, banners, tooltips (rich), cards, empty state, table (sortable headers, sticky/virtual/dense/striped, column width/pin/hide, tree rows, row expand, page slicing), dialog, confirm dialog, drawer, bottom sheet, toast stack, slider, number input, search with result list, multi-select, segmented button, date/time picker, calendar, popup/context menu, command palette, popover/hover card, pagination, breadcrumb, expansion tile, tree view, stepper, form/form field, upload, color picker, rating, tag/masked/OTP inputs, timeline, carousel, statistic, chart, heatmap, code viewer, rich text, loading overlay, refresh indicator, app bar, navigation bar/rail/drawer, scaffold, map/webview/video/canvas placeholders, layout primitives and media components. `trel preview --serve [--port 4173] [--open]` (Unix only) starts a loopback HTTP server with an interactive page: clicking buttons, icon buttons, rows, checkboxes, sortable headers, filter/enum comboboxes, inline-editing cells, typing in dialog fields and dismissing the toast all send semantic actions to the running session (POST /action -> act -> fresh semantic tree -> HTML morph) using a per-process token, same-origin checks and a request size limit, so the browser is a real client of the same state machine. `cargo run -p trel-render-html --example gallery -- <out.html>` renders the full component gallery; add `--drawer <out.html>` for a Tasks screen with the drawer open. The GPU renderer and PNG golden images are not part of this MVP.",
+        "`trel preview [--out FILE] [--open] [--theme light|dark|auto] [--theme-file FILE] [--rtl] [--lang xx]` snapshots the running session's semantic tree and renders it as a self-contained HTML page (no remote font links by default) styled with the project's `app.theme` tokens, `--theme-file` override, or the built-in Geist Light tokens. `--theme dark` activates the theme's dark token set (custom `[dark.*]` overrides or built-in dark fallback) on `body.trel--dark`; `--theme auto` emits both sets with a `prefers-color-scheme: dark` media query (trel-theme + trel-render-html). Components: buttons, icon buttons, inputs (with password/clear/counter/mono/prefix/suffix options), textarea, selects, checkboxes, radios, switches, tags, chips, avatars (image/status), progress (linear/circular), spinners, skeletons, scrollbars (real scroll container), tabs + tab panels, banners, tooltips (rich), cards, empty state, table (sortable headers, sticky/virtual/dense/striped, column width/pin/hide, tree rows, row expand, page slicing), dialog, confirm dialog, drawer, bottom sheet, toast stack, slider, number input, search with result list, multi-select, segmented button, date/time picker, calendar, popup/context menu, command palette, popover/hover card, pagination, breadcrumb, expansion tile, tree view, stepper, form/form field, upload, color picker, rating, tag/masked/OTP inputs, timeline, carousel, statistic, chart, heatmap, code viewer, rich text, loading overlay, refresh indicator, app bar, navigation bar/rail/drawer, scaffold, map/webview/video/canvas placeholders, layout primitives and media components. `trel preview --serve [--port 4173] [--open]` (Unix only) starts a loopback HTTP server with an interactive page: clicking buttons, icon buttons, rows, checkboxes, sortable headers, filter/enum comboboxes, inline-editing cells, typing in dialog fields and dismissing the toast all send semantic actions to the running session (POST /action -> act -> fresh semantic tree -> HTML morph) using a per-process token, same-origin checks and a request size limit, so the browser is a real client of the same state machine. `cargo run -p trel-render-html --example gallery -- <out.html>` renders the full component gallery; add `--drawer <out.html>` for a Tasks screen with the drawer open. The GPU renderer and PNG golden images are not part of this MVP.",
     ),
 ];
 
@@ -456,4 +481,46 @@ pub fn docs_query(term: &str) -> Value {
         })
         .collect();
     json!({ "query": term, "results": results })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{catalog, docs_query};
+
+    #[test]
+    fn catalog_exposes_theme_schema_and_topics() {
+        let full = catalog(None).unwrap();
+        assert!(full.get("theme").is_some());
+        let theme = catalog(Some("theme")).unwrap();
+        assert_eq!(theme["topic"], "theme");
+        let value = &theme["value"];
+        assert_eq!(value["precedence"], "trel preview --theme-file <path> > app.theme > built-in Geist Light; dark tokens always come from the selected theme (custom [dark.*] overrides or built-in dark fallback)");
+        assert!(value["sections"]["effect"]
+            .as_str()
+            .unwrap()
+            .contains("scrim"));
+        assert!(value["dark"].as_str().unwrap().contains("[dark.color]"));
+        assert!(value["css"].as_str().unwrap().contains("--trel-"));
+        assert!(value["component"]
+            .as_str()
+            .unwrap()
+            .contains("[dark.component.<key>]"));
+        assert!(value["preview"].as_str().unwrap().contains("auto"));
+        let unknown = catalog(Some("not-a-topic")).unwrap_err();
+        assert!(unknown.contains("theme"));
+    }
+
+    #[test]
+    fn docs_query_finds_theme_schema() {
+        let result = docs_query("dark.component");
+        let results = result["results"].as_array().unwrap();
+        assert!(!results.is_empty());
+        assert!(results.iter().any(|item| {
+            item["anchor"] == "trel://docs/theme"
+                && item["snippet"]
+                    .as_str()
+                    .unwrap()
+                    .contains("[dark.component.<key>]")
+        }));
+    }
 }

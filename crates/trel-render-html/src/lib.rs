@@ -36,10 +36,13 @@ pub struct RenderOptions {
     /// Optional per-process token embedded as `<meta name="trel-preview-token">`; the
     /// interactive script sends it as `X-Trel-Preview-Token` on `POST /action`.
     pub preview_token: Option<String>,
-    /// Theme name: `Some("dark")` switches to the dark token set; `None`/`"light"` is default.
+    /// Theme mode: `Some("dark")` switches to the dark token set; `Some("auto")` emits
+    /// both light and dark token sets with a `prefers-color-scheme: dark` media query;
+    /// `None`/`"light"` is the default light mode.
     pub theme: Option<String>,
-    /// Parsed custom light token set (for example loaded from `app.theme`). When `None`
-    /// the built-in Geist Light tokens are used; dark mode still applies the dark token set.
+    /// Parsed custom token set (for example loaded from `app.theme`). When `None` the
+    /// built-in Geist Light tokens are used; `body.trel--dark` (or the auto media
+    /// query) uses this theme's dark tokens, which default to the built-in dark set.
     pub theme_tokens: Option<trel_theme::Theme>,
     /// Extra CSS appended after the base stylesheet, for callers that need to override
     /// individual rules or variables. `</` sequences are neutralized so the block cannot
@@ -180,6 +183,7 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
         .map(render_confirm_dialog)
         .unwrap_or_default();
     let dark_theme = matches!(options.theme.as_deref(), Some("dark"));
+    let auto_theme = matches!(options.theme.as_deref(), Some("auto"));
     let rtl = matches!(options.direction.as_deref(), Some("rtl"));
     let lang = options.lang.as_deref().unwrap_or("en");
     let mut html = String::with_capacity(32 * 1024);
@@ -190,7 +194,9 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
         if rtl { " dir=\"rtl\"" } else { "" }
     );
     html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-    if dark_theme {
+    if auto_theme {
+        html.push_str("<meta name=\"color-scheme\" content=\"light dark\">\n");
+    } else if dark_theme {
         html.push_str("<meta name=\"color-scheme\" content=\"dark\">\n");
     } else {
         html.push_str("<meta name=\"color-scheme\" content=\"light\">\n");
@@ -228,8 +234,26 @@ pub fn render_document(tree: &SemanticTree, options: &RenderOptions) -> String {
         .unwrap_or_else(trel_theme::Theme::light);
     html.push_str("<style>\n");
     html.push_str(&theme.css_variables());
-    html.push_str(&trel_theme::css_variables_dark());
+    html.push_str(&theme.css_variables_dark());
+    if auto_theme {
+        html.push_str(&theme.css_variables_dark_media());
+    }
     html.push_str(BASE_CSS);
+    for css in [
+        theme.css_components(),
+        theme.css_components_dark(),
+        if auto_theme {
+            theme.css_components_dark_media()
+        } else {
+            String::new()
+        },
+    ] {
+        if !css.trim().is_empty() {
+            html.push('\n');
+            html.push_str(&sanitize_extra_css(&css));
+            html.push('\n');
+        }
+    }
     if !options.extra_css.trim().is_empty() {
         html.push('\n');
         html.push_str(&sanitize_extra_css(&options.extra_css));

@@ -7,7 +7,7 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
 - 布局：
   - `crates/trel` — 门面 crate（`trel::prelude::*`、`render_html`、`#[trel::test]`）
   - `crates/trel-core` — 语义树与公开模型（`Node`/`Role`/`NodeState`/`Action`/`Effect`/`IntentSpec` 等）
-  - `crates/trel-theme` — 设计 token TOML 模型（完整自定义主题 / `extends = "light"` 部分覆盖与校验）、Geist Light/dark token 与 `:root` CSS 变量
+  - `crates/trel-theme` — 设计 token TOML 模型（完整自定义主题 / `extends = "light"` 部分覆盖与校验、每主题 `[dark.*]` 暗色覆盖、`[css]` 自定义变量与 `[component.<key>]` 安全组件覆盖）、Geist Light/dark token 与 `:root` CSS 变量
   - `crates/trel-render-html` — 语义树 → 自包含 HTML/CSS 渲染器（URL allowlist、交互脚本）；`examples/gallery.rs` 生成画廊与预览
   - `crates/trel-spec` — `app.toml` 解析、校验诊断（`TREL-SPEC-*`）与 `explain` 规则
   - `crates/trel-codegen` — `app.toml` → 可读 Rust、`capabilities.json`、默认测试与规格指纹
@@ -54,7 +54,7 @@ cargo build -p trel-cli --locked       # 构建 CLI → target/debug/trel
 - `Cargo.lock` 仅在 manifest 变更时更新；所有检查命令使用 `--locked`。
 - 生成代码必须可读且 clippy-clean；Windows 上注意 CRLF/LF 归一化（漂移检查、语义快照与规格测试已处理）。Windows 只支持静态 CLI 命令（`new/gen/check/test/explain/catalog/docs` 等）；`trel run/invoke/preview --serve` 等会话命令依赖 Unix domain socket。
 - 高风险路径统一列在 `REVIEW.md`。
-- 非目标/已知边界：0.x 只交付语义树 → HTML/CSS 预览层，不做 GPU 原生渲染、文本整形/布局引擎与 PNG 黄金截图流水线；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 仅接受 `memory`（未接 SQLite），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`）；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
+- 非目标/已知边界：0.x 只交付语义树 → HTML/CSS 预览层，不做 GPU 原生渲染、文本整形/布局引擎与 PNG 黄金截图流水线；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 仅接受 `memory`（未接 SQLite），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
 
 ## Lightweight workflow
 

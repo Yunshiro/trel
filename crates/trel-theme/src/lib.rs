@@ -3,10 +3,23 @@
 //! The built-in "Vercel Geist Light" language — Pure Daylight Canvas, 6-step neutral
 //! grayscale, 1px hairlines, tight-tracked display type, solid-ink CTAs — is encoded
 //! as typed constants. Themes can also be loaded from the TOML token files declared by
-//! `app.toml` (`[color]`, `[font]`, `[radius]`, `[space]`, `[shadow]`, `[motion]`):
-//! without `extends` every token is required (a standalone custom theme); with
-//! `extends = "light"` omitted tokens inherit the built-in Light values (a partial
-//! override).
+//! `app.toml`:
+//!
+//! - `[color]`, `[font]`, `[radius]`, `[space]`, `[shadow]`, `[motion]` and `[effect]`
+//!   declare the light token set. Without `extends` every required token must be
+//!   present (a standalone custom theme); with `extends = "light"` omitted tokens
+//!   inherit the built-in Light values (a partial override).
+//! - `[dark.color]`, `[dark.font]`, `[dark.radius]`, `[dark.space]`, `[dark.shadow]`,
+//!   `[dark.motion]` and `[dark.effect]` optionally override the built-in dark token
+//!   set. Any token not overridden inherits the built-in Geist Dark value, so existing
+//!   themes keep working and new themes can tailor just the dark surfaces they need.
+//! - `[css] name = "value"` declares safe custom CSS custom properties emitted as
+//!   `--trel-<name>` on `:root`; `[dark.css]` overrides them on `body.trel--dark`.
+//! - `[component.<key>] property = "value"` emits safe component-level overrides for
+//!   a whitelisted component selector (`[dark.component.<key>]` for dark mode).
+//!   Keys and properties are validated against [`COMPONENT_TARGETS`] and
+//!   [`COMPONENT_PROPERTIES`], and values reject URLs, markup, comments and
+//!   declaration-breaking characters.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -57,94 +70,472 @@ pub const MOTION_SPRING_STIFFNESS: &str = "240";
 pub const MOTION_SPRING_DAMPING: &str = "28";
 pub const EASE: &str = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 
+#[derive(Clone, Copy)]
+enum TokenKind {
+    Color,
+    Font,
+    Shadow,
+    Ease,
+    Pixels,
+    Duration,
+    Number,
+    CssValue,
+}
+
+struct TokenSpec {
+    section: &'static str,
+    key: &'static str,
+    css_var: &'static str,
+    kind: TokenKind,
+    light: &'static str,
+    dark: &'static str,
+    required: bool,
+}
+
+const fn required_color(
+    key: &'static str,
+    css_var: &'static str,
+    light: &'static str,
+    dark: &'static str,
+) -> TokenSpec {
+    TokenSpec {
+        section: "color",
+        key,
+        css_var,
+        kind: TokenKind::Color,
+        light,
+        dark,
+        required: true,
+    }
+}
+
+const fn required_font(key: &'static str, css_var: &'static str, value: &'static str) -> TokenSpec {
+    TokenSpec {
+        section: "font",
+        key,
+        css_var,
+        kind: TokenKind::Font,
+        light: value,
+        dark: value,
+        required: true,
+    }
+}
+
+const fn required_pixels(
+    section: &'static str,
+    key: &'static str,
+    css_var: &'static str,
+    value: &'static str,
+) -> TokenSpec {
+    TokenSpec {
+        section,
+        key,
+        css_var,
+        kind: TokenKind::Pixels,
+        light: value,
+        dark: value,
+        required: true,
+    }
+}
+
+const fn required_shadow(
+    key: &'static str,
+    css_var: &'static str,
+    light: &'static str,
+    dark: &'static str,
+) -> TokenSpec {
+    TokenSpec {
+        section: "shadow",
+        key,
+        css_var,
+        kind: TokenKind::Shadow,
+        light,
+        dark,
+        required: true,
+    }
+}
+
+const fn optional(
+    section: &'static str,
+    key: &'static str,
+    css_var: &'static str,
+    kind: TokenKind,
+    light: &'static str,
+    dark: &'static str,
+) -> TokenSpec {
+    TokenSpec {
+        section,
+        key,
+        css_var,
+        kind,
+        light,
+        dark,
+        required: false,
+    }
+}
+
+/// All sections accepted inside a theme document (light tokens and `[dark.<section>]`).
+pub const SECTIONS: &[&str] = &[
+    "color", "font", "radius", "space", "shadow", "motion", "effect",
+];
+
+/// Stable component keys accepted by `[component.<key>]` and their CSS selectors.
+pub const COMPONENT_TARGETS: &[(&str, &str)] = &[
+    ("page", ".page"),
+    ("topbar", ".topbar"),
+    ("button", ".btn"),
+    ("icon_button", ".icon-btn"),
+    ("input", ".input, .textarea, .select"),
+    ("checkbox", ".checkbox"),
+    ("radio", ".radio"),
+    ("switch", ".switch"),
+    ("table", ".table"),
+    ("badge", ".badge"),
+    ("tag", ".tag"),
+    ("chip", ".trel-chip"),
+    ("card", ".card"),
+    ("banner", ".banner"),
+    ("tooltip", ".tip-bubble"),
+    ("dialog", ".dialog"),
+    ("drawer", ".drawer"),
+    ("sheet", ".sheet"),
+    ("toast", ".toast"),
+    ("tabs", ".tab"),
+    ("empty", ".empty-state"),
+    ("scrollbar", ".scrollbar"),
+    ("statistic", ".trel-stat"),
+    ("chart", ".trel-chart"),
+    ("code_viewer", ".trel-code"),
+    ("popover", ".trel-popover"),
+    ("menu", ".trel-menu"),
+    ("confirm", ".confirm-dialog"),
+    ("form", ".trel-form"),
+];
+
+/// Component override keys accepted inside `[component.<key>]` and the CSS property
+/// each emits. TOML keys use underscores; CSS receives the standard property name.
+pub const COMPONENT_PROPERTIES: &[(&str, &str)] = &[
+    ("background", "background"),
+    ("color", "color"),
+    ("border_color", "border-color"),
+    ("border_radius", "border-radius"),
+    ("border_width", "border-width"),
+    ("shadow", "box-shadow"),
+    ("padding", "padding"),
+    ("gap", "gap"),
+    ("font", "font-family"),
+    ("font_size", "font-size"),
+    ("font_weight", "font-weight"),
+    ("letter_spacing", "letter-spacing"),
+];
+
+/// Returns the CSS selector for a stable component key, if it is overridable.
+pub fn component_selector(key: &str) -> Option<&'static str> {
+    COMPONENT_TARGETS
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, selector)| *selector)
+}
+
+/// Returns the CSS property emitted for a component override key, if accepted.
+pub fn component_property(key: &str) -> Option<&'static str> {
+    COMPONENT_PROPERTIES
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, property)| *property)
+}
+
+const TOKEN_SPECS: &[TokenSpec] = &[
+    required_color("canvas", "--bg-canvas", BG_CANVAS, "#0A0A0A"),
+    required_color("subtle", "--bg-subtle", BG_SUBTLE, "#111111"),
+    required_color("hover", "--bg-hover", BG_HOVER, "#1C1C1C"),
+    required_color("ink", "--ink-primary", INK_PRIMARY, "#EDEDED"),
+    required_color("secondary", "--ink-secondary", INK_SECONDARY, "#A1A1A1"),
+    required_color("muted", "--ink-muted", INK_MUTED, "#737373"),
+    required_color("hairline", "--border-hairline", BORDER_HAIRLINE, "#262626"),
+    required_color("strong", "--border-strong", BORDER_STRONG, "#3F3F3F"),
+    required_color("btn_bg", "--btn-bg", BTN_BG, "#EDEDED"),
+    required_color("btn_ink", "--btn-ink", BTN_INK, "#0A0A0A"),
+    required_color("btn_hover", "--btn-hover", BTN_HOVER, "#D4D4D4"),
+    required_color("accent_dot", "--accent-dot", ACCENT_DOT, "#3B9EFF"),
+    optional(
+        "color",
+        "accent_ink",
+        "--accent-ink",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#0A0A0A",
+    ),
+    optional(
+        "color",
+        "video",
+        "--video-canvas",
+        TokenKind::Color,
+        "#000000",
+        "#000000",
+    ),
+    required_font("display", "--font-display", FONT_DISPLAY),
+    required_font("body", "--font-body", FONT_BODY),
+    required_font("mono", "--font-mono", FONT_MONO),
+    required_pixels("radius", "sm", "--radius-sm", RADIUS_SM),
+    required_pixels("radius", "md", "--radius-md", RADIUS_MD),
+    required_pixels("radius", "lg", "--radius-lg", RADIUS_LG),
+    required_pixels("space", "xs", "--space-xs", SPACE_XS),
+    required_pixels("space", "sm", "--space-sm", SPACE_SM),
+    required_pixels("space", "md", "--space-md", SPACE_MD),
+    required_pixels("space", "lg", "--space-lg", SPACE_LG),
+    required_pixels("space", "xl", "--space-xl", SPACE_XL),
+    required_shadow(
+        "whisper",
+        "--shadow-whisper",
+        SHADOW_WHISPER,
+        "0 1px 2px rgba(0, 0, 0, 0.25)",
+    ),
+    required_shadow(
+        "dialog",
+        "--shadow-dialog",
+        SHADOW_DIALOG,
+        "0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 40px rgba(0, 0, 0, 0.45)",
+    ),
+    required_shadow(
+        "focus_halo",
+        "--focus-halo",
+        FOCUS_HALO,
+        "0 0 0 3px rgba(237, 237, 237, 0.14)",
+    ),
+    optional(
+        "shadow",
+        "toast",
+        "--shadow-toast",
+        TokenKind::Shadow,
+        "0 1px 2px rgba(0, 0, 0, 0.03), 0 8px 24px rgba(23, 23, 23, 0.06)",
+        "0 1px 2px rgba(0, 0, 0, 0.25), 0 8px 24px rgba(0, 0, 0, 0.4)",
+    ),
+    optional(
+        "shadow",
+        "tooltip",
+        "--shadow-tooltip",
+        TokenKind::Shadow,
+        "0 4px 12px rgba(23, 23, 23, 0.16)",
+        "0 4px 12px rgba(0, 0, 0, 0.4)",
+    ),
+    optional(
+        "shadow",
+        "float",
+        "--shadow-float",
+        TokenKind::Shadow,
+        "0 8px 24px rgba(23, 23, 23, 0.16)",
+        "0 8px 24px rgba(0, 0, 0, 0.4)",
+    ),
+    optional(
+        "shadow",
+        "drawer",
+        "--shadow-drawer",
+        TokenKind::Shadow,
+        "-16px 0 40px rgba(23, 23, 23, 0.08)",
+        "-16px 0 40px rgba(0, 0, 0, 0.4)",
+    ),
+    optional(
+        "shadow",
+        "drawer_left",
+        "--shadow-drawer-left",
+        TokenKind::Shadow,
+        "16px 0 40px rgba(23, 23, 23, 0.08)",
+        "16px 0 40px rgba(0, 0, 0, 0.4)",
+    ),
+    optional(
+        "shadow",
+        "sheet",
+        "--shadow-sheet",
+        TokenKind::Shadow,
+        "0 -16px 40px rgba(23, 23, 23, 0.1)",
+        "0 -16px 40px rgba(0, 0, 0, 0.4)",
+    ),
+    optional(
+        "shadow",
+        "knob",
+        "--shadow-knob",
+        TokenKind::Shadow,
+        "0 1px 2px rgba(0, 0, 0, 0.08)",
+        "0 1px 2px rgba(0, 0, 0, 0.3)",
+    ),
+    optional(
+        "effect",
+        "accent_halo",
+        "--accent-halo",
+        TokenKind::CssValue,
+        "rgba(0, 112, 243, 0.12)",
+        "rgba(59, 158, 255, 0.22)",
+    ),
+    optional(
+        "effect",
+        "accent_soft",
+        "--accent-soft",
+        TokenKind::CssValue,
+        "rgba(0, 112, 243, 0.08)",
+        "rgba(59, 158, 255, 0.16)",
+    ),
+    optional(
+        "effect",
+        "focus_ring",
+        "--focus-ring",
+        TokenKind::CssValue,
+        "rgba(23, 23, 23, 0.18)",
+        "rgba(237, 237, 237, 0.24)",
+    ),
+    optional(
+        "effect",
+        "scrim",
+        "--scrim",
+        TokenKind::CssValue,
+        "rgba(23, 23, 23, 0.32)",
+        "rgba(0, 0, 0, 0.6)",
+    ),
+    optional(
+        "effect",
+        "inverse_muted",
+        "--inverse-muted",
+        TokenKind::CssValue,
+        "rgba(255, 255, 255, 0.72)",
+        "rgba(10, 10, 10, 0.72)",
+    ),
+    optional(
+        "effect",
+        "spinner_track",
+        "--spinner-track",
+        TokenKind::CssValue,
+        "rgba(23, 23, 23, 0.16)",
+        "rgba(237, 237, 237, 0.18)",
+    ),
+    optional(
+        "effect",
+        "spinner_inverse",
+        "--spinner-inverse",
+        TokenKind::CssValue,
+        "rgba(255, 255, 255, 0.24)",
+        "rgba(10, 10, 10, 0.24)",
+    ),
+    optional(
+        "effect",
+        "ink_soft",
+        "--ink-soft",
+        TokenKind::CssValue,
+        "rgba(23, 23, 23, 0.06)",
+        "rgba(237, 237, 237, 0.08)",
+    ),
+    TokenSpec {
+        section: "motion",
+        key: "duration_fast",
+        css_var: "--motion-duration-fast",
+        kind: TokenKind::Duration,
+        light: MOTION_DURATION_FAST,
+        dark: MOTION_DURATION_FAST,
+        required: true,
+    },
+    TokenSpec {
+        section: "motion",
+        key: "duration_base",
+        css_var: "--motion-duration-base",
+        kind: TokenKind::Duration,
+        light: MOTION_DURATION_BASE,
+        dark: MOTION_DURATION_BASE,
+        required: true,
+    },
+    TokenSpec {
+        section: "motion",
+        key: "spring_stiffness",
+        css_var: "--motion-spring-stiffness",
+        kind: TokenKind::Number,
+        light: MOTION_SPRING_STIFFNESS,
+        dark: MOTION_SPRING_STIFFNESS,
+        required: true,
+    },
+    TokenSpec {
+        section: "motion",
+        key: "spring_damping",
+        css_var: "--motion-spring-damping",
+        kind: TokenKind::Number,
+        light: MOTION_SPRING_DAMPING,
+        dark: MOTION_SPRING_DAMPING,
+        required: true,
+    },
+    TokenSpec {
+        section: "motion",
+        key: "ease",
+        css_var: "--ease",
+        kind: TokenKind::Ease,
+        light: EASE,
+        dark: EASE,
+        required: true,
+    },
+];
+
 /// All built-in light tokens as `(css-variable, value)` pairs, in stable `:root` order.
 pub fn tokens() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("--bg-canvas", BG_CANVAS),
-        ("--bg-subtle", BG_SUBTLE),
-        ("--bg-hover", BG_HOVER),
-        ("--ink-primary", INK_PRIMARY),
-        ("--ink-secondary", INK_SECONDARY),
-        ("--ink-muted", INK_MUTED),
-        ("--border-hairline", BORDER_HAIRLINE),
-        ("--border-strong", BORDER_STRONG),
-        ("--btn-bg", BTN_BG),
-        ("--btn-ink", BTN_INK),
-        ("--btn-hover", BTN_HOVER),
-        ("--accent-dot", ACCENT_DOT),
-        ("--font-display", FONT_DISPLAY),
-        ("--font-body", FONT_BODY),
-        ("--font-mono", FONT_MONO),
-        ("--radius-sm", RADIUS_SM),
-        ("--radius-md", RADIUS_MD),
-        ("--radius-lg", RADIUS_LG),
-        ("--shadow-whisper", SHADOW_WHISPER),
-        ("--shadow-dialog", SHADOW_DIALOG),
-        ("--focus-halo", FOCUS_HALO),
-        ("--ease", EASE),
-        ("--space-xs", SPACE_XS),
-        ("--space-sm", SPACE_SM),
-        ("--space-md", SPACE_MD),
-        ("--space-lg", SPACE_LG),
-        ("--space-xl", SPACE_XL),
-        ("--motion-duration-fast", MOTION_DURATION_FAST),
-        ("--motion-duration-base", MOTION_DURATION_BASE),
-        ("--motion-spring-stiffness", MOTION_SPRING_STIFFNESS),
-        ("--motion-spring-damping", MOTION_SPRING_DAMPING),
-    ]
+    TOKEN_SPECS
+        .iter()
+        .map(|spec| (spec.css_var, spec.light))
+        .collect()
 }
 
 /// Dark theme overrides matching the same variable names as [`tokens`].
 pub fn tokens_dark() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("--bg-canvas", "#0A0A0A"),
-        ("--bg-subtle", "#111111"),
-        ("--bg-hover", "#1C1C1C"),
-        ("--ink-primary", "#EDEDED"),
-        ("--ink-secondary", "#A1A1A1"),
-        ("--ink-muted", "#737373"),
-        ("--border-hairline", "#262626"),
-        ("--border-strong", "#3F3F3F"),
-        ("--btn-bg", "#EDEDED"),
-        ("--btn-ink", "#0A0A0A"),
-        ("--btn-hover", "#D4D4D4"),
-        ("--accent-dot", "#3B9EFF"),
-        ("--font-display", FONT_DISPLAY),
-        ("--font-body", FONT_BODY),
-        ("--font-mono", FONT_MONO),
-        ("--radius-sm", RADIUS_SM),
-        ("--radius-md", RADIUS_MD),
-        ("--radius-lg", RADIUS_LG),
-        ("--shadow-whisper", "0 1px 2px rgba(0, 0, 0, 0.25)"),
-        (
-            "--shadow-dialog",
-            "0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 40px rgba(0, 0, 0, 0.45)",
-        ),
-        ("--focus-halo", "0 0 0 3px rgba(237, 237, 237, 0.14)"),
-        ("--ease", EASE),
-        ("--space-xs", SPACE_XS),
-        ("--space-sm", SPACE_SM),
-        ("--space-md", SPACE_MD),
-        ("--space-lg", SPACE_LG),
-        ("--space-xl", SPACE_XL),
-        ("--motion-duration-fast", MOTION_DURATION_FAST),
-        ("--motion-duration-base", MOTION_DURATION_BASE),
-        ("--motion-spring-stiffness", MOTION_SPRING_STIFFNESS),
-        ("--motion-spring-damping", MOTION_SPRING_DAMPING),
-    ]
+    TOKEN_SPECS
+        .iter()
+        .map(|spec| (spec.css_var, spec.dark))
+        .collect()
+}
+
+fn spec_from_table(section: &str, key: &str) -> Option<&'static TokenSpec> {
+    TOKEN_SPECS
+        .iter()
+        .find(|spec| spec.section == section && spec.key == key)
+}
+
+fn section_keys(section: &str) -> Vec<&'static str> {
+    TOKEN_SPECS
+        .iter()
+        .filter(|spec| spec.section == section)
+        .map(|spec| spec.key)
+        .collect()
+}
+
+fn builtin_values(dark: bool) -> BTreeMap<String, String> {
+    TOKEN_SPECS
+        .iter()
+        .map(|spec| {
+            (
+                spec.css_var.to_string(),
+                if dark { spec.dark } else { spec.light }.to_string(),
+            )
+        })
+        .collect()
 }
 
 /// A parsed set of design tokens keyed by CSS custom property name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
     values: BTreeMap<String, String>,
+    dark_values: BTreeMap<String, String>,
+    variables: BTreeMap<String, String>,
+    dark_variables: BTreeMap<String, String>,
+    overrides: Vec<ComponentOverride>,
+    dark_overrides: Vec<ComponentOverride>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ComponentOverride {
+    selector: &'static str,
+    property: &'static str,
+    value: String,
 }
 
 /// One error found while loading or validating a theme file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeDiagnostic {
-    /// JSON-pointer-like location inside the theme TOML (`/color/canvas`);
-    /// empty when the file as a whole could not be read or parsed.
+    /// JSON-pointer-like location inside the theme TOML (`/color/canvas`); the dark
+    /// token set uses `/dark/<section>/<key>`.
+    /// Empty when the file as a whole could not be read or parsed.
     pub pointer: String,
     /// Human-readable description of the problem.
     pub message: String,
@@ -212,237 +603,6 @@ impl fmt::Display for ThemeError {
 
 impl std::error::Error for ThemeError {}
 
-#[derive(Clone, Copy)]
-enum TokenKind {
-    Color,
-    Font,
-    Shadow,
-    Ease,
-    Pixels,
-    Duration,
-    Number,
-}
-
-struct TokenSpec {
-    section: &'static str,
-    key: &'static str,
-    css_var: &'static str,
-    kind: TokenKind,
-}
-
-const SECTIONS: &[&str] = &["color", "font", "radius", "space", "shadow", "motion"];
-
-const TOKEN_SPECS: &[TokenSpec] = &[
-    TokenSpec {
-        section: "color",
-        key: "canvas",
-        css_var: "--bg-canvas",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "subtle",
-        css_var: "--bg-subtle",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "hover",
-        css_var: "--bg-hover",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "ink",
-        css_var: "--ink-primary",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "secondary",
-        css_var: "--ink-secondary",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "muted",
-        css_var: "--ink-muted",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "hairline",
-        css_var: "--border-hairline",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "strong",
-        css_var: "--border-strong",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "btn_bg",
-        css_var: "--btn-bg",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "btn_ink",
-        css_var: "--btn-ink",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "btn_hover",
-        css_var: "--btn-hover",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "color",
-        key: "accent_dot",
-        css_var: "--accent-dot",
-        kind: TokenKind::Color,
-    },
-    TokenSpec {
-        section: "font",
-        key: "display",
-        css_var: "--font-display",
-        kind: TokenKind::Font,
-    },
-    TokenSpec {
-        section: "font",
-        key: "body",
-        css_var: "--font-body",
-        kind: TokenKind::Font,
-    },
-    TokenSpec {
-        section: "font",
-        key: "mono",
-        css_var: "--font-mono",
-        kind: TokenKind::Font,
-    },
-    TokenSpec {
-        section: "radius",
-        key: "sm",
-        css_var: "--radius-sm",
-        kind: TokenKind::Pixels,
-    },
-    TokenSpec {
-        section: "radius",
-        key: "md",
-        css_var: "--radius-md",
-        kind: TokenKind::Pixels,
-    },
-    TokenSpec {
-        section: "radius",
-        key: "lg",
-        css_var: "--radius-lg",
-        kind: TokenKind::Pixels,
-    },
-    TokenSpec {
-        section: "space",
-        key: "xs",
-        css_var: "--space-xs",
-        kind: TokenKind::Pixels,
-    },
-    TokenSpec {
-        section: "space",
-        key: "sm",
-        css_var: "--space-sm",
-        kind: TokenKind::Pixels,
-    },
-    TokenSpec {
-        section: "space",
-        key: "md",
-        css_var: "--space-md",
-        kind: TokenKind::Pixels,
-    },
-    TokenSpec {
-        section: "space",
-        key: "lg",
-        css_var: "--space-lg",
-        kind: TokenKind::Pixels,
-    },
-    TokenSpec {
-        section: "space",
-        key: "xl",
-        css_var: "--space-xl",
-        kind: TokenKind::Pixels,
-    },
-    TokenSpec {
-        section: "shadow",
-        key: "whisper",
-        css_var: "--shadow-whisper",
-        kind: TokenKind::Shadow,
-    },
-    TokenSpec {
-        section: "shadow",
-        key: "dialog",
-        css_var: "--shadow-dialog",
-        kind: TokenKind::Shadow,
-    },
-    TokenSpec {
-        section: "shadow",
-        key: "focus_halo",
-        css_var: "--focus-halo",
-        kind: TokenKind::Shadow,
-    },
-    TokenSpec {
-        section: "motion",
-        key: "duration_fast",
-        css_var: "--motion-duration-fast",
-        kind: TokenKind::Duration,
-    },
-    TokenSpec {
-        section: "motion",
-        key: "duration_base",
-        css_var: "--motion-duration-base",
-        kind: TokenKind::Duration,
-    },
-    TokenSpec {
-        section: "motion",
-        key: "spring_stiffness",
-        css_var: "--motion-spring-stiffness",
-        kind: TokenKind::Number,
-    },
-    TokenSpec {
-        section: "motion",
-        key: "spring_damping",
-        css_var: "--motion-spring-damping",
-        kind: TokenKind::Number,
-    },
-    TokenSpec {
-        section: "motion",
-        key: "ease",
-        css_var: "--ease",
-        kind: TokenKind::Ease,
-    },
-];
-
-fn spec_from_table(section: &str, key: &str) -> Option<&'static TokenSpec> {
-    TOKEN_SPECS
-        .iter()
-        .find(|spec| spec.section == section && spec.key == key)
-}
-
-fn section_keys(section: &str) -> Vec<&'static str> {
-    TOKEN_SPECS
-        .iter()
-        .filter(|spec| spec.section == section)
-        .map(|spec| spec.key)
-        .collect()
-}
-
-fn theme_from_pairs(pairs: Vec<(&'static str, &'static str)>) -> Theme {
-    let mut values = BTreeMap::new();
-    for (name, value) in pairs {
-        values.insert(name.to_string(), value.to_string());
-    }
-    Theme { values }
-}
-
 impl Default for Theme {
     fn default() -> Self {
         Self::light()
@@ -452,24 +612,50 @@ impl Default for Theme {
 impl Theme {
     /// The built-in Geist Light token set.
     pub fn light() -> Self {
-        theme_from_pairs(tokens())
+        Self {
+            values: builtin_values(false),
+            dark_values: builtin_values(true),
+            variables: BTreeMap::new(),
+            dark_variables: BTreeMap::new(),
+            overrides: Vec::new(),
+            dark_overrides: Vec::new(),
+        }
     }
 
     /// The built-in dark token set (matching the same CSS variables as [`Theme::light`]).
     pub fn dark() -> Self {
-        theme_from_pairs(tokens_dark())
+        let values = builtin_values(true);
+        Self {
+            dark_values: values.clone(),
+            values,
+            variables: BTreeMap::new(),
+            dark_variables: BTreeMap::new(),
+            overrides: Vec::new(),
+            dark_overrides: Vec::new(),
+        }
     }
 
-    /// Looks up a token by CSS custom property name, e.g. `--bg-canvas`.
+    /// Looks up a light token by CSS custom property name, e.g. `--bg-canvas`.
     pub fn get(&self, css_var: &str) -> Option<&str> {
         self.values.get(css_var).map(String::as_str)
     }
 
+    /// Looks up a dark token by CSS custom property name, e.g. `--bg-canvas`.
+    ///
+    /// The dark set always contains every token: `[dark.<section>]` entries override
+    /// the built-in Geist Dark values, and anything omitted inherits them.
+    pub fn get_dark(&self, css_var: &str) -> Option<&str> {
+        self.dark_values.get(css_var).map(String::as_str)
+    }
+
     /// Parses a theme document.
     ///
-    /// A standalone theme (no top-level `extends`) must define every token; missing
-    /// tokens are reported with their `/section/key` pointer. With `extends = "light"`
-    /// the document is a partial override over the built-in Light token set.
+    /// A standalone theme (no top-level `extends`) must define every required light
+    /// token; missing tokens are reported with their `/section/key` pointer. Optional
+    /// semantic tokens (`[color] accent_ink`/`video`, `[shadow]` extras, `[effect]`)
+    /// fall back to built-in defaults. `[dark.*]` sections are optional partial
+    /// overrides over the built-in dark token set. With `extends = "light"` the
+    /// document is a partial override over the built-in Light token set.
     pub fn from_toml(source: &str) -> Result<Self, ThemeError> {
         parse_theme(source, false)
     }
@@ -512,9 +698,34 @@ impl Theme {
         self.css_block("body.trel--dark", true)
     }
 
-    /// CSS custom properties block with an arbitrary scope selector.
+    /// Dark-theme CSS wrapped in `@media (prefers-color-scheme: dark)` for `--theme auto`.
+    pub fn css_variables_dark_media(&self) -> String {
+        let inner = self.css_block(":root", true);
+        wrap_media_dark(&inner)
+    }
+
+    /// CSS custom properties block with an arbitrary scope selector (light tokens).
     pub fn css_variables_scoped(&self, selector: &str) -> String {
         self.css_block(selector, false)
+    }
+
+    /// Safe component-level CSS overrides from `[component.<key>]` (light scope).
+    pub fn css_components(&self) -> String {
+        render_component_overrides(&self.overrides, None)
+    }
+
+    /// Safe component-level CSS overrides from `[dark.component.<key>]` under
+    /// `body.trel--dark`.
+    pub fn css_components_dark(&self) -> String {
+        render_component_overrides(&self.dark_overrides, Some("body.trel--dark"))
+    }
+
+    /// Dark component overrides wrapped in `@media (prefers-color-scheme: dark)`.
+    pub fn css_components_dark_media(&self) -> String {
+        if self.dark_overrides.is_empty() {
+            return String::new();
+        }
+        wrap_media_dark(&render_component_overrides(&self.dark_overrides, None))
     }
 
     fn css_block(&self, selector: &str, dark: bool) -> String {
@@ -524,14 +735,30 @@ impl Theme {
         if dark {
             out.push_str("  color-scheme: dark;\n");
         }
+        let values = if dark {
+            &self.dark_values
+        } else {
+            &self.values
+        };
         for spec in TOKEN_SPECS {
-            let value = self
-                .values
+            let value = values
                 .get(spec.css_var)
                 .map(String::as_str)
-                .unwrap_or("");
+                .unwrap_or(if dark { spec.dark } else { spec.light });
             out.push_str("  ");
             out.push_str(spec.css_var);
+            out.push_str(": ");
+            out.push_str(value);
+            out.push_str(";\n");
+        }
+        let variables = if dark {
+            &self.dark_variables
+        } else {
+            &self.variables
+        };
+        for (name, value) in variables {
+            out.push_str("  ");
+            out.push_str(name);
             out.push_str(": ");
             out.push_str(value);
             out.push_str(";\n");
@@ -539,6 +766,62 @@ impl Theme {
         out.push_str("}\n");
         out
     }
+}
+
+fn wrap_media_dark(inner: &str) -> String {
+    let mut out = String::from("@media (prefers-color-scheme: dark) {\n");
+    for line in inner.lines() {
+        out.push_str("  ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("}\n");
+    out
+}
+
+fn scoped_selector(selector: &str, scope: Option<&str>) -> String {
+    match scope {
+        None => selector.to_string(),
+        Some(scope) => selector
+            .split(',')
+            .map(|part| format!("{scope} {}", part.trim()))
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+fn render_component_overrides(overrides: &[ComponentOverride], scope: Option<&str>) -> String {
+    if overrides.is_empty() {
+        return String::new();
+    }
+    let mut grouped: Vec<(&'static str, Vec<(&'static str, &str)>)> = Vec::new();
+    for item in overrides {
+        let values = match grouped
+            .iter_mut()
+            .find(|(selector, _)| *selector == item.selector)
+        {
+            Some((_, values)) => values,
+            None => {
+                grouped.push((item.selector, Vec::new()));
+                &mut grouped.last_mut().expect("just pushed").1
+            }
+        };
+        values.push((item.property, item.value.as_str()));
+    }
+    let mut out = String::new();
+    for (selector, values) in grouped {
+        out.push_str(&scoped_selector(selector, scope));
+        out.push_str(" {\n");
+        for (property, value) in values {
+            out.push_str("  ");
+            out.push_str(property);
+            out.push_str(": ");
+            out.push_str(value);
+            out.push_str(";\n");
+        }
+        out.push_str("}\n");
+    }
+    out
 }
 
 /// CSS custom properties block (`:root { ... }`) for the built-in light theme.
@@ -586,7 +869,26 @@ fn is_safe_css_value(value: &str) -> bool {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    !(lower.contains("/*") || lower.contains("*/") || lower.contains("url("))
+    !(lower.contains("/*")
+        || lower.contains("*/")
+        || lower.contains("url(")
+        || lower.contains("expression(")
+        || lower.contains("@import")
+        || lower.contains("javascript:"))
+}
+
+fn is_custom_var_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 64 {
+        return false;
+    }
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
 }
 
 fn validate_string_value(spec: &TokenSpec, raw: &str) -> Result<String, String> {
@@ -615,13 +917,18 @@ fn expected_for_kind(kind: TokenKind) -> &'static str {
         TokenKind::Pixels => "a non-negative integer (pixels)",
         TokenKind::Duration => "a non-negative integer (milliseconds)",
         TokenKind::Number => "a non-negative integer",
+        TokenKind::CssValue => "a safe CSS value (no url(), comments, markup or `;`)",
     }
 }
 
 fn parse_token_value(spec: &TokenSpec, value: &toml::Value) -> Result<String, (String, String)> {
     let expected = expected_for_kind(spec.kind);
     match spec.kind {
-        TokenKind::Color | TokenKind::Font | TokenKind::Shadow | TokenKind::Ease => {
+        TokenKind::Color
+        | TokenKind::Font
+        | TokenKind::Shadow
+        | TokenKind::Ease
+        | TokenKind::CssValue => {
             let Some(raw) = value.as_str() else {
                 return Err((
                     format!(
@@ -670,6 +977,236 @@ fn parse_token_value(spec: &TokenSpec, value: &toml::Value) -> Result<String, (S
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn parse_token_section(
+    section: &str,
+    table: &toml::Table,
+    dark: bool,
+    values: &mut BTreeMap<String, String>,
+    seen: &mut Vec<&'static str>,
+    diagnostics: &mut Vec<ThemeDiagnostic>,
+) {
+    let table_label = if dark {
+        format!("dark.{section}")
+    } else {
+        section.to_string()
+    };
+    for (token_key, token_value) in table {
+        let pointer = if dark {
+            format!("/dark/{}/{}", ptr_key(section), ptr_key(token_key))
+        } else {
+            format!("/{}/{}", ptr_key(section), ptr_key(token_key))
+        };
+        let Some(spec) = spec_from_table(section, token_key) else {
+            diagnostics.push(ThemeDiagnostic::new(
+                pointer,
+                format!("unknown token `{token_key}` in [{table_label}]"),
+                format!("one of: {}", section_keys(section).join(", ")),
+            ));
+            continue;
+        };
+        if !dark && !seen.contains(&spec.css_var) {
+            seen.push(spec.css_var);
+        }
+        match parse_token_value(spec, token_value) {
+            Ok(parsed) => {
+                values.insert(spec.css_var.to_string(), parsed);
+            }
+            Err((message, expected)) => {
+                diagnostics.push(ThemeDiagnostic::new(pointer, message, expected));
+            }
+        }
+    }
+}
+
+fn parse_css_table(
+    table: &toml::Table,
+    prefix: &str,
+    out: &mut BTreeMap<String, String>,
+    diagnostics: &mut Vec<ThemeDiagnostic>,
+) {
+    for (name, value) in table {
+        let pointer = format!("{prefix}/{}", ptr_key(name));
+        if !is_custom_var_name(name) {
+            diagnostics.push(ThemeDiagnostic::new(
+                pointer,
+                format!("invalid custom variable name `{name}`"),
+                "an ASCII letter or `_` followed by letters, digits, `-` or `_` (max 64 chars)",
+            ));
+            continue;
+        }
+        let Some(raw) = value.as_str() else {
+            diagnostics.push(ThemeDiagnostic::new(
+                pointer,
+                format!(
+                    "custom variable `{name}` must be a string, found {}",
+                    toml_type_name(value)
+                ),
+                "a safe CSS value string",
+            ));
+            continue;
+        };
+        if !is_safe_css_value(raw) {
+            diagnostics.push(ThemeDiagnostic::new(
+                pointer,
+                format!("unsafe or empty value for custom variable `{name}`"),
+                "a safe CSS value (no url(), comments, markup or `;`)",
+            ));
+            continue;
+        }
+        out.insert(format!("--trel-{name}"), raw.to_string());
+    }
+}
+
+fn parse_component_table(
+    table: &toml::Table,
+    prefix: &str,
+    out: &mut Vec<ComponentOverride>,
+    diagnostics: &mut Vec<ThemeDiagnostic>,
+) {
+    let component_keys: Vec<&str> = COMPONENT_TARGETS.iter().map(|(key, _)| *key).collect();
+    let property_keys: Vec<&str> = COMPONENT_PROPERTIES.iter().map(|(key, _)| *key).collect();
+    for (component, value) in table {
+        let pointer = format!("{prefix}/{}", ptr_key(component));
+        let Some(selector) = component_selector(component) else {
+            diagnostics.push(ThemeDiagnostic::new(
+                pointer,
+                format!("unknown component key `{component}`"),
+                format!("one of: {}", component_keys.join(", ")),
+            ));
+            continue;
+        };
+        let Some(props) = value.as_table() else {
+            diagnostics.push(ThemeDiagnostic::new(
+                pointer,
+                format!(
+                    "component `{component}` overrides must be a table, found {}",
+                    toml_type_name(value)
+                ),
+                format!("a table such as [component.{component}]"),
+            ));
+            continue;
+        };
+        for (property_key, property_value) in props {
+            let property_pointer =
+                format!("{prefix}/{}/{}", ptr_key(component), ptr_key(property_key));
+            let Some(property) = component_property(property_key) else {
+                diagnostics.push(ThemeDiagnostic::new(
+                    property_pointer,
+                    format!("unknown component property `{property_key}` for `{component}`"),
+                    format!("one of: {}", property_keys.join(", ")),
+                ));
+                continue;
+            };
+            let Some(raw) = property_value.as_str() else {
+                diagnostics.push(ThemeDiagnostic::new(
+                    property_pointer,
+                    format!(
+                        "component property `{component}.{property_key}` must be a string, found {}",
+                        toml_type_name(property_value)
+                    ),
+                    "a safe CSS value string",
+                ));
+                continue;
+            };
+            if !is_safe_css_value(raw) {
+                diagnostics.push(ThemeDiagnostic::new(
+                    property_pointer,
+                    format!(
+                        "unsafe or empty value for component property `{component}.{property_key}`"
+                    ),
+                    "a safe CSS value (no url(), comments, markup or `;`)",
+                ));
+                continue;
+            }
+            out.push(ComponentOverride {
+                selector,
+                property,
+                value: raw.to_string(),
+            });
+        }
+    }
+}
+
+fn parse_dark_table(
+    table: &toml::Table,
+    dark_values: &mut BTreeMap<String, String>,
+    dark_variables: &mut BTreeMap<String, String>,
+    dark_overrides: &mut Vec<ComponentOverride>,
+    diagnostics: &mut Vec<ThemeDiagnostic>,
+) {
+    let allowed: Vec<&str> = SECTIONS
+        .iter()
+        .copied()
+        .chain(["css", "component"])
+        .collect();
+    for (section, value) in table {
+        if *section == "css" {
+            let Some(css_table) = value.as_table() else {
+                diagnostics.push(ThemeDiagnostic::new(
+                    "/dark/css",
+                    format!(
+                        "theme section `dark.css` must be a table, found {}",
+                        toml_type_name(value)
+                    ),
+                    "a table such as [dark.css]",
+                ));
+                continue;
+            };
+            parse_css_table(css_table, "/dark/css", dark_variables, diagnostics);
+            continue;
+        }
+        if *section == "component" {
+            let Some(component_table) = value.as_table() else {
+                diagnostics.push(ThemeDiagnostic::new(
+                    "/dark/component",
+                    format!(
+                        "theme section `dark.component` must be a table, found {}",
+                        toml_type_name(value)
+                    ),
+                    "a table such as [dark.component.button]",
+                ));
+                continue;
+            };
+            parse_component_table(
+                component_table,
+                "/dark/component",
+                dark_overrides,
+                diagnostics,
+            );
+            continue;
+        }
+        if !SECTIONS.contains(&section.as_str()) {
+            diagnostics.push(ThemeDiagnostic::new(
+                format!("/dark/{}", ptr_key(section)),
+                format!("unknown dark theme section `{section}`"),
+                format!("one of: {}", allowed.join(", ")),
+            ));
+            continue;
+        }
+        let Some(section_table) = value.as_table() else {
+            diagnostics.push(ThemeDiagnostic::new(
+                format!("/dark/{}", ptr_key(section)),
+                format!(
+                    "dark theme section `{section}` must be a table, found {}",
+                    toml_type_name(value)
+                ),
+                format!("a table such as [dark.{section}]"),
+            ));
+            continue;
+        };
+        let mut seen = Vec::new();
+        parse_token_section(
+            section,
+            section_table,
+            true,
+            dark_values,
+            &mut seen,
+            diagnostics,
+        );
+    }
+}
+
 fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError> {
     let root: toml::Value = match toml::from_str(source) {
         Ok(value) => value,
@@ -706,6 +1243,11 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
     }
 
     let mut values = base.clone().map(|theme| theme.values).unwrap_or_default();
+    let mut dark_values = builtin_values(true);
+    let mut variables = BTreeMap::new();
+    let mut dark_variables = BTreeMap::new();
+    let mut overrides = Vec::new();
+    let mut dark_overrides = Vec::new();
     let mut seen: Vec<&'static str> = base
         .as_ref()
         .map(|_| TOKEN_SPECS.iter().map(|spec| spec.css_var).collect())
@@ -715,11 +1257,72 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
         if key == "extends" {
             continue;
         }
+        if key == "dark" {
+            let Some(dark_table) = value.as_table() else {
+                diagnostics.push(ThemeDiagnostic::new(
+                    "/dark",
+                    format!(
+                        "`dark` must be a table of dark token sections, found {}",
+                        toml_type_name(value)
+                    ),
+                    "a table such as [dark.color]",
+                ));
+                continue;
+            };
+            parse_dark_table(
+                dark_table,
+                &mut dark_values,
+                &mut dark_variables,
+                &mut dark_overrides,
+                &mut diagnostics,
+            );
+            continue;
+        }
+        if key == "css" {
+            let Some(css_table) = value.as_table() else {
+                diagnostics.push(ThemeDiagnostic::new(
+                    "/css",
+                    format!(
+                        "theme section `css` must be a table, found {}",
+                        toml_type_name(value)
+                    ),
+                    "a table such as [css]",
+                ));
+                continue;
+            };
+            parse_css_table(css_table, "/css", &mut variables, &mut diagnostics);
+            continue;
+        }
+        if key == "component" {
+            let Some(component_table) = value.as_table() else {
+                diagnostics.push(ThemeDiagnostic::new(
+                    "/component",
+                    format!(
+                        "theme section `component` must be a table, found {}",
+                        toml_type_name(value)
+                    ),
+                    "a table such as [component.button]",
+                ));
+                continue;
+            };
+            parse_component_table(
+                component_table,
+                "/component",
+                &mut overrides,
+                &mut diagnostics,
+            );
+            continue;
+        }
         if !SECTIONS.contains(&key.as_str()) {
+            let allowed: Vec<&str> = SECTIONS
+                .iter()
+                .copied()
+                .chain(["css", "component", "dark"])
+                .collect();
             diagnostics.push(ThemeDiagnostic::new(
                 format!("/{}", ptr_key(key)),
                 format!("unknown theme section `{key}`"),
-                format!("one of: {}", SECTIONS.join(", ")),
+                format!("one of: {}", allowed.join(", ")),
             ));
             continue;
         }
@@ -734,45 +1337,24 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
             ));
             continue;
         };
-        for (token_key, token_value) in table {
-            let pointer = format!("/{}/{}", ptr_key(key), ptr_key(token_key));
-            let Some(spec) = spec_from_table(key, token_key) else {
-                diagnostics.push(ThemeDiagnostic::new(
-                    pointer,
-                    format!("unknown token `{token_key}` in [{key}]"),
-                    format!("one of: {}", section_keys(key).join(", ")),
-                ));
-                continue;
-            };
-            if !seen.contains(&spec.css_var) {
-                seen.push(spec.css_var);
-            }
-            match parse_token_value(spec, token_value) {
-                Ok(parsed) => {
-                    values.insert(spec.css_var.to_string(), parsed);
-                }
-                Err((message, expected)) => {
-                    diagnostics.push(ThemeDiagnostic::new(
-                        format!("/{}/{}", key, ptr_key(token_key)),
-                        message,
-                        expected,
-                    ));
-                }
-            }
-        }
+        parse_token_section(key, table, false, &mut values, &mut seen, &mut diagnostics);
     }
 
     if base.is_none() {
         for spec in TOKEN_SPECS {
             if !seen.contains(&spec.css_var) {
-                diagnostics.push(ThemeDiagnostic::new(
-                    format!("/{}/{}", spec.section, spec.key),
-                    format!(
-                        "missing required token `{}.{}` (add it or set `extends = \"light\"` for a partial override)",
-                        spec.section, spec.key
-                    ),
-                    expected_for_kind(spec.kind),
-                ));
+                if spec.required {
+                    diagnostics.push(ThemeDiagnostic::new(
+                        format!("/{}/{}", spec.section, spec.key),
+                        format!(
+                            "missing required token `{}.{}` (add it or set `extends = \"light\"` for a partial override)",
+                            spec.section, spec.key
+                        ),
+                        expected_for_kind(spec.kind),
+                    ));
+                } else {
+                    values.insert(spec.css_var.to_string(), spec.light.to_string());
+                }
             }
         }
     }
@@ -780,7 +1362,14 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
     if !diagnostics.is_empty() {
         return Err(ThemeError::new(diagnostics));
     }
-    Ok(Theme { values })
+    Ok(Theme {
+        values,
+        dark_values,
+        variables,
+        dark_variables,
+        overrides,
+        dark_overrides,
+    })
 }
 
 #[cfg(test)]
@@ -811,12 +1400,14 @@ mod tests {
             "--border-strong: #D4D4D4",
             "--btn-bg: #171717",
             "--btn-ink: #FFFFFF",
+            "--btn-hover: #383838",
             "--accent-dot: #0070F3",
             "--radius-sm: 6px",
             "--radius-md: 8px",
             "--radius-lg: 12px",
             "--space-md: 12px",
             "--motion-duration-fast: 150ms",
+            "--scrim: rgba(23, 23, 23, 0.32)",
         ] {
             assert!(css.contains(needle), "missing token `{needle}`");
         }
@@ -837,6 +1428,8 @@ mod tests {
         assert_eq!(Theme::dark().css_variables_dark(), css_variables_dark());
         assert_eq!(Theme::dark().get("--bg-canvas"), Some("#0A0A0A"));
         assert_eq!(Theme::light().get("--bg-canvas"), Some("#FFFFFF"));
+        assert_eq!(Theme::light().get_dark("--bg-canvas"), Some("#0A0A0A"));
+        assert_eq!(Theme::light().get_dark("--ink-primary"), Some("#EDEDED"));
         assert_eq!(Theme::default(), Theme::light());
         assert_eq!(
             css_variables_dark().matches("color-scheme: dark").count(),
@@ -892,8 +1485,228 @@ md = 10
             .diagnostics
             .iter()
             .any(|diag| diag.pointer == "/font/display"));
+        // Optional semantic tokens never report as missing; they fall back to defaults.
+        let error = Theme::from_toml(EXAMPLE_TOKENS_CORE_ONLY).unwrap();
+        assert_eq!(error.get("--scrim"), Some("rgba(23, 23, 23, 0.32)"));
+        assert_eq!(error.get("--accent-ink"), Some("#FFFFFF"));
         // The override variant accepts the same document because Light fills the gaps.
         assert!(Theme::overrides_from_toml("[color]\ncanvas = \"#000000\"\n").is_ok());
+    }
+
+    const EXAMPLE_TOKENS_CORE_ONLY: &str = r##"
+[color]
+canvas = "#FFFFFF"
+subtle = "#FAFAFA"
+hover = "#F5F5F5"
+ink = "#171717"
+secondary = "#666666"
+muted = "#8F8F8F"
+hairline = "#EAEAEA"
+strong = "#D4D4D4"
+btn_bg = "#171717"
+btn_ink = "#FFFFFF"
+btn_hover = "#383838"
+accent_dot = "#0070F3"
+[font]
+display = "'Geist', sans-serif"
+body = "'Geist', sans-serif"
+mono = "'Geist Mono', monospace"
+[radius]
+sm = 6
+md = 8
+lg = 12
+[space]
+xs = 4
+sm = 8
+md = 12
+lg = 16
+xl = 24
+[shadow]
+whisper = "0 1px 2px rgba(0, 0, 0, 0.03)"
+dialog = "0 1px 2px rgba(0, 0, 0, 0.03), 0 16px 40px rgba(23, 23, 23, 0.08)"
+focus_halo = "0 0 0 3px rgba(23, 23, 23, 0.08)"
+[motion]
+duration_fast = 150
+duration_base = 220
+spring_stiffness = 240
+spring_damping = 28
+ease = "cubic-bezier(0.2, 0.8, 0.2, 1)"
+"##;
+
+    #[test]
+    fn custom_dark_tokens_override_builtin_dark_only() {
+        let theme = Theme::from_toml(
+            r##"
+extends = "light"
+[color]
+canvas = "#FFFFFF"
+accent_ink = "#101010"
+[effect]
+scrim = "rgba(0, 0, 0, 0.5)"
+[dark.color]
+canvas = "#050505"
+accent_dot = "#FF5500"
+[dark.shadow]
+dialog = "0 16px 40px rgba(0, 0, 0, 0.6)"
+[dark.effect]
+scrim = "rgba(1, 2, 3, 0.75)"
+"##,
+        )
+        .unwrap();
+        assert_eq!(theme.get("--bg-canvas"), Some("#FFFFFF"));
+        assert_eq!(theme.get("--accent-ink"), Some("#101010"));
+        assert_eq!(theme.get("--accent-dot"), Some("#0070F3"));
+        assert_eq!(theme.get("--scrim"), Some("rgba(0, 0, 0, 0.5)"));
+        // Overridden dark values.
+        assert_eq!(theme.get_dark("--bg-canvas"), Some("#050505"));
+        assert_eq!(theme.get_dark("--accent-dot"), Some("#FF5500"));
+        assert_eq!(
+            theme.get_dark("--shadow-dialog"),
+            Some("0 16px 40px rgba(0, 0, 0, 0.6)")
+        );
+        assert_eq!(theme.get_dark("--scrim"), Some("rgba(1, 2, 3, 0.75)"));
+        // Non-overridden dark tokens inherit built-in Geist Dark.
+        assert_eq!(theme.get_dark("--ink-primary"), Some("#EDEDED"));
+        assert_eq!(theme.get_dark("--font-body"), Some(FONT_BODY));
+        assert_eq!(theme.get_dark("--radius-md"), Some("8px"));
+        // Dark block carries the custom values; light block does not.
+        let dark_css = theme.css_variables_dark();
+        assert!(dark_css.contains("--bg-canvas: #050505;"));
+        assert!(dark_css.contains("--accent-dot: #FF5500;"));
+        assert!(dark_css.contains("--scrim: rgba(1, 2, 3, 0.75);"));
+        assert!(!dark_css.contains("--bg-canvas: #FFFFFF;"));
+        let light_css = theme.css_variables();
+        assert!(light_css.contains("--bg-canvas: #FFFFFF;"));
+        assert!(light_css.contains("--accent-dot: #0070F3;"));
+        assert!(!light_css.contains("#050505"));
+
+        let media = theme.css_variables_dark_media();
+        assert!(media.starts_with("@media (prefers-color-scheme: dark) {\n"));
+        assert!(media.contains("color-scheme: dark;"));
+        assert!(media.contains("--bg-canvas: #050505;"));
+        assert!(media.trim_end().ends_with('}'));
+    }
+
+    #[test]
+    fn standalone_themes_can_declare_dark_tokens_too() {
+        let theme = Theme::from_toml(&format!(
+            "{EXAMPLE_TOKENS_CORE_ONLY}\n[dark.color]\ncanvas = \"#010203\"\n"
+        ))
+        .unwrap();
+        assert_eq!(theme.get("--bg-canvas"), Some("#FFFFFF"));
+        assert_eq!(theme.get_dark("--bg-canvas"), Some("#010203"));
+        assert_eq!(theme.get_dark("--bg-subtle"), Some("#111111"));
+    }
+
+    #[test]
+    fn invalid_dark_tokens_are_reported_with_dark_pointers() {
+        let error = Theme::from_toml(
+            r##"
+extends = "light"
+[dark.color]
+canvas = "red"
+banana = "#000000"
+[dark.colors]
+canvas = "#000000"
+[dark.radius]
+md = -2
+"##,
+        )
+        .unwrap_err();
+        let has = |pointer: &str, needle: &str| {
+            error
+                .diagnostics
+                .iter()
+                .any(|diag| diag.pointer == pointer && diag.message.contains(needle))
+        };
+        assert!(has("/dark/color/canvas", "invalid color"));
+        assert!(has("/dark/color/banana", "unknown token"));
+        assert!(has("/dark/colors", "unknown dark theme section"));
+        assert!(has("/dark/radius/md", "out of range"));
+    }
+
+    #[test]
+    fn custom_css_variables_and_component_overrides_are_emitted() {
+        let theme = Theme::from_toml(
+            r##"
+extends = "light"
+[css]
+brand = "#FF5500"
+glow = "0 0 12px rgba(255, 85, 0, 0.4)"
+[dark.css]
+brand = "#33AAFF"
+[component.button]
+background = "#FF5500"
+border_radius = "10px"
+[component.input]
+border_color = "#FF5500"
+[dark.component.button]
+background = "#33AAFF"
+"##,
+        )
+        .unwrap();
+        let light_css = theme.css_variables();
+        assert!(light_css.contains("--trel-brand: #FF5500;"));
+        assert!(light_css.contains("--trel-glow: 0 0 12px rgba(255, 85, 0, 0.4);"));
+        assert!(!light_css.contains("--trel-brand: #33AAFF;"));
+        let dark_css = theme.css_variables_dark();
+        assert!(dark_css.contains("--trel-brand: #33AAFF;"));
+        // Light custom variables stay inherited in dark unless overridden.
+        assert!(!dark_css.contains("--trel-glow"));
+
+        let components = theme.css_components();
+        assert!(components.contains(".btn {\n  background: #FF5500;\n  border-radius: 10px;\n}\n"));
+        assert!(components.contains(".input, .textarea, .select {\n  border-color: #FF5500;\n}\n"));
+        let dark_components = theme.css_components_dark();
+        assert!(dark_components.contains("body.trel--dark .btn {\n  background: #33AAFF;\n}\n"));
+        let media = theme.css_components_dark_media();
+        assert!(media.starts_with("@media (prefers-color-scheme: dark) {\n"));
+        assert!(media.contains(".btn {\n    background: #33AAFF;\n  }"));
+        // Built-in defaults emit no component rules.
+        assert_eq!(Theme::light().css_components(), "");
+        assert_eq!(Theme::light().css_components_dark(), "");
+        assert_eq!(Theme::light().css_components_dark_media(), "");
+    }
+
+    #[test]
+    fn unsafe_extension_values_are_rejected() {
+        let error = Theme::from_toml(
+            r##"
+extends = "light"
+[css]
+"bad name" = "#FF0000"
+bad_value = "url(https://evil.example/x)"
+bad_markup = "</style><script>alert(1)</script>"
+[component.unknown_component]
+color = "#FF0000"
+[component.button]
+not_a_property = "#FF0000"
+background = "red; display: none"
+border_color = 12
+"##,
+        )
+        .unwrap_err();
+        let has = |pointer: &str, needle: &str| {
+            error
+                .diagnostics
+                .iter()
+                .any(|diag| diag.pointer == pointer && diag.message.contains(needle))
+        };
+        assert!(has("/css/bad name", "invalid custom variable name"));
+        assert!(has("/css/bad_value", "unsafe or empty value"));
+        assert!(has("/css/bad_markup", "unsafe or empty value"));
+        assert!(has("/component/unknown_component", "unknown component key"));
+        assert!(has(
+            "/component/button/not_a_property",
+            "unknown component property"
+        ));
+        assert!(has("/component/button/background", "unsafe or empty value"));
+        assert!(has("/component/button/border_color", "must be a string"));
+        // No emitted rule may carry the rejected declarations.
+        assert!(Theme::from_toml(
+            "extends = \"light\"\n[component.button]\nbackground = \"red; display: none\"\n"
+        )
+        .is_err());
     }
 
     #[test]
@@ -933,6 +1746,8 @@ sm = "6px"
 md = -1
 [shadow]
 whisper = "0 1px 2px; color: red"
+[effect]
+scrim = "red; display: none"
 [font]
 body = "'Geist' </style><script>"
 "##,
@@ -944,6 +1759,7 @@ body = "'Geist' </style><script>"
         assert!(has("/radius/sm"));
         assert!(has("/radius/md"));
         assert!(has("/shadow/whisper"));
+        assert!(has("/effect/scrim"));
         assert!(has("/font/body"));
         assert!(error
             .diagnostics

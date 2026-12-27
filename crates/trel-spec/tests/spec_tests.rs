@@ -301,6 +301,29 @@ fn load_validates_theme_file_readability_and_contents() {
     assert!(diag.message.contains("/color/canvas"));
     assert!(diag.message.contains("invalid color"));
 
+    // Invalid dark token and unsafe extension values -> TREL-SPEC-0013.
+    std::fs::write(
+        project.join("themes/custom.toml"),
+        "extends = \"light\"\n[dark.color]\ncanvas = \"blue\"\n[component.button]\nbackground = \"red; display: none\"\n",
+    )
+    .unwrap();
+    let diags = trel_spec::load(&app_path).unwrap_err();
+    let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0013").unwrap();
+    assert_eq!(diag.location.pointer, "/app/theme");
+    assert!(diag.message.contains("/dark/color/canvas"));
+    assert!(diag.message.contains("/component/button/background"));
+
+    // Valid custom dark tokens and extension points load.
+    std::fs::write(
+        project.join("themes/custom.toml"),
+        "extends = \"light\"\n[dark.color]\ncanvas = \"#050505\"\n[css]\nbrand = \"#B45309\"\n[component.button]\nborder_radius = \"10px\"\n",
+    )
+    .unwrap();
+    let theme = trel_spec::load_theme_file(&project, "themes/custom.toml").unwrap();
+    assert_eq!(theme.get_dark("--bg-canvas"), Some("#050505"));
+    assert!(theme.css_variables().contains("--trel-brand: #B45309;"));
+    assert!(theme.css_components().contains(".btn {"));
+
     // Strict standalone theme with a missing token is rejected as well.
     std::fs::write(
         project.join("themes/custom.toml"),

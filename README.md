@@ -9,8 +9,8 @@ Trel 是一个用 Rust 编写的**语义驱动 UI 组件库**：每个组件都�
 - **语义树即组件**：每个 UI 元素是一个 `Node { id, role, label, value, description, state, actions, origin, source }`。渲染、Agent 观察、测试断言、无障碍属性共用同一份定义，不存在会漂移的“影子副本”。
 - **94 个语义角色，覆盖核心组件清单 + 布局/媒体/进阶输入/确认流/数据展示/导航**：Button、IconButton、TextInput、Textarea、Combobox、Checkbox、Radio、Switch、Tag、Avatar、Progress、Spinner、Skeleton、Scrollbar、Tabs、Tooltip、Banner、Card、Empty state、Separator、Table（排序/选中/行内编辑/列宽/固定列/隐藏列/树形行/行展开/分页切片/虚拟化样式）、Dialog、Drawer、Toast、List/Row、Form/FormField、Pagination、ExpansionTile、Breadcrumb、TreeView、Stepper、Chip、Upload、ColorPicker、Rating、TagInput、MaskedInput、OtpInput、Timeline、Carousel、Calendar、Statistic、Chart、Heatmap、CodeViewer、RichText、TabPanel、Popover、HoverCard、CommandPalette、ContextMenu、RefreshIndicator、AppBar、NavigationBar/NavigationRail/NavigationDrawer、Scaffold、Map、WebView、Video、Canvas，以及此前的布局/媒体/进阶输入/浮层组件。
 - **全状态驱动**：`enabled`、`selected`、`checked`、`required`、`invalid`、`busy` 等 `NodeState` 直接映射到视觉与 `aria-*` 属性；primary / hover / pressed / `focus-visible` / disabled / loading / error / selected / empty 状态开箱即用。
-- **内置 Geist Light 设计系统与可解析主题**：纯白画布、6 级中性灰、1px 发丝线与区段 `+` 十字、Geist / Geist Mono / Noto Sans SC 字体栈、实心墨色主按钮、6/8/12px 圆角、轻阴影；`trel-theme` 提供 token 常量、`Theme` 模型与 `:root` CSS 变量，可从 `app.theme` 指向的 TOML 主题文件加载（`[color]`/`[font]`/`[radius]`/`[space]`/`[shadow]`/`[motion]`），支持完整自定义主题或 `extends = "light"` 部分覆盖，并对未知键、非法颜色/类型、缺失 token 给出结构化校验错误。
-- **自包含 HTML 预览**：语义树 → 单个 HTML 文件（内联 CSS、零前端依赖、无打包器、默认不请求 Google Fonts 等外部字体），支持响应式布局、`prefers-reduced-motion`、`aria` 语义与稳定 `data-node` 挂点；可通过 `RenderOptions` 传入自定义主题 token、附加 CSS 或显式开启远程字体。
+- **内置 Geist Light 设计系统与可解析主题**：纯白画布、6 级中性灰、1px 发丝线与区段 `+` 十字、Geist / Geist Mono / Noto Sans SC 字体栈、实心墨色主按钮、6/8/12px 圆角、轻阴影；`trel-theme` 提供 token 常量、`Theme` 模型与 `:root` CSS 变量，可从 `app.theme` 指向的 TOML 主题文件加载（`[color]`/`[font]`/`[radius]`/`[space]`/`[shadow]`/`[motion]`/`[effect]`），支持完整自定义主题或 `extends = "light"` 部分覆盖；每个主题可用 `[dark.color]` 等覆盖内置暗色 token（未覆盖项继承内置 dark），`Theme::get` / `get_dark` 查询 light/dark token；`[css]` 声明安全自定义变量（`--trel-*`），`[component.<key>]` 提供白名单组件级覆盖（`[dark.css]` / `[dark.component.<key>]` 暗色版）；未知键、非法颜色/类型、缺失 token 与不安全 CSS 值都会给出结构化校验错误。
+- **自包含 HTML 预览**：语义树 → 单个 HTML 文件（内联 CSS、零前端依赖、无打包器、默认不请求 Google Fonts 等外部字体），支持响应式布局、`prefers-reduced-motion`、`aria` 语义与稳定 `data-node` 挂点；可通过 `RenderOptions` 传入自定义主题 token、附加 CSS 或显式开启远程字体；渲染器样式表全部走主题变量（含阴影/遮罩/焦点环/状态高亮），自定义主题在 light/dark 下保持一致。
 - **交互式预览**：`trel preview --serve` 在本地 loopback 启动服务，浏览器里的点击、输入、排序、行内编辑、下拉切换会经 `POST /action → act RPC` 驱动同一个 Trel 会话，并实时更新页面、恢复焦点。
 - **规格驱动应用生成**：`app.toml` 只声明事实（类型、枚举、表格列、表单字段、意图元信息与风险策略），`trel gen` 生成可读 Rust（类型、状态、意图枚举、纯转移、能力清单 `capabilities.json`、默认测试），`trel check` 校验规格并检测手改生成文件的漂移。
 - **确定性运行时**：种子 RNG、虚拟时钟定时器、纯状态转移 + Effect 值、宿主信号（`Effect::Signal` ↔ `HostEvent::Signal`，有界回灌并带回滚）、undo/redo 快照、完整检查点导出/恢复（JSON/文件）、事件日志、增量观察与受限状态查询语言；同一 seed 与同一操作序列重放结果完全一致，从检查点恢复后继续执行与未中断会话的 hash/tree/log 完全一致。
@@ -68,8 +68,9 @@ trel stop
 # 静态快照：把当前语义树渲染成自包含 HTML（默认 .trel/preview.html；默认加载 app.theme 指定的主题）
 trel preview --out preview.html --open
 
-# 可选：暗色主题 / RTL / 文档语言（静态与 --serve 均支持）
+# 可选：暗色 / 自动跟随系统明暗（静态与 --serve 均支持）、RTL、文档语言
 trel preview --out preview.html --theme dark --rtl --lang zh-CN
+trel preview --out preview.html --theme auto
 
 # 临时换用自定义主题文件（优先级高于 app.theme；相对路径按项目目录解析）
 trel preview --out preview.html --theme-file design/tokens.toml
@@ -77,9 +78,12 @@ trel preview --out preview.html --theme-file design/tokens.toml
 # 交互式预览：浏览器作为真实客户端驱动运行中的会话
 trel run --headless --detach --seed 7
 trel preview --serve --open --port 4173
+trel preview --serve --theme auto --port 4173
 ```
 
-`--theme dark` 在已加载的浅色 token 之上应用内置暗色 token 集；`--theme-file` 优先于 `app.toml` 的 `app.theme`，也优先于内置浅色 token。`app.theme` 必须是项目内相对 `.toml` 路径（内置 `design/tokens.toml` 或自定义主题）；主题文件默认须声明全部 token，顶部加 `extends = "light"` 后可按需覆盖任意子集，未知键、非法颜色/类型、缺失 token 与不可读文件都会通过 `TREL-SPEC-0013` 报错。
+`--theme` 支持 `light`（默认）、`dark` 与 `auto`：`dark` 在 `body.trel--dark` 上启用当前主题的暗色 token；`auto` 同时输出 light/dark 两套 token，并通过 `@media (prefers-color-scheme: dark)` 与 `<meta name="color-scheme" content="light dark">` 自动跟随系统明暗；`--serve` 同样生效。`--theme-file` 优先于 `app.toml` 的 `app.theme`，也优先于内置主题。`app.theme` 必须是项目内相对 `.toml` 路径（内置 `design/tokens.toml` 或自定义主题）；主题文件默认须声明全部必需 light token，顶部加 `extends = "light"` 后可按需覆盖任意子集（`[color]`/`[font]`/`[radius]`/`[space]`/`[shadow]`/`[motion]`/`[effect]`），新增的可选语义 token（`accent_ink`、`video`、额外阴影与 `[effect]`）缺省取内置值以兼容旧文件。
+
+主题可自带暗色 token：`[dark.color]`、`[dark.font]`、`[dark.radius]`、`[dark.space]`、`[dark.shadow]`、`[dark.motion]`、`[dark.effect]` 覆盖内置 Geist Dark，未覆盖项继续继承内置 dark；`Theme::get` / `Theme::get_dark` 分别查询 light/dark token，渲染器 `body.trel--dark` 使用该主题的暗色集。扩展点：`[css] name = "value"` 输出安全的 `--trel-<name>` 自定义属性（`[dark.css]` 为暗色覆盖）；`[component.<key>] property = "value"` 对白名单组件选择器输出安全覆盖（`[dark.component.<key>]` 为暗色），键与属性见 `trel catalog theme`；所有自定义值与组件 CSS 都会拒绝 `url()`、注释、标记与声明分隔符，并在嵌入前再次经过 `sanitize_extra_css`。未知键、非法颜色/类型、缺失 token 与不可读文件都会通过 `TREL-SPEC-0013` 报错（`trel explain TREL-SPEC-0013` 可查看修复说明）；`trel catalog theme` 与 `trel docs query theme` 提供结构化的主题 schema 文档。
 
 交互脚本默认覆盖：点击按钮 / 图标按钮 / 复选框 / 开关 / 单选 / Toast，点击行选中，点击可排序表头，点击下拉与内联徽标循环选项，点击可编辑单元格原地输入（Enter 提交、Esc 取消），对话框输入框在 change / Enter 时提交，动作失败时显示结构化错误条。
 
@@ -214,7 +218,7 @@ cd examples/tasks
 |---|---|
 | `trel` | 门面 crate：`trel::prelude::*`、`trel::render_html`、`trel::theme`、`trel::test`、`trel::proto`、`trel::components`、`trel::props`、`#[trel::test]` |
 | `trel-core` | `Uuid`、`Date`、`Action`、`Node`/`Role`/`NodeState`/`Origin` 语义树、`IntentSpec`、`Effect`、`TransitionOutcome`、`UserError`、94 角色组件 schema/校验与类型化构建器 |
-| `trel-theme` | 设计 token TOML 模型（完整主题 / `extends = "light"` 覆盖与校验）、Geist Light/dark token 与 `:root` CSS 变量 |
+| `trel-theme` | 设计 token TOML 模型（完整主题 / `extends = "light"` 覆盖与校验、`[dark.*]` 暗色覆盖、`[css]` 变量与 `[component.<key>]` 安全覆盖）、Geist Light/dark token 与 CSS 变量 |
 | `trel-render-html` | 语义树 → 自包含 HTML/CSS 渲染器（含交互脚本与组件画廊示例） |
 | `trel-spec` | `app.toml` 事实模型、校验诊断（`TREL-SPEC-*`）、`trel explain` 规则表 |
 | `trel-codegen` | 规格 → 可读 Rust 代码、能力清单、默认测试、规格指纹 |
@@ -242,7 +246,7 @@ cd examples/tasks
 
 ## 当前状态与边界
 
-- 组件库目前是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动），还不是 GPU 原生渲染器；原生窗口/GPU 渲染层、文本整形/布局引擎与 PNG 黄金截图流水线属于后续独立里程碑，不纳入 0.x HTML 预览层。`preview` 支持 `--theme light|dark`（暗色 token 集）、`--theme-file <path>`（自定义主题覆盖 `app.theme`）、`--rtl` 与 `--lang`；`app.toml` 的 `app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，不可读/非法主题报 `TREL-SPEC-0013`）。预览页面默认完全自包含，不输出任何 Google Fonts 外链，字体依赖 `font` token 的系统回退栈。
+- 组件库目前是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动），还不是 GPU 原生渲染器；原生窗口/GPU 渲染层、文本整形/布局引擎与 PNG 黄金截图流水线属于后续独立里程碑，不纳入 0.x HTML 预览层。`preview` 支持 `--theme light|dark|auto`（默认 light；`dark` 启用主题暗色 token；`auto` 用 `prefers-color-scheme` 媒体查询同时输出两套）、`--theme-file <path>`（自定义主题覆盖 `app.theme`）、`--rtl` 与 `--lang`；`app.toml` 的 `app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，不可读/非法主题报 `TREL-SPEC-0013`）。主题可用 `[dark.*]` 覆盖暗色 token（未覆盖继承内置 dark），用 `[css]` 声明 `--trel-*` 自定义变量或用 `[component.<key>]` 做白名单组件级覆盖（暗色版本放 `[dark.css]` / `[dark.component.<key>]`）；渲染器内置样式表的颜色/阴影/遮罩/焦点环/间距与圆角均来自主题变量，仅保留 `transparent`、`currentColor` 与 `50%`/`999px` 形状常量。预览页面默认完全自包含，不输出任何 Google Fonts 外链，字体依赖 `font` token 的系统回退栈。
 - 规格生成器目前支持单个 `table` 屏 + 至多一个 `form` 对话框；数据保存在内存状态中（`app.store` 仅接受 `memory`，其他值会得到 `TREL-SPEC-0014` 诊断），尚未接入 SQLite 持久化；`confirm = "always"` 现已在运行时拦截 `invoke`（未确认返回 `confirm/required`，需 `trel invoke ... --confirm` / RPC `confirmed: true` / `TestApp::invoke_confirmed`），并新增 `confirm_dialog` 语义组件用于确认 UI；generated UI 自动编排确认弹窗与多屏路由栈属于后续平台里程碑。
 - 运行时默认以 `Principal::admin()` 启动（`Session::launch` / `launch_as` 行为不变），可用 `Session::launch_with_principal` / `set_principal` 限制调用方；每个 intent 需要 `IntentSpec::required_capability()`（可选 `capability` 覆盖，否则为 intent 名；`app.toml` 可写可选 `capability`），缺失时返回 `forbidden`（details 含 `capability` / `intent` / `principal`），且权限检查先于确认检查。`confirm = "when_tainted"` 具备真实污点语义：`mark_tainted` 显式来源、`invoke_with_trust` 的不可信输入、或语义树中 `origin.trust` 为 `user_content` / `agent_output` 的节点都会使会话带污点，未确认返回 `confirm/required`（details 含 `confirm: "when_tainted"` 与 `taint_sources`），显式污点随 undo/redo 快照恢复，也随检查点保存/恢复。
 - 运行时新增 **宿主信号**：`Effect::Signal { name, payload }` 让纯转移发出命名信号，运行时在同一命令链内回灌为 `HostEvent::Signal`（每次回灌各自记录 rev、日志与 diff，效果状态为 `dispatched`），单条命令最多 64 跳（`MAX_SIGNAL_HOPS`），超限返回结构化 `runtime/signal-loop` 并整体回滚状态/日志/revision；宿主也可用 `Session::signal(name, payload)`、RPC `signal` 或 `trel signal <name> '<json>'` 注入外部信号（名称 1..=128 非空白字符，信号转移不可撤销）。**redo** 栈与 undo 栈对称（上限 64 帧，保存 app 快照、timers 与 taint），`Session::redo` / `TestApp::redo` / RPC `redo` / `trel redo` 恢复被撤销的操作并记 `CommandRecord::Redo`，任何新的可撤销操作清空 redo，空栈返回 `redo/empty`。**检查点**：`Session::export_checkpoint`/`export_checkpoint_compact`/`restore_checkpoint`/`from_checkpoint`/`save_checkpoint`/`from_checkpoint_file` 与 `trel_proto` 的 `checkpoint { history? }` / `restore { checkpoint }`、CLI `trel checkpoint [--out FILE] [--compact]` / `trel restore FILE` 保存并恢复恢复所需的全部确定性状态（seed、RNG、rev/clock、actor/principal、app 快照、timers、undo/redo、taint、日志、能力、树快照）；校验失败原子返回 `checkpoint/invalid`/`checkpoint/version`/`checkpoint/io`，所有新协议方法仍要求有效会话 token。运行时热路径保持快照共享（`Arc`）、逐字段节点 diff 与流式 hash/令牌估算，信号回滚快照仅在转移确实发出 `Effect::Signal` 时才采集；真实多屏路由、SQLite/自动持久化、异步 I/O、每次 transition 的全量 `App::snapshot`/`view`/`state` 开销与完整自定义 intent 白名单仍属后续边界。

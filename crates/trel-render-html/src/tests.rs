@@ -1301,3 +1301,148 @@ display = "Georgia, serif"
     assert!(!html.contains("</style><script>"));
     assert!(html.find(".custom-rule").unwrap() > html.find(".page {").unwrap());
 }
+
+#[test]
+fn custom_dark_tokens_drive_the_dark_block_and_auto_media_query() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+    let custom = trel_theme::Theme::from_toml(
+        r##"
+extends = "light"
+[color]
+canvas = "#F7F1E3"
+accent_ink = "#111111"
+[dark.color]
+canvas = "#101820"
+ink = "#F2F4F7"
+accent_dot = "#FF5500"
+[dark.shadow]
+dialog = "0 16px 40px rgba(0, 0, 0, 0.7)"
+"##,
+    )
+    .unwrap();
+    let dark_html = render_document(
+        &tree,
+        &RenderOptions {
+            theme: Some("dark".into()),
+            theme_tokens: Some(custom.clone()),
+            ..RenderOptions::default()
+        },
+    );
+    assert!(dark_html.contains("<meta name=\"color-scheme\" content=\"dark\">"));
+    assert!(dark_html.contains(r#"<body class="trel trel--dark">"#));
+    let dark_block = &dark_html[dark_html.find("body.trel--dark").unwrap()..];
+    assert!(dark_block.contains("--bg-canvas: #101820;"));
+    assert!(dark_block.contains("--ink-primary: #F2F4F7;"));
+    assert!(dark_block.contains("--accent-dot: #FF5500;"));
+    assert!(dark_block.contains("--shadow-dialog: 0 16px 40px rgba(0, 0, 0, 0.7);"));
+    // Light tokens keep the custom light values in :root.
+    let root_block = &dark_html[..dark_html.find("body.trel--dark").unwrap()];
+    assert!(root_block.contains("--bg-canvas: #F7F1E3;"));
+    assert!(root_block.contains("--accent-ink: #111111;"));
+
+    let auto_html = render_document(
+        &tree,
+        &RenderOptions {
+            theme: Some("auto".into()),
+            theme_tokens: Some(custom),
+            ..RenderOptions::default()
+        },
+    );
+    assert!(auto_html.contains("<meta name=\"color-scheme\" content=\"light dark\">"));
+    assert!(auto_html.contains("@media (prefers-color-scheme: dark) {"));
+    assert!(auto_html.contains("  :root {\n    color-scheme: dark;"));
+    assert!(auto_html.contains("    --bg-canvas: #101820;"));
+    assert!(auto_html.contains(r#"<body class="trel">"#));
+    assert!(!auto_html.contains(r#"<body class="trel trel--dark">"#));
+}
+
+#[test]
+fn theme_css_variables_and_component_overrides_are_emitted_safely() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+    let custom = trel_theme::Theme::from_toml(
+        r##"
+extends = "light"
+[css]
+brand = "#B45309"
+[dark.css]
+brand = "#F59E0B"
+[component.button]
+background = "#B45309"
+border_radius = "10px"
+[dark.component.button]
+background = "#F59E0B"
+[component.input]
+border_color = "#B45309"
+"##,
+    )
+    .unwrap();
+    let html = render_document(
+        &tree,
+        &RenderOptions {
+            theme: Some("auto".into()),
+            theme_tokens: Some(custom),
+            extra_css: ".caller { color: blue; }".into(),
+            ..RenderOptions::default()
+        },
+    );
+    assert!(html.contains("--trel-brand: #B45309;"));
+    assert!(html.contains("--trel-brand: #F59E0B;"));
+    assert!(html.contains(".btn {\n  background: #B45309;\n  border-radius: 10px;\n}"));
+    assert!(html.contains("body.trel--dark .btn {\n  background: #F59E0B;\n}"));
+    assert!(html.contains("@media (prefers-color-scheme: dark) {\n  .btn {"));
+    assert!(html.contains(".input, .textarea, .select {\n  border-color: #B45309;\n}"));
+    // Theme CSS lands after the base sheet and before caller extra CSS.
+    let base_pos = html.find(".page {").unwrap();
+    let override_pos = html.find(".btn {\n  background: #B45309;").unwrap();
+    let caller_pos = html.find(".caller {").unwrap();
+    assert!(base_pos < override_pos && override_pos < caller_pos);
+    assert_eq!(html.matches("</style>").count(), 1);
+
+    // A theme trying to break out of the style element or fetch a URL is rejected.
+    let error = trel_theme::Theme::from_toml(
+        "extends = \"light\"\n[component.button]\nbackground = \"red } </style><script>\"\n",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("unsafe"));
+}
+
+#[test]
+fn base_stylesheet_uses_theme_variables_instead_of_literal_colors() {
+    let css = crate::css::BASE_CSS;
+    assert!(!css.contains("rgba("));
+    assert!(!css.contains("rgb("));
+    assert!(!css.contains('#'));
+    // Every `var(--name)` reference resolves to a built-in token (or the inline tree
+    // depth variable) so custom light/dark themes stay consistent across components.
+    let theme = trel_theme::Theme::light();
+    let mut rest = css;
+    let mut seen = 0usize;
+    while let Some(start) = rest.find("var(--") {
+        rest = &rest[start + "var(--".len()..];
+        let end = rest
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'))
+            .unwrap_or(rest.len());
+        let name = &rest[..end];
+        seen += 1;
+        if name != "depth" {
+            assert!(
+                theme.get(&format!("--{name}")).is_some(),
+                "unresolved CSS variable --{name}"
+            );
+        }
+    }
+    assert!(seen > 50, "expected base CSS to reference theme variables");
+    // Shadows and radii tokenized by important hardcoded usages are present.
+    for needle in [
+        "var(--scrim)",
+        "var(--shadow-toast)",
+        "var(--shadow-drawer)",
+        "var(--shadow-sheet)",
+        "var(--focus-ring)",
+        "var(--accent-halo)",
+        "var(--video-canvas)",
+        "calc(var(--radius-sm) / 2)",
+    ] {
+        assert!(css.contains(needle), "missing `{needle}` in base CSS");
+    }
+}
