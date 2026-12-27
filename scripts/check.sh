@@ -14,7 +14,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 # cross-platform CLI e2e tests and the gallery example.
 cargo test --workspace --locked --all-targets
 # Fails on broken intra-doc links or malformed rustdoc (e.g. unescaped HTML in CLI help).
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+# Build libraries and the `trel` binary separately: the facade lib and CLI bin share the
+# crate name `trel`, so documenting both into one target/doc directory races (cargo#6313).
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --lib
+RUSTDOCFLAGS="-D warnings" CARGO_TARGET_DIR=target/doc-cli cargo doc -p trel-cli --no-deps --locked --bin trel
 cargo build -p trel-cli --locked
 
 cd examples/tasks

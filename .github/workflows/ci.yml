@@ -55,7 +55,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --lib
+      # The facade lib and CLI bin share the crate name `trel`, so document the bin
+      # into a separate target directory to avoid cargo's output collision (cargo#6313).
+      - run: RUSTDOCFLAGS="-D warnings" CARGO_TARGET_DIR=target/doc-cli cargo doc -p trel-cli --no-deps --locked --bin trel
 
   msrv:
     name: msrv (1.85)
