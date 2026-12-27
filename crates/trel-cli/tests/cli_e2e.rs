@@ -522,3 +522,49 @@ fn invalid_specs_and_bad_arguments_report_structured_errors() {
     assert!(!unknown.status.success());
     assert!(!stderr(&unknown).is_empty());
 }
+
+#[test]
+fn restore_command_reports_file_errors_before_contacting_a_session() {
+    let root = temp_root("restore-errors");
+
+    let missing = root.path.join("missing.json");
+    let output = run_in(
+        &root.path,
+        &["--json", "restore", &missing.to_string_lossy()],
+    );
+    assert!(!output.status.success());
+    let value = parse_json(&output);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "checkpoint/io");
+    assert!(value["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("cannot read checkpoint"));
+
+    let invalid = root.path.join("invalid.json");
+    fs::write(&invalid, "{not json").unwrap();
+    let output = run_in(
+        &root.path,
+        &["--json", "restore", &invalid.to_string_lossy()],
+    );
+    assert!(!output.status.success());
+    let value = parse_json(&output);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "checkpoint/invalid");
+    assert!(value["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("invalid checkpoint JSON"));
+
+    // A syntactically valid file proceeds to the session RPC layer, which fails cleanly
+    // without a running session on every platform (Unix socket only).
+    let valid = root.path.join("valid.json");
+    fs::write(&valid, "{}").unwrap();
+    let output = run_in(&root.path, &["--json", "restore", &valid.to_string_lossy()]);
+    assert!(!output.status.success());
+    assert!(
+        !stderr(&output).trim().is_empty(),
+        "expected a session error on stderr: {}",
+        stderr(&output)
+    );
+}

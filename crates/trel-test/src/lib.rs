@@ -149,11 +149,20 @@ impl TestApp {
         self.session.restore_checkpoint(checkpoint)
     }
 
+    /// Restores a new [`TestApp`] with the same default identity as [`TestApp::new`]
+    /// (`Actor::test()` and `Principal::admin()`). The checkpoint's declared identity is
+    /// ignored; use [`Session::from_checkpoint`] for the capability-less safe default when
+    /// loading untrusted files, or the explicit principal constructors for restricted
+    /// callers.
     pub fn from_checkpoint<A: AppInit>(
         checkpoint: trel_runtime::SessionCheckpoint,
     ) -> Result<Self, UserError> {
-        let session =
-            Session::from_checkpoint(checkpoint, |cx| Box::new(A::init(cx)) as Box<dyn App>)?;
+        let session = Session::from_checkpoint_with_principal(
+            checkpoint,
+            Actor::test(),
+            trel_runtime::Principal::admin(),
+            |cx| Box::new(A::init(cx)) as Box<dyn App>,
+        )?;
         Ok(Self { session })
     }
 

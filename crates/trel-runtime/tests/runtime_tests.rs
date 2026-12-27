@@ -553,3 +553,296 @@ fn state_query_language() {
     );
     assert_eq!(eval("").unwrap_err().code, "expect/query");
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct WaitFailureApp {
+    count: i64,
+    last_timer: String,
+}
+
+static FAIL_FIRST_FLAKY_TIMER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+impl WaitFailureApp {
+    fn new() -> Self {
+        Self {
+            count: 0,
+            last_timer: String::new(),
+        }
+    }
+}
+
+impl App for WaitFailureApp {
+    fn name(&self) -> &'static str {
+        "WaitFailure"
+    }
+
+    fn view(&self) -> SemanticTree {
+        SemanticTree::new(
+            Node::new("app", Role::Window, "WaitFailure")
+                .child(Node::new("count", Role::Text, "Count").value(self.count.to_string())),
+        )
+    }
+
+    fn describe(&self) -> Value {
+        json!({
+            "screen": "WaitFailure",
+            "state": { "count": self.count, "last_timer": self.last_timer }
+        })
+    }
+
+    fn state(&self) -> Value {
+        json!({
+            "wait_failure": {
+                "count": self.count,
+                "last_timer": self.last_timer,
+            }
+        })
+    }
+
+    fn snapshot(&self) -> Value {
+        serde_json::to_value(self).unwrap()
+    }
+
+    fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
+        *self = serde_json::from_value(snapshot)
+            .map_err(|error| UserError::internal(format!("restore failed: {error}")))?;
+        Ok(())
+    }
+
+    fn capabilities(&self) -> Vec<IntentSpec> {
+        let timer_schema = json!({
+            "type": "object",
+            "properties": {
+                "n": { "type": "integer", "default": 1 },
+                "after": { "type": "integer", "minimum": 0, "default": 50 }
+            },
+            "additionalProperties": false
+        });
+        vec![
+            IntentSpec::new("bump", "Bump", "Increment the counter.")
+                .schema(timer_schema.clone())
+                .undoable(true),
+            IntentSpec::new("arm_ok", "Arm ok timer", "Schedule a successful timer.")
+                .schema(timer_schema.clone()),
+            IntentSpec::new("arm_fail", "Arm failing timer", "Schedule a failing timer.")
+                .schema(timer_schema.clone()),
+            IntentSpec::new(
+                "arm_loop",
+                "Arm loop timer",
+                "Schedule a timer that loops signals.",
+            )
+            .schema(timer_schema.clone()),
+            IntentSpec::new(
+                "arm_cascade",
+                "Arm cascade",
+                "Schedule a self-rescheduling timer.",
+            )
+            .schema(timer_schema.clone()),
+            IntentSpec::new(
+                "arm_flaky",
+                "Arm flaky",
+                "Schedule a timer that fails once.",
+            )
+            .schema(timer_schema),
+        ]
+    }
+
+    fn invoke(
+        &mut self,
+        intent: &str,
+        input: Value,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        let after = input["after"].as_u64().unwrap_or(50);
+        match intent {
+            "bump" => {
+                self.count += input["n"].as_i64().unwrap_or(1);
+                Ok(TransitionOutcome::ok(json!({ "count": self.count })).undoable(true))
+            }
+            "arm_ok" | "arm_fail" | "arm_loop" | "arm_cascade" | "arm_flaky" => {
+                let (name, after_ms) = match intent {
+                    "arm_ok" => ("ok", after),
+                    "arm_fail" => ("fail", after),
+                    "arm_loop" => ("loop", after),
+                    "arm_cascade" => ("cascade", 1),
+                    _ => ("flaky", after),
+                };
+                Ok(
+                    TransitionOutcome::ok(json!({ "timer": name })).with_effect(Effect::Timer {
+                        name: name.into(),
+                        after_ms,
+                    }),
+                )
+            }
+            other => Err(UserError::unknown_intent(other)),
+        }
+    }
+
+    fn act(
+        &mut self,
+        node: &str,
+        action: Action,
+        _arg: Option<&str>,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        Err(UserError::action_not_allowed(node, action, &[]))
+    }
+
+    fn on_event(
+        &mut self,
+        event: HostEvent,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        match event {
+            HostEvent::TimerFired { name } if name == "ok" => {
+                self.last_timer = "ok".into();
+                Ok(TransitionOutcome::unit())
+            }
+            HostEvent::TimerFired { name } if name == "fail" => {
+                self.count += 100;
+                self.last_timer = "fail".into();
+                Err(UserError::new("timer/failed", "intentional timer failure"))
+            }
+            HostEvent::TimerFired { name } if name == "loop" => {
+                self.count += 10;
+                Ok(TransitionOutcome::unit().with_effect(Effect::Signal {
+                    name: "loop".into(),
+                    payload: Value::Null,
+                }))
+            }
+            HostEvent::TimerFired { name } if name == "cascade" => {
+                self.count += 1;
+                Ok(TransitionOutcome::unit().with_effect(Effect::Timer {
+                    name: "cascade".into(),
+                    after_ms: 1,
+                }))
+            }
+            HostEvent::TimerFired { name } if name == "flaky" => {
+                if FAIL_FIRST_FLAKY_TIMER.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    self.count += 50;
+                    self.last_timer = "flaky-failed".into();
+                    Err(UserError::new("timer/flaky", "first attempt fails"))
+                } else {
+                    self.last_timer = "ok".into();
+                    Ok(TransitionOutcome::unit())
+                }
+            }
+            HostEvent::Signal { name, .. } => {
+                if name == "loop" {
+                    self.count += 1;
+                    return Ok(TransitionOutcome::unit().with_effect(Effect::Signal {
+                        name: "loop".into(),
+                        payload: Value::Null,
+                    }));
+                }
+                Ok(TransitionOutcome::unit())
+            }
+            HostEvent::TimerFired { .. } => Ok(TransitionOutcome::unit()),
+        }
+    }
+}
+
+fn wait_session() -> Session<WaitFailureApp> {
+    Session::launch_as(7, Actor::test(), |_| WaitFailureApp::new())
+}
+
+struct WaitSnapshot {
+    hash: String,
+    rev: u64,
+    clock: u64,
+    timers: usize,
+    undo: usize,
+    log: Vec<LogEntry>,
+    state: Value,
+    tree: Value,
+}
+
+impl WaitSnapshot {
+    fn capture(s: &Session<WaitFailureApp>) -> Self {
+        Self {
+            hash: s.state_hash().to_string(),
+            rev: s.rev(),
+            clock: s.clock_ms(),
+            timers: s.pending_timers(),
+            undo: s.undo_depth(),
+            log: s.log().to_vec(),
+            state: s.state(),
+            tree: s.tree_json(),
+        }
+    }
+
+    fn assert_unchanged(&self, s: &Session<WaitFailureApp>) {
+        assert_eq!(s.state_hash(), self.hash);
+        assert_eq!(s.rev(), self.rev);
+        assert_eq!(s.clock_ms(), self.clock);
+        assert_eq!(s.pending_timers(), self.timers);
+        assert_eq!(s.undo_depth(), self.undo);
+        assert_eq!(s.redo_depth(), 0);
+        assert_eq!(s.log(), self.log.as_slice());
+        assert_eq!(s.state(), self.state);
+        assert_eq!(s.tree_json(), self.tree);
+    }
+}
+
+#[test]
+fn wait_rolls_back_everything_when_a_timer_handler_fails() {
+    let mut s = wait_session();
+    s.invoke("bump", json!({ "n": 2 })).unwrap();
+    s.mark_tainted("timer-taint");
+    s.invoke("arm_ok", json!({ "after": 10 })).unwrap();
+    s.invoke("arm_fail", json!({ "after": 50 })).unwrap();
+    assert_eq!(s.pending_timers(), 2);
+    assert_eq!(s.clock_ms(), 0);
+    let before = WaitSnapshot::capture(&s);
+
+    let error = s.wait().unwrap_err();
+    assert_eq!(error.code, "timer/failed");
+    before.assert_unchanged(&s);
+    assert!(s.is_tainted());
+
+    // Retrying behaves identically: the failing timer was not lost.
+    let retry = s.wait().unwrap_err();
+    assert_eq!(retry.code, "timer/failed");
+    before.assert_unchanged(&s);
+}
+
+#[test]
+fn wait_rolls_back_when_signal_loop_or_timer_cascade_overflows() {
+    let mut s = wait_session();
+    s.invoke("arm_loop", json!({ "after": 75 })).unwrap();
+    let before = WaitSnapshot::capture(&s);
+
+    let error = s.wait().unwrap_err();
+    assert_eq!(error.code, "runtime/signal-loop");
+    assert_eq!(error.details.as_ref().unwrap()["limit"], MAX_SIGNAL_HOPS);
+    before.assert_unchanged(&s);
+
+    let mut cascade = wait_session();
+    cascade.invoke("arm_cascade", json!({})).unwrap();
+    let before = WaitSnapshot::capture(&cascade);
+    let error = cascade.wait().unwrap_err();
+    assert_eq!(error.code, "runtime/timer-loop");
+    before.assert_unchanged(&cascade);
+}
+
+#[test]
+fn failed_wait_keeps_timer_for_a_successful_retry() {
+    FAIL_FIRST_FLAKY_TIMER.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut s = wait_session();
+    s.invoke("arm_flaky", json!({ "after": 80 })).unwrap();
+    let before = WaitSnapshot::capture(&s);
+
+    let error = s.wait().unwrap_err();
+    assert_eq!(error.code, "timer/flaky");
+    before.assert_unchanged(&s);
+
+    let waited = s.wait().unwrap();
+    assert_eq!(waited.steps, 1);
+    assert_eq!(waited.advanced_ms, 80);
+    assert_eq!(s.clock_ms(), 80);
+    assert_eq!(s.pending_timers(), 0);
+    assert_eq!(s.rev(), before.rev + 1);
+    assert_eq!(s.state()["wait_failure"]["last_timer"], "ok");
+    assert_eq!(s.log().len(), before.log.len() + 1);
+}

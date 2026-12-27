@@ -16,7 +16,28 @@ All notable changes to this project are documented in this file.
   checkpoint yields the same hashes, trees and logs as the uninterrupted
   session. Protocol methods `checkpoint { history? }` / `restore { checkpoint }`
   and CLI `trel checkpoint [--out FILE] [--compact]` / `trel restore FILE` are
-  available behind the existing per-session token.
+  available behind the existing per-session token. Large checkpoints restore
+  through token-protected chunked uploads (`restore_begin { total_bytes }`,
+  `restore_chunk { upload_id, data }`, `restore_commit { upload_id }`,
+  `restore_abort { upload_id }`; 64 MiB total, 128 KiB per chunk, single active
+  slot per session, 60 s idle expiry, cleanup on commit/failure/abort), and
+  `trel restore FILE` splits files automatically (64 MiB local limit). Restore
+  never adopts checkpoint identity: existing sessions keep their current
+  `principal`/`actor` and merge existing taint with checkpoint and frame taint;
+  `from_checkpoint`/`from_checkpoint_file` default to `Actor::agent()` with a
+  capability-less `checkpoint` principal, while
+  `from_checkpoint_with_principal` / `from_checkpoint_as` (and file variants)
+  take explicit identity; `TestApp::from_checkpoint` keeps its admin/test
+  default. Undo/redo frame snapshots, timer orders, snapshot/log contiguity,
+  timestamps and effect ids/statuses are validated before commit.
+- `Session::wait()` is atomic: timer handler errors, signal feedback loops and
+  timer cascades over 1000 steps restore the clock, timer queue, app state,
+  revisions, log and undo/redo stacks to their pre-`wait` values and return the
+  original error, so a failed timer is not lost and can be retried.
+- Signal chains merge every handler's domain delta (including the final
+  non-signalling hop) into `OpReport.delta`: same-name arrays append in hop
+  order, later values override other same-name keys, and application deltas can
+  never overwrite tree-owned `added`/`removed`/`changed`.
 - Host signals: `Effect::Signal { name, payload }` and
   `HostEvent::Signal { name, payload }`. Signal effects are logged
   (`status: "dispatched"`) and relayed within the same command chain, each hop
@@ -246,6 +267,14 @@ All notable changes to this project are documented in this file.
   message instead of failing to compile.
 
 ### Fixed
+- Checkpoint restore hardening: forged-checkpoint privilege escalation is
+  blocked by preserving receiving-session `principal`/`actor` and ignoring
+  checkpoint-declared identity, taint can no longer be cleared by restore or
+  restored undo/redo frames (taint sets are merged), and malformed log entries,
+  timer orders, effect ids/statuses, snapshot history or unrestorable undo/redo
+  frame snapshots are rejected atomically. The previous README claim that
+  `--compact` avoids the 1 MiB protocol line limit was corrected: compact only
+  omits older tree snapshots while large restores now use chunked uploads.
 - HTML preview now emits escaped `data-node` attributes on all rendered
   component nodes (including rows, headings, text, status, spacer, separator,
   toolbar, tables and non-sortable table headers), and escapes drawer/dialog

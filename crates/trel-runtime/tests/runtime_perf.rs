@@ -284,7 +284,11 @@ fn scale_checkpoint_roundtrip_and_redo_stay_deterministic() {
     let checkpoint = original.export_checkpoint();
     let json = serde_json::to_string(&checkpoint).unwrap();
     let decoded: SessionCheckpoint = serde_json::from_str(&json).unwrap();
-    let mut restored = Session::from_checkpoint(decoded, |_| ScaleApp::new(rows)).unwrap();
+    let mut restored =
+        Session::from_checkpoint_with_principal(decoded, Actor::test(), Principal::admin(), |_| {
+            ScaleApp::new(rows)
+        })
+        .unwrap();
     assert_eq!(restored.state_hash(), original.state_hash());
     assert_eq!(restored.tree_json(), original.tree_json());
     assert_eq!(restored.log(), original.log());

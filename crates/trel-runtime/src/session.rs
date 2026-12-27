@@ -1,12 +1,14 @@
 use crate::app::App;
-use crate::diff::{estimate_tokens, hash_state, merge_delta, observe_json, tree_diff};
+use crate::diff::{
+    estimate_tokens, hash_state, merge_delta, merge_domain_deltas, observe_json, tree_diff,
+};
 use crate::query;
 use crate::rng::{Ctx, Principal, Rng};
 use crate::schema::validate_with_defaults;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use trel_core::{
@@ -493,7 +495,7 @@ impl<A: App> Session<A> {
             .rollback
             .ok_or_else(|| UserError::internal("missing signal rollback state"))?;
         let before_tree = Arc::clone(&rollback.last_tree);
-        let domain_delta = first.domain_delta;
+        let mut domain_delta = first.domain_delta;
         let result = first.report.result;
         let mut effects = first.report.effects;
         let mut pending: VecDeque<(String, Value)> = first.signals.into_iter().collect();
@@ -532,6 +534,9 @@ impl<A: App> Session<A> {
             };
             pending.extend(step.signals);
             effects.extend(step.report.effects);
+            // Every handler in the chain contributes its domain delta; arrays append while
+            // scalar/object keys are overridden by the later hop (see `merge_domain_deltas`).
+            domain_delta = merge_domain_deltas(domain_delta, step.domain_delta);
         }
 
         let delta = merge_delta(tree_diff(&before_tree, &self.last_tree), domain_delta);
@@ -588,11 +593,9 @@ impl<A: App> Session<A> {
             .effects
             .iter()
             .any(|effect| matches!(effect, Effect::Signal { .. }));
-        let domain_delta = if has_signal {
-            outcome.delta.clone()
-        } else {
-            None
-        };
+        // Keep every handler's domain delta so signal chains can merge all hops, including
+        // the final handler that does not emit another signal.
+        let domain_delta = outcome.delta.clone();
         // Only signal-emitting transitions can need multi-step chain rollback, so the
         // heavier metadata/log snapshots stay off the common hot path.
         let rollback = if has_signal {
@@ -691,10 +694,30 @@ impl<A: App> Session<A> {
         })
     }
 
+    fn capture_rollback(&self) -> ChainRollback {
+        ChainRollback {
+            app: self.app.snapshot(),
+            rng: self.rng.clone(),
+            timers: self.timers.clone(),
+            next_timer_order: self.next_timer_order,
+            next_effect_seq: self.next_effect_seq,
+            taint: self.taint.clone(),
+            undo_stack: self.undo_stack.clone(),
+            redo_stack: self.redo_stack.clone(),
+            rev: self.rev,
+            clock_ms: self.clock_ms,
+            log: self.log.clone(),
+            capabilities: self.capabilities.clone(),
+            snapshots: self.snapshots.clone(),
+            last_tree: Arc::clone(&self.last_tree),
+            state_hash: self.state_hash.clone(),
+        }
+    }
+
     fn rollback_chain(&mut self, rollback: ChainRollback) -> Result<(), UserError> {
         self.app.restore(rollback.app).map_err(|error| {
             UserError::internal(format!(
-                "failed to roll back signal chain: {}",
+                "failed to roll back session state: {}",
                 error.message
             ))
         })?;
@@ -854,35 +877,63 @@ impl<A: App> Session<A> {
     }
 
     /// Advances the virtual clock to the next pending timers until the session is idle.
+    /// Waiting is atomic: if a timer handler fails, a signal chain loops or the cascade
+    /// exceeds 1000 steps, the clock, timer queue, app state, revisions, log and undo/redo
+    /// stacks are restored to their pre-`wait` values and the original error is returned.
     pub fn wait(&mut self) -> Result<WaitReport, UserError> {
-        let start = self.clock_ms;
-        let mut steps: u32 = 0;
-        let mut effects = Vec::new();
-        while let Some(timer) = self.timers.pop() {
-            if steps >= 1000 {
-                return Err(UserError::new(
-                    "runtime/timer-loop",
-                    "timer cascade exceeded 1000 steps",
-                ));
-            }
-            if timer.fire_at > self.clock_ms {
-                self.clock_ms = timer.fire_at;
-            }
-            let name = timer.name.clone();
-            let report = self.run_transition(
-                CommandRecord::Timer { name: name.clone() },
-                Some(false),
-                move |app, cx| app.on_event(HostEvent::TimerFired { name }, cx),
-            )?;
-            effects.extend(report.effects);
-            steps += 1;
+        if self.timers.is_empty() {
+            return Ok(WaitReport {
+                advanced_ms: 0,
+                steps: 0,
+                rev: self.rev,
+                effects: Vec::new(),
+            });
         }
-        Ok(WaitReport {
-            advanced_ms: self.clock_ms - start,
-            steps,
-            rev: self.rev,
-            effects,
-        })
+        let rollback = self.capture_rollback();
+        let result = (|| -> Result<WaitReport, UserError> {
+            let start = self.clock_ms;
+            let mut steps: u32 = 0;
+            let mut effects = Vec::new();
+            while let Some(timer) = self.timers.pop() {
+                if steps >= 1000 {
+                    return Err(UserError::new(
+                        "runtime/timer-loop",
+                        "timer cascade exceeded 1000 steps",
+                    ));
+                }
+                if timer.fire_at > self.clock_ms {
+                    self.clock_ms = timer.fire_at;
+                }
+                let name = timer.name.clone();
+                let report = self.run_transition(
+                    CommandRecord::Timer { name: name.clone() },
+                    Some(false),
+                    move |app, cx| app.on_event(HostEvent::TimerFired { name }, cx),
+                )?;
+                effects.extend(report.effects);
+                steps += 1;
+            }
+            Ok(WaitReport {
+                advanced_ms: self.clock_ms - start,
+                steps,
+                rev: self.rev,
+                effects,
+            })
+        })();
+        match result {
+            Ok(report) => Ok(report),
+            Err(error) => match self.rollback_chain(rollback) {
+                Ok(()) => Err(error),
+                Err(rollback_error) => Err(UserError::internal(format!(
+                    "{}; original wait error: {}",
+                    rollback_error.message, error.message
+                ))
+                .with_details(json!({
+                    "rollback": rollback_error.message,
+                    "original": error.message,
+                }))),
+            },
+        }
     }
 
     /// Injects a host signal into the session as a [`HostEvent::Signal`] transition.
@@ -1265,6 +1316,14 @@ impl<A: App> Session<A> {
 
     /// Restores a checkpoint over this session. Validation is atomic: on error the session
     /// is left unchanged.
+    ///
+    /// Identity is bound to the receiving session: the checkpoint's `actor` and `principal`
+    /// are ignored and the session's current actor/principal are preserved, so restoring a
+    /// checkpoint exported by a more privileged principal never elevates this session.
+    /// Explicit taint already present on this session is merged with the checkpoint's taint
+    /// (and with every restored undo/redo frame's taint), so restore can never clear taint.
+    /// Log, timer, snapshot, undo/redo frame shapes are validated, and every undo/redo frame
+    /// snapshot must be restorable by the application before any state is committed.
     pub fn restore_checkpoint(&mut self, checkpoint: SessionCheckpoint) -> Result<(), UserError> {
         if checkpoint.version != SESSION_CHECKPOINT_VERSION {
             return Err(UserError::new(
@@ -1281,6 +1340,7 @@ impl<A: App> Session<A> {
         }
         validate_checkpoint_shape(&checkpoint)?;
 
+        let existing_taint = self.taint.clone();
         let prev_app = self.app.snapshot();
         let validated = (|| -> Result<(String, Vec<IntentSpec>, Arc<SemanticTree>), UserError> {
             self.app.restore(checkpoint.app.clone()).map_err(|error| {
@@ -1310,6 +1370,43 @@ impl<A: App> Session<A> {
                     "checkpoint capabilities do not match the application",
                 ));
             }
+            // Undo/redo frames may only carry snapshots this application can restore.
+            for frame in checkpoint
+                .undo_stack
+                .iter()
+                .chain(checkpoint.redo_stack.iter())
+            {
+                self.app.restore(frame.snapshot.clone()).map_err(|error| {
+                    UserError::new(
+                        "checkpoint/invalid",
+                        format!(
+                            "application rejected checkpoint undo/redo snapshot: {}",
+                            error.message
+                        ),
+                    )
+                })?;
+            }
+            // Restore the checkpoint snapshot again after probing undo/redo frames.
+            self.app.restore(checkpoint.app.clone()).map_err(|error| {
+                UserError::new(
+                    "checkpoint/invalid",
+                    format!(
+                        "application rejected checkpoint snapshot: {}",
+                        error.message
+                    ),
+                )
+            })?;
+            let final_hash = hash_state(&self.app.state());
+            if final_hash != checkpoint.state_hash {
+                return Err(UserError::new(
+                    "checkpoint/invalid",
+                    "checkpoint state hash does not match the restored application state",
+                )
+                .with_details(json!({
+                    "expected": checkpoint.state_hash,
+                    "actual": final_hash,
+                })));
+            }
             let tree = Arc::new(self.app.view());
             let stored_tree = &checkpoint
                 .snapshots
@@ -1324,7 +1421,7 @@ impl<A: App> Session<A> {
                     "checkpoint semantic tree does not match the restored application view",
                 ));
             }
-            Ok((hash, capabilities, tree))
+            Ok((final_hash, capabilities, tree))
         })();
         let (state_hash, capabilities, tree) = match validated {
             Ok(validated) => validated,
@@ -1334,30 +1431,45 @@ impl<A: App> Session<A> {
             }
         };
 
-        self.seed = checkpoint.seed;
-        self.rng = checkpoint.rng;
-        self.actor = checkpoint.actor;
-        self.principal = checkpoint.principal;
-        self.rev = checkpoint.rev;
-        self.clock_ms = checkpoint.clock_ms;
-        self.log = checkpoint.log;
-        self.next_effect_seq = checkpoint.next_effect_seq;
-        self.next_timer_order = checkpoint.next_timer_order;
-        self.timers = timers_to_heap(checkpoint.timers);
-        self.undo_stack = checkpoint
-            .undo_stack
-            .into_iter()
-            .map(frame_from_checkpoint)
-            .collect();
-        self.redo_stack = checkpoint
-            .redo_stack
-            .into_iter()
-            .map(frame_from_checkpoint)
-            .collect();
-        self.taint = checkpoint.taint;
+        let SessionCheckpoint {
+            version: _,
+            seed,
+            rng,
+            actor: _checkpoint_actor,
+            principal: _checkpoint_principal,
+            app: _,
+            rev,
+            clock_ms,
+            log,
+            next_effect_seq,
+            next_timer_order,
+            timers,
+            undo_stack,
+            redo_stack,
+            taint,
+            capabilities: _,
+            snapshots,
+            state_hash: _,
+        } = checkpoint;
+        // `self.actor` and `self.principal` are intentionally preserved.
+        self.seed = seed;
+        self.rng = rng;
+        self.rev = rev;
+        self.clock_ms = clock_ms;
+        self.log = log;
+        self.next_effect_seq = next_effect_seq;
+        self.next_timer_order = next_timer_order;
+        self.timers = timers_to_heap(timers);
+        let merge_frame_taint = |frame: CheckpointFrame| {
+            let mut frame = frame_from_checkpoint(frame);
+            frame.taint = merge_taints(&existing_taint, &frame.taint);
+            frame
+        };
+        self.undo_stack = undo_stack.into_iter().map(merge_frame_taint).collect();
+        self.redo_stack = redo_stack.into_iter().map(merge_frame_taint).collect();
+        self.taint = merge_taints(&existing_taint, &taint);
         self.capabilities = capabilities;
-        self.snapshots = checkpoint
-            .snapshots
+        self.snapshots = snapshots
             .into_iter()
             .map(|snapshot| (snapshot.rev, Arc::new(snapshot.tree)))
             .collect();
@@ -1366,18 +1478,49 @@ impl<A: App> Session<A> {
         Ok(())
     }
 
-    /// Builds a new session of `A` from a checkpoint. `init` is only used to construct the
-    /// application value before the checkpoint's app snapshot is restored over it.
+    /// Builds a new session of `A` from a checkpoint using the safe-default identity:
+    /// [`Actor::agent`] with a `checkpoint` principal that holds no capabilities. The
+    /// checkpoint's declared actor/principal are ignored, so an untrusted checkpoint file
+    /// cannot grant capabilities. Use [`Session::from_checkpoint_with_principal`] or
+    /// [`Session::from_checkpoint_as`] when the caller wants a specific identity that
+    /// matches the checkpoint. `init` only constructs the application value before the
+    /// checkpoint's app snapshot is restored over it.
     pub fn from_checkpoint(
         checkpoint: SessionCheckpoint,
         init: impl FnOnce(&mut Ctx<'_>) -> A,
     ) -> Result<Self, UserError> {
+        Self::from_checkpoint_with_principal(
+            checkpoint,
+            Actor::agent(),
+            Principal::new("checkpoint", Vec::<String>::new()),
+            init,
+        )
+    }
+
+    /// Builds a new session from a checkpoint with an explicit actor and principal. The
+    /// checkpoint's declared actor/principal are ignored; `actor` and `principal` become the
+    /// restored session's identity.
+    pub fn from_checkpoint_with_principal(
+        checkpoint: SessionCheckpoint,
+        actor: Actor,
+        principal: Principal,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Result<Self, UserError> {
         let seed = checkpoint.seed;
-        let actor = checkpoint.actor.clone();
-        let principal = checkpoint.principal.clone();
         let mut session = Self::launch_with_principal(seed, actor, principal, init);
         session.restore_checkpoint(checkpoint)?;
         Ok(session)
+    }
+
+    /// Builds a new session from a checkpoint with an explicit actor and the default admin
+    /// principal (mirrors [`Session::launch_as`]). The checkpoint's declared identity is
+    /// ignored; prefer [`Session::from_checkpoint_with_principal`] for restricted identities.
+    pub fn from_checkpoint_as(
+        checkpoint: SessionCheckpoint,
+        actor: Actor,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Result<Self, UserError> {
+        Self::from_checkpoint_with_principal(checkpoint, actor, Principal::admin(), init)
     }
 
     /// Saves the full checkpoint as pretty-printed JSON.
@@ -1406,13 +1549,40 @@ impl<A: App> Session<A> {
         })
     }
 
-    /// Loads a checkpoint JSON file and restores it onto a new session.
+    /// Loads a checkpoint JSON file and restores it onto a new session using the same
+    /// safe-default identity as [`Session::from_checkpoint`] (agent actor, capability-less
+    /// `checkpoint` principal; the file's declared identity is ignored). Prefer
+    /// [`Session::from_checkpoint_file_with_principal`] or
+    /// [`Session::from_checkpoint_file_as`] for an explicit caller identity.
     pub fn from_checkpoint_file(
         path: impl AsRef<Path>,
         init: impl FnOnce(&mut Ctx<'_>) -> A,
     ) -> Result<Self, UserError> {
         let checkpoint = load_checkpoint(path)?;
         Self::from_checkpoint(checkpoint, init)
+    }
+
+    /// Loads a checkpoint JSON file and restores it onto a new session with an explicit
+    /// actor and principal (the file's declared identity is ignored).
+    pub fn from_checkpoint_file_with_principal(
+        path: impl AsRef<Path>,
+        actor: Actor,
+        principal: Principal,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Result<Self, UserError> {
+        let checkpoint = load_checkpoint(path)?;
+        Self::from_checkpoint_with_principal(checkpoint, actor, principal, init)
+    }
+
+    /// Loads a checkpoint JSON file and restores it onto a new session with an explicit
+    /// actor and the default admin principal (mirrors [`Session::launch_as`]).
+    pub fn from_checkpoint_file_as(
+        path: impl AsRef<Path>,
+        actor: Actor,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Result<Self, UserError> {
+        let checkpoint = load_checkpoint(path)?;
+        Self::from_checkpoint_as(checkpoint, actor, init)
     }
 }
 
@@ -1433,19 +1603,186 @@ pub fn load_checkpoint(path: impl AsRef<Path>) -> Result<SessionCheckpoint, User
     })
 }
 
+fn invalid_checkpoint(message: impl Into<String>) -> UserError {
+    UserError::new("checkpoint/invalid", message.into())
+}
+
+fn is_valid_state_hash(hash: &str) -> bool {
+    hash.len() == 16 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn merge_taints(existing: &[String], incoming: &[String]) -> Vec<String> {
+    let mut merged = Vec::new();
+    for source in existing.iter().chain(incoming.iter()) {
+        push_unique(&mut merged, source.clone());
+    }
+    merged
+}
+
+fn validate_checkpoint_timers(
+    timers: &[TimerEntry],
+    next_timer_order: u64,
+    context: &str,
+) -> Result<(), UserError> {
+    let mut seen = HashSet::new();
+    for timer in timers {
+        if timer.order == 0 || timer.order >= next_timer_order {
+            return Err(invalid_checkpoint(format!(
+                "{context} timer order {} is out of range",
+                timer.order
+            )));
+        }
+        if !seen.insert(timer.order) {
+            return Err(invalid_checkpoint(format!(
+                "{context} has duplicate timer order {}",
+                timer.order
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_checkpoint_command(command: &CommandRecord) -> Result<(), UserError> {
+    match command {
+        CommandRecord::Invoke { intent, .. } => {
+            if intent.is_empty() {
+                return Err(invalid_checkpoint(
+                    "checkpoint log invoke command has an empty intent",
+                ));
+            }
+        }
+        CommandRecord::Act { node, action, .. } => {
+            if node.is_empty() || action.is_empty() {
+                return Err(invalid_checkpoint(
+                    "checkpoint log act command is missing node or action",
+                ));
+            }
+        }
+        CommandRecord::Signal { name, .. } => {
+            validate_signal_name(name).map_err(|error| {
+                invalid_checkpoint(format!(
+                    "checkpoint log signal command has invalid name: {}",
+                    error.message
+                ))
+            })?;
+        }
+        CommandRecord::Undo { label } | CommandRecord::Redo { label } => {
+            if label.is_empty() {
+                return Err(invalid_checkpoint(
+                    "checkpoint log undo/redo command has an empty label",
+                ));
+            }
+        }
+        CommandRecord::Timer { .. } => {}
+    }
+    Ok(())
+}
+
+fn validate_checkpoint_log_entry(
+    entry: &LogEntry,
+    clock_ms: u64,
+    next_effect_seq: u64,
+    prev_effect_seq: &mut u64,
+) -> Result<(), UserError> {
+    if !is_valid_state_hash(&entry.state_hash) {
+        return Err(invalid_checkpoint(
+            "checkpoint log entry has a malformed state hash",
+        ));
+    }
+    if entry.ts_ms > clock_ms {
+        return Err(invalid_checkpoint(
+            "checkpoint log timestamp is ahead of the checkpoint clock",
+        ));
+    }
+    validate_checkpoint_command(&entry.command)?;
+    let non_undoable = matches!(
+        &entry.command,
+        CommandRecord::Timer { .. }
+            | CommandRecord::Signal { .. }
+            | CommandRecord::Undo { .. }
+            | CommandRecord::Redo { .. }
+    );
+    if non_undoable && entry.undoable {
+        return Err(invalid_checkpoint(
+            "checkpoint log timer/signal/undo/redo entries must not be undoable",
+        ));
+    }
+    if matches!(
+        &entry.command,
+        CommandRecord::Undo { .. } | CommandRecord::Redo { .. }
+    ) && !entry.effects.is_empty()
+    {
+        return Err(invalid_checkpoint(
+            "checkpoint log undo/redo entries must not record effects",
+        ));
+    }
+    for record in &entry.effects {
+        let seq = record
+            .id
+            .strip_prefix("ef-")
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .filter(|seq| *seq >= 1 && *seq < next_effect_seq)
+            .ok_or_else(|| {
+                invalid_checkpoint(format!(
+                    "checkpoint log effect id `{}` is out of range",
+                    record.id
+                ))
+            })?;
+        if seq <= *prev_effect_seq {
+            return Err(invalid_checkpoint(
+                "checkpoint log effect ids must be strictly increasing",
+            ));
+        }
+        *prev_effect_seq = seq;
+        let expected_status = match &record.effect {
+            Effect::Notify { .. } => "executed",
+            Effect::Timer { .. } => "scheduled",
+            Effect::Signal { name, .. } => {
+                validate_signal_name(name).map_err(|error| {
+                    invalid_checkpoint(format!(
+                        "checkpoint log signal effect has invalid name: {}",
+                        error.message
+                    ))
+                })?;
+                "dispatched"
+            }
+        };
+        if record.status != expected_status {
+            return Err(invalid_checkpoint(format!(
+                "checkpoint log effect `{}` has an inconsistent status",
+                record.id
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn validate_checkpoint_shape(checkpoint: &SessionCheckpoint) -> Result<(), UserError> {
-    let invalid = |message: &str| UserError::new("checkpoint/invalid", message);
     if checkpoint.next_effect_seq == 0 {
-        return Err(invalid("checkpoint next_effect_seq must be at least 1"));
+        return Err(invalid_checkpoint(
+            "checkpoint next_effect_seq must be at least 1",
+        ));
     }
     if checkpoint.next_timer_order == 0 {
-        return Err(invalid("checkpoint next_timer_order must be at least 1"));
+        return Err(invalid_checkpoint(
+            "checkpoint next_timer_order must be at least 1",
+        ));
+    }
+    if !is_valid_state_hash(&checkpoint.state_hash) {
+        return Err(invalid_checkpoint("checkpoint state hash is malformed"));
     }
     if checkpoint.snapshots.is_empty() {
-        return Err(invalid("checkpoint has no semantic tree snapshots"));
+        return Err(invalid_checkpoint(
+            "checkpoint has no semantic tree snapshots",
+        ));
+    }
+    if checkpoint.snapshots.len() > MAX_SNAPSHOT_HISTORY {
+        return Err(invalid_checkpoint(format!(
+            "checkpoint retains more than {MAX_SNAPSHOT_HISTORY} semantic tree snapshots"
+        )));
     }
     if checkpoint.snapshots.last().map(|snapshot| snapshot.rev) != Some(checkpoint.rev) {
-        return Err(invalid(
+        return Err(invalid_checkpoint(
             "checkpoint last semantic tree snapshot does not match rev",
         ));
     }
@@ -1454,34 +1791,125 @@ fn validate_checkpoint_shape(checkpoint: &SessionCheckpoint) -> Result<(), UserE
         .windows(2)
         .any(|window| window[0].rev >= window[1].rev)
     {
-        return Err(invalid(
+        return Err(invalid_checkpoint(
             "checkpoint semantic tree snapshots must have strictly increasing revs",
         ));
+    }
+    if checkpoint
+        .snapshots
+        .windows(2)
+        .any(|window| window[0].rev.checked_add(1) != Some(window[1].rev))
+    {
+        return Err(invalid_checkpoint(
+            "checkpoint semantic tree snapshots must have contiguous revs",
+        ));
+    }
+    if checkpoint.log.len() > MAX_LOG_ENTRIES {
+        return Err(invalid_checkpoint(format!(
+            "checkpoint log exceeds {MAX_LOG_ENTRIES} entries"
+        )));
     }
     if checkpoint
         .log
         .windows(2)
         .any(|window| window[0].seq >= window[1].seq)
     {
-        return Err(invalid(
+        return Err(invalid_checkpoint(
             "checkpoint log entries must have strictly increasing seq",
         ));
     }
     if checkpoint
         .log
-        .iter()
-        .any(|entry| entry.seq != entry.rev || entry.rev > checkpoint.rev)
+        .windows(2)
+        .any(|window| window[0].seq.checked_add(1) != Some(window[1].seq))
     {
-        return Err(invalid(
-            "checkpoint log entries must be consistent with the current rev",
+        return Err(invalid_checkpoint(
+            "checkpoint log entries must have contiguous revs",
         ));
     }
     if checkpoint
-        .timers
-        .iter()
-        .any(|timer| timer.order == 0 || timer.order >= checkpoint.next_timer_order)
+        .log
+        .windows(2)
+        .any(|window| window[0].ts_ms > window[1].ts_ms)
     {
-        return Err(invalid("checkpoint timer order is out of range"));
+        return Err(invalid_checkpoint(
+            "checkpoint log timestamps must be non-decreasing",
+        ));
+    }
+    if checkpoint
+        .log
+        .iter()
+        .any(|entry| entry.seq == 0 || entry.seq != entry.rev || entry.rev > checkpoint.rev)
+    {
+        return Err(invalid_checkpoint(
+            "checkpoint log entries must be consistent with the current rev",
+        ));
+    }
+    if checkpoint.rev == 0 {
+        if !checkpoint.log.is_empty()
+            || !checkpoint.timers.is_empty()
+            || !checkpoint.undo_stack.is_empty()
+            || !checkpoint.redo_stack.is_empty()
+        {
+            return Err(invalid_checkpoint(
+                "checkpoint at rev 0 must not contain log, timers or undo/redo frames",
+            ));
+        }
+    } else {
+        let last = checkpoint
+            .log
+            .last()
+            .map(|entry| (entry.rev, entry.state_hash.as_str()));
+        if last != Some((checkpoint.rev, checkpoint.state_hash.as_str())) {
+            return Err(invalid_checkpoint(
+                "checkpoint log must end at the current rev and state hash",
+            ));
+        }
+    }
+    let mut prev_effect_seq = 0u64;
+    for entry in &checkpoint.log {
+        validate_checkpoint_log_entry(
+            entry,
+            checkpoint.clock_ms,
+            checkpoint.next_effect_seq,
+            &mut prev_effect_seq,
+        )?;
+    }
+    if checkpoint.snapshots.iter().any(|snapshot| {
+        snapshot.rev > 0 && !checkpoint.log.iter().any(|entry| entry.rev == snapshot.rev)
+    }) {
+        return Err(invalid_checkpoint(
+            "checkpoint semantic tree snapshots must have matching log entries",
+        ));
+    }
+    validate_checkpoint_timers(
+        &checkpoint.timers,
+        checkpoint.next_timer_order,
+        "checkpoint",
+    )?;
+    if checkpoint.undo_stack.len() > MAX_UNDO_ENTRIES
+        || checkpoint.redo_stack.len() > MAX_UNDO_ENTRIES
+    {
+        return Err(invalid_checkpoint(format!(
+            "checkpoint undo/redo stacks exceed {MAX_UNDO_ENTRIES} frames"
+        )));
+    }
+    for (name, frames) in [
+        ("undo", &checkpoint.undo_stack),
+        ("redo", &checkpoint.redo_stack),
+    ] {
+        for frame in frames {
+            if frame.label.is_empty() {
+                return Err(invalid_checkpoint(format!(
+                    "checkpoint {name} frame has an empty label"
+                )));
+            }
+            validate_checkpoint_timers(
+                &frame.timers,
+                checkpoint.next_timer_order,
+                &format!("checkpoint {name} frame"),
+            )?;
+        }
     }
     Ok(())
 }

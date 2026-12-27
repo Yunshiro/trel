@@ -16,6 +16,8 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel observe --since <rev>` — what changed since a revision
 - `trel expect state '<query>'` / `trel expect node <id> --value V` — assertions
 - `trel trace --last 5`, `trel wait`, `trel undo`, `trel redo`, `trel signal <name> '<json>'`, `trel checkpoint [--out FILE] [--compact]`, `trel restore FILE`, `trel stop`
+
+Checkpoint notes: compact only omits older tree snapshots (it still keeps the bounded log and undo/redo stacks); `trel restore FILE` automatically uploads in token-protected chunks (`restore_begin`/`restore_chunk`/`restore_commit`, ≤64 MiB) so large files work, while restore never adopts the file's principal/actor and merges existing taint.
 - `trel preview [--out FILE] [--open] [--theme light|dark|auto] [--theme-file FILE]` — render the current semantic tree as a self-contained HTML preview using `app.theme` tokens (default: Geist Light; `--theme-file` overrides `app.theme`; `--theme dark` switches to the theme's dark tokens; `--theme auto` follows `prefers-color-scheme`; buttons, inputs, table, dialog, toast)
 - `trel preview --serve [--port 4173] [--open] [--theme light|dark|auto] [--theme-file FILE]` — interactive preview on loopback: clicks, typing, sorting and inline edits drive the live session through `/action` (POST `{node, action, arg?}` → `act`)
 - `trel catalog [topic]`, `trel docs query <term>`, `trel explain <code>`

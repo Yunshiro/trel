@@ -134,6 +134,18 @@ impl App for HistoryApp {
                     "additionalProperties": false
                 }))
                 .undoable(false),
+            IntentSpec::new(
+                "delta_chain",
+                "Delta chain",
+                "Emit a delta-carrying signal chain.",
+            )
+            .schema(json!({
+                "type": "object",
+                "properties": { "n": { "type": "integer", "minimum": 0 } },
+                "required": ["n"],
+                "additionalProperties": false
+            }))
+            .undoable(false),
             IntentSpec::new("reveal", "Reveal untrusted", "Show an untrusted node.")
                 .schema(json!({ "type": "object", "additionalProperties": false }))
                 .undoable(true),
@@ -209,6 +221,21 @@ impl App for HistoryApp {
                     }),
                 )
             }
+            "delta_chain" => {
+                let n = input["n"].as_u64().unwrap_or(0);
+                self.count += 1;
+                Ok(TransitionOutcome::ok(json!({ "delta_chain": n }))
+                    .with_delta(json!({
+                        "steps": ["root"],
+                        "last_step": "root",
+                        "root_only": true,
+                        "changed": ["hijack"],
+                    }))
+                    .with_effect(Effect::Signal {
+                        name: "delta_chain".into(),
+                        payload: json!({ "n": n }),
+                    }))
+            }
             "reveal" => {
                 self.show_untrusted = true;
                 Ok(TransitionOutcome::ok(json!({ "shown": true })).undoable(true))
@@ -268,6 +295,24 @@ impl App for HistoryApp {
                     if remaining > 0 {
                         outcome = outcome.with_effect(Effect::Signal {
                             name: "chain".into(),
+                            payload: json!({ "n": remaining - 1 }),
+                        });
+                    }
+                    return Ok(outcome);
+                }
+                if name == "delta_chain" {
+                    let remaining = payload["n"].as_u64().unwrap_or(0);
+                    self.count += 1;
+                    let mut outcome = TransitionOutcome::ok(json!({ "remaining": remaining }))
+                        .with_delta(json!({
+                            "steps": [remaining],
+                            "last_step": remaining,
+                            "changed": ["hijack"],
+                            "added": ["hijack"],
+                        }));
+                    if remaining > 0 {
+                        outcome = outcome.with_effect(Effect::Signal {
+                            name: "delta_chain".into(),
                             payload: json!({ "n": remaining - 1 }),
                         });
                     }
@@ -341,7 +386,13 @@ fn checkpoint_roundtrip_continues_identically_to_uninterrupted_session() {
     let json = serde_json::to_string(&checkpoint).unwrap();
     let decoded: SessionCheckpoint = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, checkpoint);
-    let mut restored = Session::from_checkpoint(decoded, HistoryApp::init).unwrap();
+    let mut restored = Session::from_checkpoint_with_principal(
+        decoded,
+        Actor::test(),
+        Principal::admin(),
+        HistoryApp::init,
+    )
+    .unwrap();
     assert_same_session(&original, &restored);
     assert_eq!(
         restored.observe(Some(0)).unwrap(),
@@ -386,7 +437,13 @@ fn checkpoint_file_api_and_compact_history_behavior() {
     original.save_checkpoint(&full_path).unwrap();
     original.save_checkpoint_compact(&compact_path).unwrap();
 
-    let mut from_file = Session::from_checkpoint_file(&full_path, HistoryApp::init).unwrap();
+    let mut from_file = Session::from_checkpoint_file_with_principal(
+        &full_path,
+        Actor::test(),
+        Principal::admin(),
+        HistoryApp::init,
+    )
+    .unwrap();
     assert_same_session(&original, &from_file);
     assert_eq!(
         from_file.observe(Some(0)).unwrap(),
@@ -396,7 +453,13 @@ fn checkpoint_file_api_and_compact_history_behavior() {
     let compact = load_checkpoint(&compact_path).unwrap();
     assert_eq!(compact.snapshots.len(), 1);
     assert_eq!(compact.snapshots[0].rev, compact.rev);
-    let mut from_compact = Session::from_checkpoint(compact, HistoryApp::init).unwrap();
+    let mut from_compact = Session::from_checkpoint_with_principal(
+        compact,
+        Actor::test(),
+        Principal::admin(),
+        HistoryApp::init,
+    )
+    .unwrap();
     assert_eq!(from_compact.state_hash(), original.state_hash());
     assert_eq!(from_compact.tree_json(), original.tree_json());
     assert_eq!(from_compact.log(), original.log());
@@ -505,7 +568,7 @@ fn restore_checkpoint_is_atomic_and_validates_consistency() {
 #[test]
 fn checkpoint_preserves_principal_actor_taint_and_capability_enforcement() {
     let principal = Principal::new("editor", ["bump", "whoami", "reveal"]);
-    let mut restricted = history_session(principal);
+    let mut restricted = history_session(principal.clone());
     restricted.invoke("bump", json!({ "n": 3 })).unwrap();
     restricted.mark_tainted("external-fetch");
     restricted.invoke("reveal", json!({})).unwrap();
@@ -515,7 +578,13 @@ fn checkpoint_preserves_principal_actor_taint_and_capability_enforcement() {
     );
     let checkpoint = restricted.export_checkpoint();
 
-    let mut restored = Session::from_checkpoint(checkpoint, HistoryApp::init).unwrap();
+    let mut restored = Session::from_checkpoint_with_principal(
+        checkpoint,
+        Actor::test(),
+        principal.clone(),
+        HistoryApp::init,
+    )
+    .unwrap();
     assert_eq!(restored.principal(), restricted.principal());
     assert_eq!(restored.actor().as_str(), "test");
     assert_eq!(restored.taint_sources(), &["external-fetch"]);
@@ -839,4 +908,301 @@ fn signal_effect_rejects_invalid_names_before_committing() {
     assert_eq!(s.state()["bad"]["count"], 0);
     assert_eq!(s.rev(), 0);
     assert!(s.log().is_empty());
+}
+
+#[test]
+fn forged_checkpoint_cannot_escalate_identity_or_clear_taint() {
+    let mut original = admin_session();
+    rich_script(&mut original);
+    assert_eq!(original.taint_sources(), &["clipboard"]);
+    assert_eq!(original.pending_timers(), 1);
+    assert_eq!(original.redo_depth(), 1);
+
+    let mut forged = original.export_checkpoint();
+    forged.principal = Principal::new("root", ["*", "schedule"]);
+    forged.actor = Actor::agent();
+    forged.taint.clear();
+    for frame in forged
+        .undo_stack
+        .iter_mut()
+        .chain(forged.redo_stack.iter_mut())
+    {
+        frame.taint.clear();
+    }
+
+    let restricted_principal = Principal::new("editor", ["bump"]);
+    let mut restricted = Session::launch_with_principal(
+        7,
+        Actor::user(),
+        restricted_principal.clone(),
+        HistoryApp::init,
+    );
+    restricted.mark_tainted("session-secret");
+    restricted.restore_checkpoint(forged).unwrap();
+
+    assert_eq!(restricted.principal(), &restricted_principal);
+    assert_eq!(restricted.principal().id(), "editor");
+    assert!(!restricted.principal().has("schedule"));
+    assert_eq!(restricted.actor().as_str(), "user");
+    assert_eq!(restricted.taint_sources(), &["session-secret"]);
+    assert_eq!(restricted.rev(), original.rev());
+    assert_eq!(restricted.state_hash(), original.state_hash());
+
+    let denied = restricted.invoke("schedule", json!({})).unwrap_err();
+    assert_eq!(denied.code, "forbidden");
+    assert_eq!(denied.details.as_ref().unwrap()["principal"], "editor");
+    assert_eq!(restricted.principal(), &restricted_principal);
+
+    // Undoing a checkpoint frame may not clear taint that existed before restore.
+    restricted.undo().unwrap();
+    assert!(restricted
+        .taint_sources()
+        .iter()
+        .any(|source| source == "session-secret"));
+    assert!(restricted.invoke("bump", json!({ "n": 1 })).is_ok());
+
+    // Unmodified checkpoint taint is merged with pre-existing session taint.
+    let mut merged =
+        Session::launch_with_principal(7, Actor::user(), restricted_principal, HistoryApp::init);
+    merged.mark_tainted("session-secret");
+    merged
+        .restore_checkpoint(original.export_checkpoint())
+        .unwrap();
+    assert_eq!(
+        merged.taint_sources(),
+        &["session-secret".to_string(), "clipboard".to_string()]
+    );
+    assert_eq!(merged.actor().as_str(), "user");
+    merged.undo().unwrap();
+    assert!(merged
+        .taint_sources()
+        .iter()
+        .any(|source| source == "session-secret"));
+}
+
+#[test]
+fn forged_checkpoint_rejects_malformed_frames_timers_log_and_snapshots() {
+    let mut original = admin_session();
+    rich_script(&mut original);
+    let checkpoint = original.export_checkpoint();
+    assert!(!checkpoint.timers.is_empty());
+    assert!(!checkpoint.undo_stack.is_empty());
+    assert!(checkpoint.log.iter().any(|entry| !entry.effects.is_empty()));
+
+    let mut target = admin_session();
+    target.invoke("bump", json!({ "n": 9 })).unwrap();
+    let before_hash = target.state_hash().to_string();
+    let before_rev = target.rev();
+    let before_clock = target.clock_ms();
+    let before_log = target.log().to_vec();
+    let before_state = target.state();
+    let before_tree = target.tree_json();
+    let before_timers = target.pending_timers();
+    let before_undo = target.undo_depth();
+    let before_redo = target.redo_depth();
+    let before_taint = target.taint_sources().to_vec();
+    let before_actor = target.actor().clone();
+    let before_principal = target.principal().clone();
+
+    let mut cases: Vec<(&str, SessionCheckpoint)> = Vec::new();
+    {
+        let mut bad = checkpoint.clone();
+        bad.undo_stack[0].label.clear();
+        cases.push(("empty undo frame label", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        bad.undo_stack[0].timers.push(TimerEntry {
+            fire_at: 10,
+            order: bad.next_timer_order,
+            name: "forged".into(),
+        });
+        cases.push(("out-of-range frame timer", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        bad.undo_stack[0].timers.push(TimerEntry {
+            fire_at: 10,
+            order: 1,
+            name: "dup-a".into(),
+        });
+        bad.undo_stack[0].timers.push(TimerEntry {
+            fire_at: 20,
+            order: 1,
+            name: "dup-b".into(),
+        });
+        cases.push(("duplicate frame timer order", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        bad.undo_stack[0].snapshot = json!({ "count": "not-a-number" });
+        cases.push(("unrestorable undo frame snapshot", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        let duplicate = bad.timers[0].clone();
+        bad.timers.push(duplicate);
+        cases.push(("duplicate pending timer", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        bad.timers[0].order = bad.next_timer_order;
+        cases.push(("out-of-range pending timer", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        bad.log
+            .iter_mut()
+            .flat_map(|entry| entry.effects.iter_mut())
+            .next()
+            .unwrap()
+            .status = "bogus".into();
+        cases.push(("effect status mismatch", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        let next = bad.next_effect_seq;
+        bad.log
+            .iter_mut()
+            .flat_map(|entry| entry.effects.iter_mut())
+            .next()
+            .unwrap()
+            .id = format!("ef-{next}");
+        cases.push(("out-of-range effect id", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        let hash = "0000000000000000".to_string();
+        bad.log.last_mut().unwrap().state_hash = hash;
+        cases.push(("log state hash mismatch", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        bad.log.last_mut().unwrap().ts_ms = bad.clock_ms + 1;
+        cases.push(("log timestamp ahead of clock", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        bad.log.pop();
+        cases.push(("log missing current rev", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        bad.snapshots.remove(1);
+        cases.push(("non-contiguous snapshot history", bad));
+    }
+    {
+        let mut bad = checkpoint.clone();
+        let repeated = bad.undo_stack[0].clone();
+        while bad.undo_stack.len() <= MAX_UNDO_ENTRIES {
+            bad.undo_stack.push(repeated.clone());
+        }
+        cases.push(("undo stack exceeds bound", bad));
+    }
+
+    for (label, bad) in cases {
+        let error = target.restore_checkpoint(bad).unwrap_err();
+        assert_eq!(
+            error.code, "checkpoint/invalid",
+            "{label}: {}",
+            error.message
+        );
+        assert_eq!(target.state_hash(), before_hash, "{label}");
+        assert_eq!(target.rev(), before_rev, "{label}");
+        assert_eq!(target.clock_ms(), before_clock, "{label}");
+        assert_eq!(target.log(), before_log.as_slice(), "{label}");
+        assert_eq!(target.state(), before_state, "{label}");
+        assert_eq!(target.tree_json(), before_tree, "{label}");
+        assert_eq!(target.pending_timers(), before_timers, "{label}");
+        assert_eq!(target.undo_depth(), before_undo, "{label}");
+        assert_eq!(target.redo_depth(), before_redo, "{label}");
+        assert_eq!(target.taint_sources(), before_taint.as_slice(), "{label}");
+        assert_eq!(target.actor(), &before_actor, "{label}");
+        assert_eq!(target.principal(), &before_principal, "{label}");
+    }
+}
+
+#[test]
+fn from_checkpoint_defaults_ignore_file_claimed_capabilities() {
+    let mut original = admin_session();
+    original.invoke("bump", json!({ "n": 2 })).unwrap();
+    let checkpoint = original.export_checkpoint();
+
+    let mut safe = Session::from_checkpoint(checkpoint.clone(), HistoryApp::init).unwrap();
+    assert_eq!(safe.principal().id(), "checkpoint");
+    assert!(!safe.principal().has("bump"));
+    assert!(!safe.principal().has("*"));
+    assert_eq!(safe.actor().as_str(), "agent");
+    assert_eq!(safe.state()["history"]["count"], 2);
+    assert_eq!(safe.state_hash(), original.state_hash());
+    assert_eq!(
+        safe.invoke("bump", json!({ "n": 1 })).unwrap_err().code,
+        "forbidden"
+    );
+
+    let path = temp_file("safe-default");
+    original.save_checkpoint(&path).unwrap();
+    let mut from_file = Session::from_checkpoint_file(&path, HistoryApp::init).unwrap();
+    assert_eq!(from_file.principal().id(), "checkpoint");
+    assert_eq!(from_file.actor().as_str(), "agent");
+    assert_eq!(
+        from_file
+            .invoke("bump", json!({ "n": 1 }))
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+
+    let mut explicit = Session::from_checkpoint_with_principal(
+        checkpoint.clone(),
+        Actor::test(),
+        Principal::new("editor", ["bump"]),
+        HistoryApp::init,
+    )
+    .unwrap();
+    assert_eq!(explicit.principal().id(), "editor");
+    assert_eq!(explicit.actor().as_str(), "test");
+    assert_eq!(
+        explicit.invoke("bump", json!({ "n": 1 })).unwrap().result["count"],
+        3
+    );
+    assert_eq!(
+        explicit.invoke("schedule", json!({})).unwrap_err().code,
+        "forbidden"
+    );
+
+    let mut as_admin =
+        Session::from_checkpoint_as(checkpoint, Actor::user(), HistoryApp::init).unwrap();
+    assert_eq!(as_admin.actor().as_str(), "user");
+    assert!(as_admin.invoke("schedule", json!({ "after": 1 })).is_ok());
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn signal_chain_merges_all_handler_domain_deltas() {
+    let mut s = admin_session();
+    let report = s.invoke("delta_chain", json!({ "n": 2 })).unwrap();
+    assert_eq!(report.rev, 4);
+    assert_eq!(s.rev(), 4);
+    assert_eq!(s.state()["history"]["count"], 4);
+    assert_eq!(report.result, json!({ "delta_chain": 2 }));
+    assert_eq!(report.delta["steps"], json!(["root", 2, 1, 0]));
+    assert_eq!(report.delta["last_step"], json!(0));
+    assert_eq!(report.delta["root_only"], json!(true));
+
+    // Domain deltas can never overwrite runtime-owned tree diff keys.
+    let changed = report.delta["changed"].as_array().unwrap();
+    assert!(changed.iter().any(|id| id == "count"));
+    assert!(!changed.iter().any(|id| id == "hijack"));
+    let added = report.delta["added"].as_array().unwrap();
+    assert!(!added.iter().any(|id| id == "hijack"));
+
+    let observed = s.observe(Some(0)).unwrap();
+    assert_eq!(observed["rev"], 4);
+    assert!(observed["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id == "count"));
 }

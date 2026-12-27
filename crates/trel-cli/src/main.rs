@@ -9,6 +9,70 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
+/// Mirrors `trel_proto::MAX_CHECKPOINT_BYTES` (the CLI does not depend on `trel-proto`).
+const MAX_CLI_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
+/// Source text per chunk; leaves ample room for JSON escaping under the 1 MiB request line.
+const CLI_RESTORE_CHUNK_BYTES: usize = 64 * 1024;
+
+fn read_restore_text(path: &Path, max_bytes: usize) -> Result<String, (&'static str, String)> {
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        (
+            "checkpoint/io",
+            format!("cannot read checkpoint {}: {error}", path.display()),
+        )
+    })?;
+    if metadata.len() > max_bytes as u64 {
+        return Err((
+            "checkpoint/too-large",
+            format!(
+                "checkpoint {} is {} bytes (limit {max_bytes} bytes)",
+                path.display(),
+                metadata.len()
+            ),
+        ));
+    }
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        (
+            "checkpoint/io",
+            format!("cannot read checkpoint {}: {error}", path.display()),
+        )
+    })?;
+    if text.len() > max_bytes {
+        return Err((
+            "checkpoint/too-large",
+            format!(
+                "checkpoint {} exceeds the {max_bytes} byte limit",
+                path.display()
+            ),
+        ));
+    }
+    Ok(text)
+}
+
+/// Splits checkpoint text into chunks that never break a UTF-8 code point.
+fn split_restore_chunks(text: &str, chunk_bytes: usize) -> Vec<&str> {
+    let limit = chunk_bytes.max(1);
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while start < text.len() {
+        let mut end = start.saturating_add(limit).min(text.len());
+        while end > start && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == start {
+            end = start
+                + text[start..]
+                    .chars()
+                    .next()
+                    .map(char::len_utf8)
+                    .unwrap_or(0);
+        }
+        chunks.push(&text[start..end]);
+        start = end;
+    }
+    chunks
+}
+
 #[derive(Parser)]
 #[command(
     name = "trel",
@@ -588,36 +652,63 @@ fn run(cli: Cli) -> i32 {
             }
         }
         Command::Restore { file } => {
-            let text = match std::fs::read_to_string(&file) {
+            let text = match read_restore_text(&file, MAX_CLI_CHECKPOINT_BYTES) {
                 Ok(text) => text,
-                Err(error) => {
-                    client::emit_error(
-                        &json!({
-                            "code": "checkpoint/io",
-                            "message": format!("cannot read checkpoint {}: {error}", file.display()),
-                        }),
-                        pretty,
-                    );
+                Err((code, message)) => {
+                    client::emit_error(&json!({ "code": code, "message": message }), pretty);
                     return 1;
                 }
             };
-            let checkpoint: Value = match serde_json::from_str(&text) {
+            if let Err(error) = serde_json::from_str::<Value>(&text) {
+                client::emit_error(
+                    &json!({
+                        "code": "checkpoint/invalid",
+                        "message": format!("invalid checkpoint JSON in {}: {error}", file.display()),
+                    }),
+                    pretty,
+                );
+                return 1;
+            }
+            let begin = match session_call(
+                &project,
+                "restore_begin",
+                json!({ "total_bytes": text.len() }),
+                pretty,
+            ) {
                 Ok(value) => value,
-                Err(error) => {
-                    client::emit_error(
-                        &json!({
-                            "code": "checkpoint/invalid",
-                            "message": format!("invalid checkpoint JSON in {}: {error}", file.display()),
-                        }),
-                        pretty,
-                    );
-                    return 1;
-                }
+                Err(code) => return code,
             };
+            let Some(upload_id) = begin
+                .get("upload_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                client::emit_error(
+                    &json!({
+                        "code": "protocol/invalid-response",
+                        "message": "restore_begin response is missing `upload_id`",
+                    }),
+                    pretty,
+                );
+                return 1;
+            };
+            for chunk in split_restore_chunks(&text, CLI_RESTORE_CHUNK_BYTES) {
+                if let Err(code) = session_call(
+                    &project,
+                    "restore_chunk",
+                    json!({ "upload_id": upload_id, "data": chunk }),
+                    pretty,
+                ) {
+                    // Best-effort cleanup of the partial upload on the session.
+                    let _ =
+                        client::rpc(&project, "restore_abort", json!({ "upload_id": upload_id }));
+                    return code;
+                }
+            }
             match session_call(
                 &project,
-                "restore",
-                json!({ "checkpoint": checkpoint }),
+                "restore_commit",
+                json!({ "upload_id": upload_id }),
                 pretty,
             ) {
                 Ok(payload) => {
@@ -1867,5 +1958,59 @@ mod preview_protocol_tests {
             ok_value,
             json!({ "ok": true, "result": null, "observation": null, "html": null })
         );
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::{read_restore_text, split_restore_chunks};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "trel-restore-{tag}-{}-{nanos}.json",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn restore_chunks_reassemble_exactly_across_utf8_boundaries() {
+        let text = format!(
+            "{{\"title\":\"{}\",\"emoji\":\"🙂🙃\",\"n\":12345}}",
+            "任务".repeat(40)
+        );
+        for limit in [1usize, 2, 3, 4, 5, 7, 16, 64, 1 << 20] {
+            let chunks = split_restore_chunks(&text, limit);
+            assert!(!chunks.is_empty());
+            assert_eq!(chunks.concat(), text, "limit {limit}");
+            for chunk in &chunks {
+                assert!(!chunk.is_empty());
+                // Slicing only at char boundaries keeps every chunk valid UTF-8; only a
+                // single multi-byte code point can exceed a tiny byte limit.
+                assert!(chunk.len() <= limit.max(4), "limit {limit}");
+            }
+        }
+        assert!(split_restore_chunks("", 16).is_empty());
+    }
+
+    #[test]
+    fn restore_file_reader_bounds_size_and_reports_io_errors() {
+        let path = temp_path("bounded");
+        let content = "{\"ok\":true}";
+        std::fs::write(&path, content).unwrap();
+        assert_eq!(read_restore_text(&path, content.len()).unwrap(), content);
+        let (code, message) = read_restore_text(&path, content.len() - 1).unwrap_err();
+        assert_eq!(code, "checkpoint/too-large");
+        assert!(message.contains("limit"));
+        let _ = std::fs::remove_file(&path);
+
+        let missing = temp_path("missing");
+        let (code, message) = read_restore_text(&missing, 1024).unwrap_err();
+        assert_eq!(code, "checkpoint/io");
+        assert!(message.contains("cannot read checkpoint"));
     }
 }

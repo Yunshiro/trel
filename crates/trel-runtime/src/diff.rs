@@ -112,14 +112,67 @@ pub fn tree_diff(before: &SemanticTree, after: &SemanticTree) -> Value {
     json!({ "added": added, "removed": removed, "changed": changed })
 }
 
+/// Tree-owned keys that application domain deltas may never replace.
+const TREE_DELTA_KEYS: [&str; 3] = ["added", "removed", "changed"];
+
+fn is_tree_delta_key(key: &str) -> bool {
+    TREE_DELTA_KEYS.contains(&key)
+}
+
+/// Merges two values for the same domain-delta key: arrays append in order, every other
+/// value (objects, scalars, mixed types) is replaced by the later value.
+fn merge_domain_value(existing: Option<Value>, incoming: Value) -> Value {
+    match (existing, incoming) {
+        (Some(Value::Array(mut left)), Value::Array(right)) => {
+            left.extend(right);
+            Value::Array(left)
+        }
+        (_, incoming) => incoming,
+    }
+}
+
 /// Merges an application-provided domain delta (e.g. `rows_added`) into the generic tree delta.
+///
+/// The tree delta owns `added`, `removed` and `changed`; those keys in `extra` are ignored so
+/// application deltas can never overwrite semantic-tree changes. Other keys append same-name
+/// arrays and let later scalar/object values win.
 pub fn merge_delta(mut tree_delta: Value, extra: Option<Value>) -> Value {
     if let (Some(map), Some(Value::Object(extra))) = (tree_delta.as_object_mut(), extra) {
         for (k, v) in extra {
-            map.insert(k, v);
+            if is_tree_delta_key(&k) {
+                continue;
+            }
+            let merged = merge_domain_value(map.remove(&k), v);
+            map.insert(k, merged);
         }
     }
     tree_delta
+}
+
+/// Merges domain deltas from consecutive transitions in a signal chain.
+///
+/// Object keys merge with the same rules as [`merge_delta`]: `added`, `removed` and `changed`
+/// are discarded, same-name arrays append in hop order and all other same-name values are
+/// overwritten by the later hop. Non-object deltas are ignored in favor of object deltas.
+pub fn merge_domain_deltas(base: Option<Value>, next: Option<Value>) -> Option<Value> {
+    match (base, next) {
+        (base, None) => base,
+        (None, Some(next)) => Some(next),
+        (Some(base), Some(next)) => match (base, next) {
+            (Value::Object(mut left), Value::Object(right)) => {
+                for (k, v) in right {
+                    if is_tree_delta_key(&k) {
+                        continue;
+                    }
+                    let merged = merge_domain_value(left.remove(&k), v);
+                    left.insert(k, merged);
+                }
+                Some(Value::Object(left))
+            }
+            (Value::Object(left), _) => Some(Value::Object(left)),
+            (other, _) => Some(other),
+        },
+    }
 }
 
 /// Rough token estimate: serialized bytes / 4, rounded up.

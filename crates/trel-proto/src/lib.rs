@@ -79,6 +79,16 @@ enum DispatchOut {
 
 #[cfg_attr(not(unix), allow(dead_code))]
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+/// Largest checkpoint accepted by chunked restore (`restore_begin` total bytes).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub const MAX_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
+/// Largest text chunk accepted by one `restore_chunk` call. Even with JSON escaping a
+/// valid request line stays well below the 1 MiB line limit.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub const MAX_RESTORE_CHUNK_BYTES: usize = 128 * 1024;
+/// A partial chunked restore is discarded after this much inactivity.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub const RESTORE_UPLOAD_IDLE_MS: u64 = 60_000;
 #[cfg(unix)]
 const IDLE_TIMEOUT_SECS: u64 = 30;
 
@@ -124,6 +134,144 @@ fn read_line_bounded<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Resul
         reader.consume(chunk_len);
         if found {
             return Ok(Some(out));
+        }
+    }
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug)]
+struct StagedRestore {
+    id: String,
+    total_bytes: usize,
+    data: String,
+    updated_at_ms: u64,
+}
+
+/// Single-slot, bounded staging area for chunked checkpoint uploads. All protocol
+/// connections for a session share one staging instance on the session thread.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Default)]
+struct RestoreStaging {
+    next_id: u64,
+    upload: Option<StagedRestore>,
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn restore_upload_not_found() -> UserError {
+    UserError::new(
+        "protocol/upload-not-found",
+        "unknown, expired or already completed restore upload",
+    )
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+impl RestoreStaging {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn expire(&mut self, now_ms: u64) {
+        if let Some(upload) = &self.upload {
+            if now_ms.saturating_sub(upload.updated_at_ms) >= RESTORE_UPLOAD_IDLE_MS {
+                self.upload = None;
+            }
+        }
+    }
+
+    fn begin(&mut self, now_ms: u64, total_bytes: usize) -> Result<String, UserError> {
+        self.expire(now_ms);
+        if total_bytes > MAX_CHECKPOINT_BYTES {
+            return Err(UserError::new(
+                "protocol/request-too-large",
+                format!("checkpoint exceeds the {MAX_CHECKPOINT_BYTES} byte restore limit"),
+            )
+            .with_details(json!({
+                "limit": MAX_CHECKPOINT_BYTES,
+                "actual": total_bytes,
+            })));
+        }
+        self.next_id += 1;
+        let id = format!("restore-{}", self.next_id);
+        // Replacing any in-progress upload bounds staging to one buffer and cleans up
+        // interrupted uploads as soon as a new one starts.
+        self.upload = Some(StagedRestore {
+            id: id.clone(),
+            total_bytes,
+            data: String::new(),
+            updated_at_ms: now_ms,
+        });
+        Ok(id)
+    }
+
+    fn append(&mut self, now_ms: u64, id: &str, data: &str) -> Result<usize, UserError> {
+        self.expire(now_ms);
+        if data.len() > MAX_RESTORE_CHUNK_BYTES {
+            return Err(UserError::new(
+                "protocol/request-too-large",
+                format!("restore chunk exceeds the {MAX_RESTORE_CHUNK_BYTES} byte limit"),
+            )
+            .with_details(json!({
+                "limit": MAX_RESTORE_CHUNK_BYTES,
+                "actual": data.len(),
+            })));
+        }
+        let declared_total = {
+            let Some(upload) = self.upload.as_mut().filter(|upload| upload.id == id) else {
+                return Err(restore_upload_not_found());
+            };
+            let overflow = upload
+                .data
+                .len()
+                .checked_add(data.len())
+                .map(|len| len > upload.total_bytes)
+                .unwrap_or(true);
+            if !overflow {
+                upload.data.push_str(data);
+                upload.updated_at_ms = now_ms;
+                return Ok(upload.data.len());
+            }
+            upload.total_bytes
+        };
+        self.upload = None;
+        Err(UserError::new(
+            "protocol/request-too-large",
+            "restore upload exceeds its declared total_bytes",
+        )
+        .with_details(json!({
+            "limit": MAX_CHECKPOINT_BYTES,
+            "total_bytes": declared_total,
+        })))
+    }
+
+    /// Removes and returns a completed upload; fails if it is incomplete or unknown.
+    fn take_for_commit(&mut self, now_ms: u64, id: &str) -> Result<String, UserError> {
+        self.expire(now_ms);
+        match self.upload.as_ref() {
+            Some(upload) if upload.id == id => {}
+            _ => return Err(restore_upload_not_found()),
+        }
+        let upload = self.upload.take().expect("checked upload");
+        if upload.data.len() != upload.total_bytes {
+            return Err(UserError::new(
+                "checkpoint/invalid",
+                format!(
+                    "restore upload has {} bytes but declared {} total_bytes",
+                    upload.data.len(),
+                    upload.total_bytes
+                ),
+            ));
+        }
+        Ok(upload.data)
+    }
+
+    fn abort(&mut self, now_ms: u64, id: &str) -> Result<(), UserError> {
+        self.expire(now_ms);
+        match self.upload.as_ref() {
+            Some(upload) if upload.id == id => {
+                self.upload = None;
+                Ok(())
+            }
+            _ => Err(restore_upload_not_found()),
         }
     }
 }
@@ -254,8 +402,21 @@ fn serve_unix<A: App>(mut session: Session<A>, socket_path: &str, token: &str) {
         }
     });
 
-    while let Ok(job) = job_rx.recv() {
-        let (response, should_shutdown) = handle_line(&mut session, token, &job.line);
+    let mut staging = RestoreStaging::new();
+    let clock_start = std::time::Instant::now();
+    let elapsed_ms = || clock_start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    loop {
+        let job = match job_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(job) => job,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Drop expired partial uploads even while the session is idle.
+                staging.expire(elapsed_ms());
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let (response, should_shutdown) =
+            handle_line_with_staging(&mut session, token, &job.line, &mut staging, elapsed_ms());
         let text = serde_json::to_string(&response).unwrap_or_else(|_| {
             "{\"ok\":false,\"error\":{\"code\":\"internal\",\"message\":\"failed to serialize response\"}}"
                 .into()
@@ -289,8 +450,20 @@ fn error_response(id: Value, error: UserError) -> Value {
     json!({ "id": id, "ok": false, "error": error })
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(test)]
 fn handle_line<A: App>(session: &mut Session<A>, token: &str, line: &str) -> (Value, bool) {
+    let mut staging = RestoreStaging::new();
+    handle_line_with_staging(session, token, line, &mut staging, 0)
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn handle_line_with_staging<A: App>(
+    session: &mut Session<A>,
+    token: &str,
+    line: &str,
+    staging: &mut RestoreStaging,
+    now_ms: u64,
+) -> (Value, bool) {
     let request: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(error) => {
@@ -314,9 +487,10 @@ fn handle_line<A: App>(session: &mut Session<A>, token: &str, line: &str) -> (Va
             false,
         );
     }
+    staging.expire(now_ms);
     let method = request.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-    match dispatch(session, method, &params) {
+    match dispatch(session, method, &params, staging, now_ms) {
         Ok(DispatchOut::Reply(result)) => {
             let mut map = Map::new();
             map.insert("id".into(), id);
@@ -354,6 +528,8 @@ fn dispatch<A: App>(
     session: &mut Session<A>,
     method: &str,
     params: &Value,
+    staging: &mut RestoreStaging,
+    now_ms: u64,
 ) -> Result<DispatchOut, UserError> {
     match method {
         "describe" => Ok(DispatchOut::Reply(
@@ -489,6 +665,53 @@ fn dispatch<A: App>(
                 "state_hash": session.state_hash(),
             })))
         }
+        "restore_begin" => {
+            let total_bytes = params
+                .get("total_bytes")
+                .and_then(|value| value.as_u64())
+                .ok_or_else(|| {
+                    UserError::invalid_input("missing `total_bytes`").with_field("total_bytes")
+                })?;
+            let total_bytes = usize::try_from(total_bytes).unwrap_or(usize::MAX);
+            let upload_id = staging.begin(now_ms, total_bytes)?;
+            Ok(DispatchOut::Reply(json!({
+                "upload_id": upload_id,
+                "max_bytes": MAX_CHECKPOINT_BYTES,
+                "max_chunk_bytes": MAX_RESTORE_CHUNK_BYTES,
+                "idle_timeout_ms": RESTORE_UPLOAD_IDLE_MS,
+            })))
+        }
+        "restore_chunk" => {
+            let upload_id = str_param(params, "upload_id")?;
+            let data = str_param(params, "data")?;
+            let received_bytes = staging.append(now_ms, upload_id, data)?;
+            Ok(DispatchOut::Reply(json!({
+                "upload_id": upload_id,
+                "received_bytes": received_bytes,
+            })))
+        }
+        "restore_commit" => {
+            let upload_id = str_param(params, "upload_id")?;
+            let text = staging.take_for_commit(now_ms, upload_id)?;
+            let checkpoint: trel_runtime::SessionCheckpoint =
+                serde_json::from_str(&text).map_err(|error| {
+                    UserError::new("checkpoint/invalid", format!("invalid checkpoint: {error}"))
+                })?;
+            session.restore_checkpoint(checkpoint)?;
+            Ok(DispatchOut::Reply(json!({
+                "ok": true,
+                "rev": session.rev(),
+                "state_hash": session.state_hash(),
+            })))
+        }
+        "restore_abort" => {
+            let upload_id = str_param(params, "upload_id")?;
+            staging.abort(now_ms, upload_id)?;
+            Ok(DispatchOut::Reply(json!({
+                "aborted": true,
+                "upload_id": upload_id,
+            })))
+        }
         "shutdown" => Ok(DispatchOut::Shutdown(json!({ "bye": true }))),
         other => Err(UserError::new(
             "protocol/unknown-method",
@@ -499,7 +722,10 @@ fn dispatch<A: App>(
 
 #[cfg(test)]
 mod tests {
-    use super::{handle_line, read_line_bounded};
+    use super::{
+        handle_line, handle_line_with_staging, read_line_bounded, RestoreStaging,
+        MAX_CHECKPOINT_BYTES, MAX_REQUEST_BYTES, MAX_RESTORE_CHUNK_BYTES, RESTORE_UPLOAD_IDLE_MS,
+    };
     use serde_json::{json, Value};
     use std::io::Cursor;
     use trel_core::*;
@@ -683,6 +909,13 @@ mod tests {
         let cases = [
             ("checkpoint", json!({})),
             ("restore", json!({ "checkpoint": {} })),
+            ("restore_begin", json!({ "total_bytes": 16 })),
+            (
+                "restore_chunk",
+                json!({ "upload_id": "restore-1", "data": "x" }),
+            ),
+            ("restore_commit", json!({ "upload_id": "restore-1" })),
+            ("restore_abort", json!({ "upload_id": "restore-1" })),
             ("signal", json!({ "name": "ping" })),
             ("redo", json!({})),
         ];
@@ -871,6 +1104,529 @@ mod tests {
         let (response, _) = call(&mut session, "secret", "missing", json!({}));
         assert_eq!(response["ok"], false);
         assert_eq!(response["error"]["code"], "protocol/unknown-method");
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct BigApp {
+        blob: String,
+    }
+
+    impl BigApp {
+        fn new() -> Self {
+            Self {
+                blob: String::new(),
+            }
+        }
+    }
+
+    impl App for BigApp {
+        fn name(&self) -> &'static str {
+            "Big"
+        }
+
+        fn view(&self) -> SemanticTree {
+            SemanticTree::new(Node::new("app", Role::Window, "Big").child(
+                Node::new("length", Role::Text, "Blob length").value(self.blob.len().to_string()),
+            ))
+        }
+
+        fn describe(&self) -> Value {
+            json!({
+                "screen": "Big",
+                "state": { "length": self.blob.len() }
+            })
+        }
+
+        fn state(&self) -> Value {
+            json!({ "big": { "blob": self.blob } })
+        }
+
+        fn snapshot(&self) -> Value {
+            json!({ "blob": self.blob })
+        }
+
+        fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
+            self.blob = snapshot
+                .get("blob")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| UserError::internal("snapshot missing blob"))?
+                .to_string();
+            Ok(())
+        }
+
+        fn capabilities(&self) -> Vec<IntentSpec> {
+            vec![IntentSpec::new("set_blob", "Set blob", "Replace the blob.")
+                .schema(json!({
+                    "type": "object",
+                    "properties": { "blob": { "type": "string" } },
+                    "required": ["blob"],
+                    "additionalProperties": false
+                }))
+                .undoable(true)]
+        }
+
+        fn invoke(
+            &mut self,
+            intent: &str,
+            input: Value,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            if intent == "set_blob" {
+                self.blob = input["blob"].as_str().unwrap_or("").to_string();
+                Ok(TransitionOutcome::ok(json!({ "length": self.blob.len() })).undoable(true))
+            } else {
+                Err(UserError::unknown_intent(intent))
+            }
+        }
+
+        fn act(
+            &mut self,
+            node: &str,
+            action: Action,
+            _arg: Option<&str>,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            Err(UserError::action_not_allowed(node, action, &[]))
+        }
+
+        fn on_event(
+            &mut self,
+            _event: HostEvent,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            Ok(TransitionOutcome::unit())
+        }
+    }
+
+    fn call_with_staging<A: App>(
+        session: &mut Session<A>,
+        token: &str,
+        method: &str,
+        params: Value,
+        staging: &mut RestoreStaging,
+        now_ms: u64,
+    ) -> Value {
+        let request = json!({
+            "id": 1,
+            "token": token,
+            "method": method,
+            "params": params,
+        });
+        handle_line_with_staging(session, "secret", &request.to_string(), staging, now_ms).0
+    }
+
+    fn split_utf8_chunks(text: &str, limit: usize) -> Vec<&str> {
+        let mut chunks = Vec::new();
+        let mut start = 0usize;
+        while start < text.len() {
+            let mut end = start.saturating_add(limit).min(text.len());
+            while end > start && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            if end == start {
+                end += text[start..]
+                    .chars()
+                    .next()
+                    .map(char::len_utf8)
+                    .unwrap_or(0);
+            }
+            chunks.push(&text[start..end]);
+            start = end;
+        }
+        chunks
+    }
+
+    fn upload_checkpoint_text<A: App>(
+        session: &mut Session<A>,
+        staging: &mut RestoreStaging,
+        text: &str,
+        now_ms: u64,
+    ) -> Value {
+        let begin = call_with_staging(
+            session,
+            "secret",
+            "restore_begin",
+            json!({ "total_bytes": text.len() }),
+            staging,
+            now_ms,
+        );
+        assert_eq!(begin["ok"], true, "{begin}");
+        let upload_id = begin["result"]["upload_id"]
+            .as_str()
+            .expect("upload_id")
+            .to_string();
+        for (index, chunk) in split_utf8_chunks(text, MAX_RESTORE_CHUNK_BYTES)
+            .into_iter()
+            .enumerate()
+        {
+            let response = call_with_staging(
+                session,
+                "secret",
+                "restore_chunk",
+                json!({ "upload_id": upload_id, "data": chunk }),
+                staging,
+                now_ms + index as u64 + 1,
+            );
+            assert_eq!(response["ok"], true, "{response}");
+        }
+        call_with_staging(
+            session,
+            "secret",
+            "restore_commit",
+            json!({ "upload_id": upload_id }),
+            staging,
+            now_ms + 10_000,
+        )
+    }
+
+    #[test]
+    fn chunked_restore_roundtrips_large_checkpoint_over_bounded_requests() {
+        let blob = "x".repeat(1_100_000);
+        let mut original = Session::launch_as(7, Actor::test(), |_| BigApp::new());
+        original
+            .invoke("set_blob", json!({ "blob": blob }))
+            .unwrap();
+        let checkpoint = original.export_checkpoint();
+        let text = serde_json::to_string(&checkpoint).unwrap();
+        assert!(
+            text.len() > MAX_REQUEST_BYTES,
+            "checkpoint must exceed the 1 MiB line limit to exercise chunking"
+        );
+        let chunks = split_utf8_chunks(&text, MAX_RESTORE_CHUNK_BYTES);
+        assert!(chunks.len() > 1);
+
+        let mut target = Session::launch_as(7, Actor::test(), |_| BigApp::new());
+        let mut staging = RestoreStaging::new();
+        let begin = call_with_staging(
+            &mut target,
+            "secret",
+            "restore_begin",
+            json!({ "total_bytes": text.len() }),
+            &mut staging,
+            0,
+        );
+        assert_eq!(begin["ok"], true, "{begin}");
+        let upload_id = begin["result"]["upload_id"].as_str().unwrap().to_string();
+        for (index, chunk) in chunks.iter().enumerate() {
+            let request = json!({
+                "id": 1,
+                "token": "secret",
+                "method": "restore_chunk",
+                "params": { "upload_id": upload_id, "data": chunk },
+            });
+            let line = request.to_string();
+            assert!(
+                line.len() <= MAX_REQUEST_BYTES,
+                "chunk request line {} exceeds {MAX_REQUEST_BYTES}",
+                line.len()
+            );
+            let (response, _) = handle_line_with_staging(
+                &mut target,
+                "secret",
+                &line,
+                &mut staging,
+                index as u64 + 1,
+            );
+            assert_eq!(response["ok"], true, "{response}");
+        }
+        let commit = call_with_staging(
+            &mut target,
+            "secret",
+            "restore_commit",
+            json!({ "upload_id": upload_id }),
+            &mut staging,
+            10_000,
+        );
+        assert_eq!(commit["ok"], true, "{commit}");
+        assert_eq!(commit["result"]["rev"], original.rev());
+        assert_eq!(commit["result"]["state_hash"], original.state_hash());
+        assert_eq!(target.state(), original.state());
+        assert_eq!(target.state_hash(), original.state_hash());
+        assert_eq!(target.tree_json(), original.tree_json());
+        assert_eq!(target.log(), original.log());
+
+        // The upload was consumed; a second commit with the same id fails cleanly.
+        let again = call_with_staging(
+            &mut target,
+            "secret",
+            "restore_commit",
+            json!({ "upload_id": upload_id }),
+            &mut staging,
+            10_001,
+        );
+        assert_eq!(again["ok"], false);
+        assert_eq!(again["error"]["code"], "protocol/upload-not-found");
+    }
+
+    #[test]
+    fn chunked_restore_validates_limits_cleanup_tokens_and_identity() {
+        let mut session = proto_session();
+        let before_hash = session.state_hash().to_string();
+        let mut staging = RestoreStaging::new();
+
+        // Oversized declared total is rejected before creating staging.
+        let too_big = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_begin",
+            json!({ "total_bytes": MAX_CHECKPOINT_BYTES + 1 }),
+            &mut staging,
+            0,
+        );
+        assert_eq!(too_big["ok"], false);
+        assert_eq!(too_big["error"]["code"], "protocol/request-too-large");
+        let missing = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_commit",
+            json!({ "upload_id": "restore-1" }),
+            &mut staging,
+            0,
+        );
+        assert_eq!(missing["error"]["code"], "protocol/upload-not-found");
+
+        // Over-limit chunks are rejected while the active upload stays usable.
+        let begin = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_begin",
+            json!({ "total_bytes": 4 }),
+            &mut staging,
+            0,
+        );
+        let id = begin["result"]["upload_id"].as_str().unwrap().to_string();
+        let ok = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": id, "data": "ab" }),
+            &mut staging,
+            1,
+        );
+        assert_eq!(ok["result"]["received_bytes"], 2);
+        let over_chunk = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": id, "data": "x".repeat(MAX_RESTORE_CHUNK_BYTES + 1) }),
+            &mut staging,
+            2,
+        );
+        assert_eq!(over_chunk["error"]["code"], "protocol/request-too-large");
+        let rest = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": id, "data": "cd" }),
+            &mut staging,
+            3,
+        );
+        assert_eq!(rest["result"]["received_bytes"], 4);
+        // Commit parses the staged text; invalid JSON fails and clears the upload.
+        let bad_commit = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_commit",
+            json!({ "upload_id": id }),
+            &mut staging,
+            4,
+        );
+        assert_eq!(bad_commit["error"]["code"], "checkpoint/invalid");
+        let after_bad = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_commit",
+            json!({ "upload_id": id }),
+            &mut staging,
+            5,
+        );
+        assert_eq!(after_bad["error"]["code"], "protocol/upload-not-found");
+
+        // Upload overflow clears the staged buffer.
+        let begin = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_begin",
+            json!({ "total_bytes": 3 }),
+            &mut staging,
+            10,
+        );
+        let id = begin["result"]["upload_id"].as_str().unwrap().to_string();
+        let overflow = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": id, "data": "abcd" }),
+            &mut staging,
+            11,
+        );
+        assert_eq!(overflow["error"]["code"], "protocol/request-too-large");
+        let gone = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": id, "data": "a" }),
+            &mut staging,
+            12,
+        );
+        assert_eq!(gone["error"]["code"], "protocol/upload-not-found");
+
+        // Abort and idle expiry both discard partial uploads.
+        let begin = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_begin",
+            json!({ "total_bytes": 8 }),
+            &mut staging,
+            20,
+        );
+        let id = begin["result"]["upload_id"].as_str().unwrap().to_string();
+        let partial = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": id, "data": "abc" }),
+            &mut staging,
+            21,
+        );
+        assert_eq!(partial["ok"], true);
+        let abort = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_abort",
+            json!({ "upload_id": id }),
+            &mut staging,
+            22,
+        );
+        assert_eq!(abort["ok"], true);
+
+        let begin = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_begin",
+            json!({ "total_bytes": 8 }),
+            &mut staging,
+            30,
+        );
+        let id = begin["result"]["upload_id"].as_str().unwrap().to_string();
+        let partial = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": id, "data": "abc" }),
+            &mut staging,
+            31,
+        );
+        assert_eq!(partial["ok"], true);
+        let expired = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": id, "data": "d" }),
+            &mut staging,
+            31 + RESTORE_UPLOAD_IDLE_MS,
+        );
+        assert_eq!(expired["error"]["code"], "protocol/upload-not-found");
+
+        // A new begin replaces the previous partial upload.
+        let first = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_begin",
+            json!({ "total_bytes": 8 }),
+            &mut staging,
+            100,
+        );
+        let first_id = first["result"]["upload_id"].as_str().unwrap().to_string();
+        call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": first_id, "data": "ab" }),
+            &mut staging,
+            101,
+        );
+        let second = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_begin",
+            json!({ "total_bytes": 8 }),
+            &mut staging,
+            102,
+        );
+        let second_id = second["result"]["upload_id"].as_str().unwrap().to_string();
+        let stale = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_chunk",
+            json!({ "upload_id": first_id, "data": "cd" }),
+            &mut staging,
+            103,
+        );
+        assert_eq!(stale["error"]["code"], "protocol/upload-not-found");
+
+        // Wrong/missing tokens cannot touch the staged upload or session state.
+        let wrong_token = json!({
+            "id": 7,
+            "token": "wrong",
+            "method": "restore_chunk",
+            "params": { "upload_id": second_id, "data": "zz" },
+        });
+        let (denied, _) = handle_line_with_staging(
+            &mut session,
+            "secret",
+            &wrong_token.to_string(),
+            &mut staging,
+            104,
+        );
+        assert_eq!(denied["error"]["code"], "protocol/unauthorized");
+        let no_token = json!({
+            "id": 8,
+            "method": "restore_abort",
+            "params": { "upload_id": second_id },
+        });
+        let (denied, _) = handle_line_with_staging(
+            &mut session,
+            "secret",
+            &no_token.to_string(),
+            &mut staging,
+            104,
+        );
+        assert_eq!(denied["error"]["code"], "protocol/unauthorized");
+        let still_usable = call_with_staging(
+            &mut session,
+            "secret",
+            "restore_abort",
+            json!({ "upload_id": second_id }),
+            &mut staging,
+            105,
+        );
+        assert_eq!(still_usable["ok"], true);
+        assert_eq!(session.state_hash(), before_hash);
+        assert_eq!(session.rev(), 0);
+        assert!(session.log().is_empty());
+
+        // Chunked restore reuses the safe restore path: target identity and taint win.
+        let mut original = proto_session();
+        original.invoke("inc", json!({})).unwrap();
+        let text = serde_json::to_string(&original.export_checkpoint()).unwrap();
+        let restricted_principal = Principal::new("restricted", Vec::<String>::new());
+        let mut target =
+            Session::launch_with_principal(7, Actor::user(), restricted_principal.clone(), |_| {
+                ProtoApp::new()
+            });
+        target.mark_tainted("protocol-secret");
+        let mut staging = RestoreStaging::new();
+        let commit = upload_checkpoint_text(&mut target, &mut staging, &text, 0);
+        assert_eq!(commit["ok"], true, "{commit}");
+        assert_eq!(target.principal(), &restricted_principal);
+        assert_eq!(target.actor().as_str(), "user");
+        assert_eq!(target.taint_sources(), &["protocol-secret"]);
+        assert_eq!(target.state()["proto"]["count"], 1);
+        assert_eq!(
+            target.invoke("inc", json!({})).unwrap_err().code,
+            "forbidden"
+        );
     }
 
     #[test]
