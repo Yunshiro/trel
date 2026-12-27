@@ -218,6 +218,96 @@ fn missing_handler_falls_back_to_generated_cleaner() {
     assert!(tasks.contains("super::types::default_clean_draft(draft, cx)"));
 }
 
+fn rewrite_once(source: &str, from: &str, to: &str) -> String {
+    assert!(source.contains(from), "missing spec snippet: {from}");
+    source.replacen(from, to, 1)
+}
+
+fn tasks_spec_with_undoable(create: Option<bool>, delete: Option<bool>) -> String {
+    let mut source = tasks_spec();
+    let create_header = "confirm  = \"never\"\n";
+    let create_tail = "\nhandler  = \"rules::clean_draft\"\n\n[patterns.Tasks.intents.edit]";
+    let create_value = match create {
+        Some(true) => format!("{create_header}undoable = true{create_tail}"),
+        Some(false) => format!("{create_header}undoable = false{create_tail}"),
+        None => format!("{create_header}{create_tail}"),
+    };
+    source = rewrite_once(
+        &source,
+        &format!("{create_header}undoable = true{create_tail}"),
+        &create_value,
+    );
+    let delete_from = "confirm  = \"always\"\nundoable = true\n\n[patterns.Tasks.intents.complete]";
+    let delete_to = match delete {
+        Some(false) => {
+            "confirm  = \"always\"\nundoable = false\n\n[patterns.Tasks.intents.complete]"
+        }
+        Some(true) => delete_from,
+        None => "confirm  = \"always\"\n\n[patterns.Tasks.intents.complete]",
+    };
+    rewrite_once(&source, delete_from, delete_to)
+}
+
+#[test]
+fn non_undoable_create_and_delete_generate_no_unconditional_undo_or_redo() {
+    for source in [
+        tasks_spec_with_undoable(Some(false), Some(false)),
+        tasks_spec_with_undoable(None, None),
+    ] {
+        let spec =
+            parse_str(&source, "app.toml").expect("non-undoable create/delete spec is valid");
+        assert!(!spec.intent("Tasks", "create").unwrap().undoable);
+        assert!(!spec.intent("Tasks", "delete").unwrap().undoable);
+        let first = generate(&spec, "tasks_app").unwrap();
+        let second = generate(&spec, "tasks_app").unwrap();
+        assert_eq!(
+            first.files, second.files,
+            "generation must be deterministic"
+        );
+
+        let tests = &first.files["tests/generated_tasks.rs"];
+        assert!(tests.contains("fn generated_create_without_undo_frame()"));
+        assert!(tests.contains("fn generated_delete_effect_without_undo()"));
+        assert!(!tests.contains("fn generated_create_and_undo()"));
+        assert!(!tests.contains("fn generated_delete_effect_and_undo()"));
+        assert!(!tests.contains("fn generated_redo_after_undo_restores_created_row()"));
+        assert!(!tests.contains("app.undo()"));
+        assert!(!tests.contains("app.redo()"));
+
+        let manifest: serde_json::Value =
+            serde_json::from_str(&first.files["src/generated/capabilities.json"]).unwrap();
+        let intents = manifest["intents"].as_array().unwrap();
+        assert_eq!(intents[0]["name"], "tasks_create");
+        assert_eq!(intents[0]["undoable"], false);
+        assert_eq!(intents[3]["name"], "tasks_delete");
+        assert_eq!(intents[3]["undoable"], false);
+    }
+}
+
+#[test]
+fn generated_undo_and_redo_assertions_follow_each_intent_undoable_flag() {
+    // Non-undoable create with undoable delete.
+    let source = tasks_spec_with_undoable(Some(false), Some(true));
+    let spec = parse_str(&source, "app.toml").unwrap();
+    let tests = &generate(&spec, "tasks_app").unwrap().files["tests/generated_tasks.rs"];
+    assert!(tests.contains("fn generated_create_without_undo_frame()"));
+    assert!(!tests.contains("fn generated_create_and_undo()"));
+    assert!(!tests.contains("fn generated_redo_after_undo_restores_created_row()"));
+    assert!(tests.contains("fn generated_delete_effect_and_undo()"));
+    assert_eq!(tests.matches("app.undo()").count(), 1);
+
+    // Undoable create with non-undoable delete.
+    let source = tasks_spec_with_undoable(Some(true), Some(false));
+    let spec = parse_str(&source, "app.toml").unwrap();
+    let tests = &generate(&spec, "tasks_app").unwrap().files["tests/generated_tasks.rs"];
+    assert!(tests.contains("fn generated_create_and_undo()"));
+    assert!(tests.contains("fn generated_redo_after_undo_restores_created_row()"));
+    assert!(!tests.contains("fn generated_create_without_undo_frame()"));
+    assert!(tests.contains("fn generated_delete_effect_without_undo()"));
+    assert!(!tests.contains("fn generated_delete_effect_and_undo()"));
+    assert_eq!(tests.matches("app.redo()").count(), 1);
+}
+
 #[test]
 fn complete_intent_requires_a_bool_column() {
     let stripped = tasks_spec().replace(

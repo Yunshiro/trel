@@ -35,9 +35,10 @@ All notable changes to this project are documented in this file.
   revisions, log and undo/redo stacks to their pre-`wait` values and return the
   original error, so a failed timer is not lost and can be retried.
 - Signal chains merge every handler's domain delta (including the final
-  non-signalling hop) into `OpReport.delta`: same-name arrays append in hop
-  order, later values override other same-name keys, and application deltas can
-  never overwrite tree-owned `added`/`removed`/`changed`.
+  non-signalling hop) into `OpReport.delta`: object deltas merge across hops,
+  non-object deltas (such as `null` or arrays) are ignored, same-name arrays
+  append in hop order, later values override other same-name keys, and
+  application deltas can never overwrite tree-owned `added`/`removed`/`changed`.
 - Host signals: `Effect::Signal { name, payload }` and
   `HostEvent::Signal { name, payload }`. Signal effects are logged
   (`status: "dispatched"`) and relayed within the same command chain, each hop
@@ -276,6 +277,21 @@ All notable changes to this project are documented in this file.
   message instead of failing to compile.
 
 ### Fixed
+- Signal-chain domain delta merging now skips non-object deltas (including
+  `null` and arrays) instead of letting an earlier non-object delta swallow
+  later object deltas such as `rows_added`; the merged object is `None` when
+  no hop supplies an object delta.
+- Generated pattern tests now follow each create/delete intent's `undoable`
+  flag: non-undoable intents verify the effect and absence of an undo frame
+  without calling `undo()`/`redo()`, so valid specs with `undoable = false` or
+  omitted `undoable` generate passing tests. Existing example output for
+  undoable intents is unchanged.
+- `trel explain` now covers `runtime/timer-loop`, `protocol/invalid-response`
+  and the other runtime/protocol/checkpoint error codes, and the
+  `checkpoint/invalid` wording now states that identity is preserved while
+  checkpoint and restored-frame taint are merged (union, deduplicated) into the
+  receiving session's existing taint so restore or later undo/redo cannot clear
+  it.
 - Checkpoint restore hardening: forged-checkpoint privilege escalation is
   blocked by preserving receiving-session `principal`/`actor` and ignoring
   checkpoint-declared identity, taint can no longer be cleared by restore or

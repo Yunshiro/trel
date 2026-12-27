@@ -151,27 +151,34 @@ pub fn merge_delta(mut tree_delta: Value, extra: Option<Value>) -> Value {
 
 /// Merges domain deltas from consecutive transitions in a signal chain.
 ///
-/// Object keys merge with the same rules as [`merge_delta`]: `added`, `removed` and `changed`
-/// are discarded, same-name arrays append in hop order and all other same-name values are
-/// overwritten by the later hop. Non-object deltas are ignored in favor of object deltas.
+/// Only object deltas participate: non-object deltas (including `null`) are ignored, and
+/// `None` is returned when no delta is an object. Object keys merge with the same rules as
+/// [`merge_delta`]: `added`, `removed` and `changed` are discarded, same-name arrays append
+/// in hop order and all other same-name values are overwritten by the later hop.
 pub fn merge_domain_deltas(base: Option<Value>, next: Option<Value>) -> Option<Value> {
-    match (base, next) {
-        (base, None) => base,
-        (None, Some(next)) => Some(next),
-        (Some(base), Some(next)) => match (base, next) {
-            (Value::Object(mut left), Value::Object(right)) => {
-                for (k, v) in right {
-                    if is_tree_delta_key(&k) {
-                        continue;
-                    }
-                    let merged = merge_domain_value(left.remove(&k), v);
-                    left.insert(k, merged);
+    fn into_domain_object(value: Option<Value>) -> Option<Map<String, Value>> {
+        match value {
+            Some(Value::Object(mut map)) => {
+                for key in TREE_DELTA_KEYS {
+                    map.remove(key);
                 }
-                Some(Value::Object(left))
+                Some(map)
             }
-            (Value::Object(left), _) => Some(Value::Object(left)),
-            (other, _) => Some(other),
-        },
+            _ => None,
+        }
+    }
+    let left = into_domain_object(base);
+    let right = into_domain_object(next);
+    match (left, right) {
+        (None, None) => None,
+        (Some(map), None) | (None, Some(map)) => Some(Value::Object(map)),
+        (Some(mut left), Some(right)) => {
+            for (k, v) in right {
+                let merged = merge_domain_value(left.remove(&k), v);
+                left.insert(k, merged);
+            }
+            Some(Value::Object(left))
+        }
     }
 }
 
@@ -236,4 +243,69 @@ pub fn observe_json(delta: Value, rev: u64) -> Value {
     };
     map.insert("rev".into(), json!(rev));
     Value::Object(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{merge_delta, merge_domain_deltas};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn merge_domain_deltas_ignores_non_objects_and_keeps_object_deltas() {
+        assert_eq!(merge_domain_deltas(None, None), None);
+        assert_eq!(merge_domain_deltas(Some(Value::Null), None), None);
+        assert_eq!(
+            merge_domain_deltas(Some(Value::Null), Some(json!(["not", "an", "object"]))),
+            None
+        );
+        assert_eq!(
+            merge_domain_deltas(Some(Value::Null), Some(json!({ "rows_added": ["a"] }))),
+            Some(json!({ "rows_added": ["a"] }))
+        );
+        assert_eq!(
+            merge_domain_deltas(Some(json!({ "rows_added": ["a"] })), Some(Value::Null)),
+            Some(json!({ "rows_added": ["a"] }))
+        );
+        assert_eq!(
+            merge_domain_deltas(
+                Some(json!({ "rows_added": ["a"], "last_step": 1 })),
+                Some(json!({ "rows_added": ["b"], "last_step": 2 })),
+            ),
+            Some(json!({ "rows_added": ["a", "b"], "last_step": 2 }))
+        );
+        // Tree-owned keys in either delta can never overwrite runtime diff keys.
+        assert_eq!(
+            merge_domain_deltas(
+                Some(json!({ "added": ["hijack"], "rows_added": ["a"] })),
+                Some(json!({
+                    "changed": ["hijack"],
+                    "removed": ["hijack"],
+                    "rows_added": ["b"]
+                })),
+            ),
+            Some(json!({ "rows_added": ["a", "b"] }))
+        );
+    }
+
+    #[test]
+    fn merge_delta_preserves_tree_keys_and_merges_domain_arrays() {
+        let tree = json!({ "added": ["n"], "removed": [], "changed": ["c"] });
+        let extra = json!({
+            "added": ["hijack"],
+            "removed": ["hijack"],
+            "changed": ["hijack"],
+            "rows_added": ["r1"],
+            "count": 3
+        });
+        assert_eq!(
+            merge_delta(tree, Some(extra)),
+            json!({
+                "added": ["n"],
+                "removed": [],
+                "changed": ["c"],
+                "rows_added": ["r1"],
+                "count": 3
+            })
+        );
+    }
 }

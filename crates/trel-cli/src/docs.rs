@@ -118,9 +118,16 @@ const RUNTIME_RULES: &[(&str, &str, &str, &str, &str)] = &[
         "trel signal ping '{\"n\":1}'",
     ),
     (
+        "runtime/timer-loop",
+        "Timer cascade loop",
+        "One `trel wait` / `TestApp::wait` call fired more than 1000 pending timers without becoming idle (timer handlers kept scheduling new timers). The whole wait was rolled back atomically, restoring the clock, timer queue, app state, revisions, log and undo/redo stacks.",
+        "Stop rescheduling the same timer from a timer handler (`HostEvent::TimerFired`), or reduce the cascade so it settles below 1000 steps; failing `wait()` leaves pending timers in place so it can be retried after fixing the handler.",
+        "trel wait",
+    ),
+    (
         "checkpoint/invalid",
         "Invalid session checkpoint",
-        "The checkpoint JSON is malformed, structurally inconsistent, or its app snapshot/state hash/semantic tree/capabilities do not match the running application. Undo/redo frame labels, timer orders, snapshot/log contiguity, log timestamps, effect ids/statuses and frame snapshot restorability are validated too; the checkpoint's declared actor/principal and taint are never adopted (the session keeps its own identity and merges existing taint).",
+        "The checkpoint JSON is malformed, structurally inconsistent, or its app snapshot/state hash/semantic tree/capabilities do not match the running application. Undo/redo frame labels, timer orders, snapshot/log contiguity, log timestamps, effect ids/statuses and frame snapshot restorability are validated too. Identity is bound to the receiving session: the checkpoint's declared actor/principal are never adopted (the session keeps its own identity), while checkpoint taint and restored undo/redo frame taint are merged (union, deduplicated) into the session's existing taint, so restore and subsequent undo/redo can never clear existing taint.",
         "Export the checkpoint from the same app with `Session::export_checkpoint` / `trel checkpoint` and restore it before changing the app code; check `state_hash` and `version`. Use `from_checkpoint_with_principal` (or `from_checkpoint_as`) for an explicit caller identity; plain `from_checkpoint` uses the capability-less safe default.",
         "trel checkpoint --out .trel/checkpoint.json",
     ),
@@ -165,6 +172,34 @@ const RUNTIME_RULES: &[(&str, &str, &str, &str, &str)] = &[
         "The request token does not match the running session.",
         "Re-run `trel run --headless --detach` to refresh `.trel/session.json`.",
         "trel run --headless --detach --seed 7",
+    ),
+    (
+        "protocol/bad-request",
+        "Malformed session protocol request",
+        "A request line was not valid JSON or did not decode as a protocol request object.",
+        "Send one JSON request object per line (or use `trel` CLI / the client API); restart the session with the matching CLI version if the protocol changed.",
+        "{\"id\":1,\"token\":\"<token>\",\"method\":\"describe\",\"params\":{}}",
+    ),
+    (
+        "protocol/unknown-method",
+        "Unknown session protocol method",
+        "The request `method` is not implemented by the running session.",
+        "Use a supported method name (describe, tree, invoke, act, observe, trace, wait, undo, redo, signal, checkpoint, restore, ...) and restart the session with the matching `trel` CLI version after upgrading.",
+        "trel describe",
+    ),
+    (
+        "protocol/invalid-response",
+        "Invalid session protocol response",
+        "The session returned a response that violates the line protocol schema, for example `restore_begin` succeeded without returning `upload_id`.",
+        "Restart the session with the same `trel` CLI version (`trel stop` then `trel run --headless --detach`) and retry; do not mix CLI and session binaries from different versions.",
+        "trel restore .trel/checkpoint.json",
+    ),
+    (
+        "protocol/error",
+        "Unknown session protocol error",
+        "The session rejected a request without a structured error object, so the client fell back to a generic protocol error.",
+        "Restart the session with the matching `trel` CLI version and retry; if it persists, re-run `trel run --headless --detach` to refresh the session descriptor.",
+        "trel describe",
     ),
 ];
 
@@ -483,13 +518,13 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "determinism",
         "Determinism, virtual clock, undo and redo",
         "determinism seed clock timer effect undo redo wait replay checkpoint signal host signal",
-        "Ids come from a seeded RNG (`cx.new_uuid()`). Timer and host-signal effects run deterministically: timers fire only when `trel wait` (or `TestApp::wait`) advances the virtual clock; `wait()` is atomic: if a timer handler fails, a signal chain loops or the cascade exceeds 1000 steps, the clock, timer queue, app state, revisions, log and undo/redo stacks are restored to their pre-`wait` values and the original error is returned. `Effect::Signal { name, payload }` is relayed back as `HostEvent::Signal` within a bounded chain (at most 64 hops per command, otherwise `runtime/signal-loop` rolls the whole chain back). Hosts can also inject signals with `Session::signal` / `trel signal <name> '<json>'`. Undoable intents snapshot the app; `trel undo` restores the snapshot, pending timers and taint, and records the discarded state on the redo stack; `trel redo` re-applies it until a new undoable operation clears redo. `Session::export_checkpoint`/`restore_checkpoint`/`from_checkpoint` (and `save_checkpoint`/`from_checkpoint_file`, `trel checkpoint`/`restore`) capture the complete deterministic state: seed, RNG, rev/clock, app snapshot, timers, undo/redo, taint, log, capabilities and tree snapshots are restored atomically; the receiving session keeps its own principal/actor and existing taint is merged). Replaying the same seed and operations, or continuing from a restored checkpoint, yields the same state hash, semantic tree and log as an uninterrupted session.",
+        "Ids come from a seeded RNG (`cx.new_uuid()`). Timer and host-signal effects run deterministically: timers fire only when `trel wait` (or `TestApp::wait`) advances the virtual clock; `wait()` is atomic: if a timer handler fails, a signal chain loops or the cascade exceeds 1000 steps, the clock, timer queue, app state, revisions, log and undo/redo stacks are restored to their pre-`wait` values and the original error is returned. `Effect::Signal { name, payload }` is relayed back as `HostEvent::Signal` within a bounded chain (at most 64 hops per command, otherwise `runtime/signal-loop` rolls the whole chain back). Hosts can also inject signals with `Session::signal` / `trel signal <name> '<json>'`. Undoable intents snapshot the app; `trel undo` restores the snapshot, pending timers and taint, and records the discarded state on the redo stack; `trel redo` re-applies it until a new undoable operation clears redo. `Session::export_checkpoint`/`restore_checkpoint`/`from_checkpoint` (and `save_checkpoint`/`from_checkpoint_file`, `trel checkpoint`/`restore`) capture the complete deterministic state: seed, RNG, rev/clock, app snapshot, timers, undo/redo, taint, log, capabilities and tree snapshots are restored atomically; the receiving session keeps its own principal/actor and existing taint is merged (union, deduplicated) with checkpoint and restored frame taint). Replaying the same seed and operations, or continuing from a restored checkpoint, yields the same state hash, semantic tree and log as an uninterrupted session.",
     ),
     (
         "checkpoint",
         "Session checkpoints and restore",
         "checkpoint restore save load export import persistence snapshot deterministic replay host signal",
-        "`Session::export_checkpoint()` returns a serializable `SessionCheckpoint` (version 1) with seed, RNG state, actor, principal, app snapshot, rev, virtual clock, bounded log, pending timers and timer/effect counters, undo/redo stacks, taint sources, capabilities and retained tree snapshots. `export_checkpoint_compact()` omits older tree snapshots (future behavior is identical; only `observe --since` for old revs is unavailable); it still includes the bounded log and undo/redo stacks, so use chunked restore for large checkpoints. `Session::restore_checkpoint` is atomic and security-bound: it preserves the receiving session's actor/principal (ignoring the checkpoint's declared identity), merges existing taint with checkpoint taint and restored frame taint so restore cannot clear taint, validates log/timer/snapshot/frame shapes and requires every undo/redo frame snapshot to be restorable by the app. `Session::from_checkpoint` / `from_checkpoint_file` use a safe default identity (`Actor::agent()` plus a capability-less `checkpoint` principal); use `from_checkpoint_with_principal` / `from_checkpoint_as` (and the `from_checkpoint_file_*` variants) for an explicit identity. RPC methods: `checkpoint { history?: bool }`, inline `restore { checkpoint }` for small checkpoints (1 MiB line limit), and token-protected chunked restore `restore_begin { total_bytes }` / `restore_chunk { upload_id, data }` / `restore_commit { upload_id }` / `restore_abort { upload_id }` (64 MiB total, 128 KiB per chunk, one active upload per session, idle expiry after 60s). CLI: `trel checkpoint [--out FILE] [--compact]`, `trel restore FILE` (automatic chunked upload, 64 MiB limit). Invalid JSON/structure/snapshot/hash/tree/capabilities -> `checkpoint/invalid`; unsupported version -> `checkpoint/version`; file errors -> `checkpoint/io`; oversized file -> `checkpoint/too-large`.",
+        "`Session::export_checkpoint()` returns a serializable `SessionCheckpoint` (version 1) with seed, RNG state, actor, principal, app snapshot, rev, virtual clock, bounded log, pending timers and timer/effect counters, undo/redo stacks, taint sources, capabilities and retained tree snapshots. `export_checkpoint_compact()` omits older tree snapshots (future behavior is identical; only `observe --since` for old revs is unavailable); it still includes the bounded log and undo/redo stacks, so use chunked restore for large checkpoints. `Session::restore_checkpoint` is atomic and security-bound: it preserves the receiving session's actor/principal (ignoring the checkpoint's declared identity), merges (union, deduplicated) existing taint with checkpoint taint and restored frame taint so restore or later undo/redo cannot clear taint, validates log/timer/snapshot/frame shapes and requires every undo/redo frame snapshot to be restorable by the app. `Session::from_checkpoint` / `from_checkpoint_file` use a safe default identity (`Actor::agent()` plus a capability-less `checkpoint` principal); use `from_checkpoint_with_principal` / `from_checkpoint_as` (and the `from_checkpoint_file_*` variants) for an explicit identity. RPC methods: `checkpoint { history?: bool }`, inline `restore { checkpoint }` for small checkpoints (1 MiB line limit), and token-protected chunked restore `restore_begin { total_bytes }` / `restore_chunk { upload_id, data }` / `restore_commit { upload_id }` / `restore_abort { upload_id }` (64 MiB total, 128 KiB per chunk, one active upload per session, idle expiry after 60s). CLI: `trel checkpoint [--out FILE] [--compact]`, `trel restore FILE` (automatic chunked upload, 64 MiB limit). Invalid JSON/structure/snapshot/hash/tree/capabilities -> `checkpoint/invalid`; unsupported version -> `checkpoint/version`; file errors -> `checkpoint/io`; oversized file -> `checkpoint/too-large`.",
     ),
     (
         "signals",
@@ -507,7 +542,7 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "permissions",
         "Principals, capabilities and taint",
         "permission principal capability forbidden invoke confirm when_tainted taint trust",
-        "A `Session` runs with a `Principal` (`Session::launch`/`launch_as` default to admin; use `Session::launch_with_principal` or `Session::set_principal` for restricted callers). Every intent requires `IntentSpec::required_capability()`: its optional `capability` override (also settable in `app.toml`/`IntentSpec::capability`) or the intent name itself. Missing grants fail with code `forbidden` before confirmation, with `capability`, `intent` and `principal` in details. Taint comes from `Session::mark_tainted`, untrusted input passed via `Session::invoke_with_trust` (`user_content`/`agent_output`), or semantic-tree nodes whose origin trust is `user_content`/`agent_output`; `confirm = \"when_tainted\"` rejects unconfirmed calls with `confirm/required` (details `confirm: \"when_tainted\"`, `tainted: true`, `taint_sources`) and passes once confirmed. Explicit taint is restored by undo and redo; checkpoints preserve actor, principal, taint and capabilities on export, but restore never adopts checkpoint identity: `restore_checkpoint` keeps the receiving session's principal/actor and merges existing taint with checkpoint and frame taint, while `from_checkpoint`/`from_checkpoint_file` default to a capability-less `checkpoint` principal with `Actor::agent()` (use `from_checkpoint_with_principal`/`from_checkpoint_as` for explicit identity). All session RPC methods (including `checkpoint`, `restore`, `restore_begin`, `restore_chunk`, `restore_commit`, `restore_abort`, `signal` and `redo`) require the per-session token.",
+        "A `Session` runs with a `Principal` (`Session::launch`/`launch_as` default to admin; use `Session::launch_with_principal` or `Session::set_principal` for restricted callers). Every intent requires `IntentSpec::required_capability()`: its optional `capability` override (also settable in `app.toml`/`IntentSpec::capability`) or the intent name itself. Missing grants fail with code `forbidden` before confirmation, with `capability`, `intent` and `principal` in details. Taint comes from `Session::mark_tainted`, untrusted input passed via `Session::invoke_with_trust` (`user_content`/`agent_output`), or semantic-tree nodes whose origin trust is `user_content`/`agent_output`; `confirm = \"when_tainted\"` rejects unconfirmed calls with `confirm/required` (details `confirm: \"when_tainted\"`, `tainted: true`, `taint_sources`) and passes once confirmed. Explicit taint is restored by undo and redo; checkpoints preserve actor, principal, taint and capabilities on export, but restore never adopts checkpoint identity: `restore_checkpoint` keeps the receiving session's principal/actor and merges existing taint with checkpoint and frame taint (union, deduplicated), while `from_checkpoint`/`from_checkpoint_file` default to a capability-less `checkpoint` principal with `Actor::agent()` (use `from_checkpoint_with_principal`/`from_checkpoint_as` for explicit identity). All session RPC methods (including `checkpoint`, `restore`, `restore_begin`, `restore_chunk`, `restore_commit`, `restore_abort`, `signal` and `redo`) require the per-session token.",
     ),
     (
         "forbidden",
@@ -581,8 +616,67 @@ pub fn docs_query(term: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{catalog, docs_query};
+    use super::{catalog, docs_query, explain_json};
     use serde_json::json;
+
+    #[test]
+    fn runtime_and_protocol_error_codes_have_explain_entries() {
+        let required = [
+            "runtime/signal-loop",
+            "runtime/timer-loop",
+            "protocol/bad-request",
+            "protocol/unknown-method",
+            "protocol/unauthorized",
+            "protocol/request-too-large",
+            "protocol/upload-not-found",
+            "protocol/invalid-response",
+            "protocol/error",
+            "checkpoint/invalid",
+            "checkpoint/version",
+            "checkpoint/io",
+            "checkpoint/too-large",
+            "undo/empty",
+            "redo/empty",
+            "forbidden",
+            "input/invalid",
+            "input/missing-arg",
+            "intent/unknown",
+            "node/unknown",
+            "node/action-not-allowed",
+            "node/disabled",
+            "validation/field",
+            "validation/invalid",
+            "confirm/required",
+            "not-found",
+            "expect/failed",
+            "expect/query",
+        ];
+        for code in required {
+            let rule = explain_json(code).unwrap_or_else(|| {
+                panic!("missing explain rule for runtime/protocol code `{code}`")
+            });
+            assert_eq!(rule["code"], code);
+            for field in ["title", "cause", "fix", "example", "docs"] {
+                assert!(
+                    rule[field]
+                        .as_str()
+                        .is_some_and(|text| !text.trim().is_empty()),
+                    "explain rule `{code}` has empty `{field}`"
+                );
+            }
+            assert_eq!(rule["docs"], format!("trel://diagnostics/{code}"));
+        }
+        assert!(explain_json("no-such-runtime-code").is_none());
+    }
+
+    #[test]
+    fn checkpoint_explain_rule_describes_taint_merge_semantics() {
+        let rule = explain_json("checkpoint/invalid").unwrap();
+        let cause = rule["cause"].as_str().unwrap();
+        assert!(cause.contains("actor/principal are never adopted"));
+        assert!(cause.contains("taint are merged (union, deduplicated)"));
+        assert!(cause.contains("restore and subsequent undo/redo can never clear existing taint"));
+    }
 
     #[test]
     fn catalog_exposes_theme_schema_and_topics() {

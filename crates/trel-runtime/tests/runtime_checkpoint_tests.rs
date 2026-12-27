@@ -146,6 +146,13 @@ impl App for HistoryApp {
                 "additionalProperties": false
             }))
             .undoable(false),
+            IntentSpec::new(
+                "null_delta_chain",
+                "Null delta chain",
+                "Emit a signal after a non-object root delta.",
+            )
+            .schema(json!({ "type": "object", "additionalProperties": false }))
+            .undoable(false),
             IntentSpec::new("reveal", "Reveal untrusted", "Show an untrusted node.")
                 .schema(json!({ "type": "object", "additionalProperties": false }))
                 .undoable(true),
@@ -236,6 +243,15 @@ impl App for HistoryApp {
                         payload: json!({ "n": n }),
                     }))
             }
+            "null_delta_chain" => {
+                self.count += 1;
+                Ok(TransitionOutcome::ok(json!({ "null_delta_chain": true }))
+                    .with_delta(Value::Null)
+                    .with_effect(Effect::Signal {
+                        name: "mixed_delta".into(),
+                        payload: json!({ "step": 0, "count": self.count }),
+                    }))
+            }
             "reveal" => {
                 self.show_untrusted = true;
                 Ok(TransitionOutcome::ok(json!({ "shown": true })).undoable(true))
@@ -298,6 +314,44 @@ impl App for HistoryApp {
                             payload: json!({ "n": remaining - 1 }),
                         });
                     }
+                    return Ok(outcome);
+                }
+                if name == "mixed_delta" {
+                    let step = payload["step"].as_u64().unwrap_or(0);
+                    self.count += 1;
+                    let outcome = match step {
+                        0 => TransitionOutcome::ok(json!({ "step": step }))
+                            .with_delta(json!({
+                                "rows_added": ["first"],
+                                "rows_removed": ["gone"],
+                                "last_step": 0,
+                                "changed": ["hijack"],
+                                "added": ["hijack"],
+                                "removed": ["hijack"],
+                            }))
+                            .with_effect(Effect::Signal {
+                                name: "mixed_delta".into(),
+                                payload: json!({ "step": 1 }),
+                            }),
+                        1 => TransitionOutcome::ok(json!({ "step": step }))
+                            .with_delta(json!(["not", "an", "object"]))
+                            .with_effect(Effect::Signal {
+                                name: "mixed_delta".into(),
+                                payload: json!({ "step": 2 }),
+                            }),
+                        2 => TransitionOutcome::ok(json!({ "step": step }))
+                            .with_delta(Value::Null)
+                            .with_effect(Effect::Signal {
+                                name: "mixed_delta".into(),
+                                payload: json!({ "step": 3 }),
+                            }),
+                        _ => TransitionOutcome::ok(json!({ "step": step })).with_delta(json!({
+                            "rows_added": ["second"],
+                            "rows_removed": ["gone2"],
+                            "last_step": 3,
+                            "removed": ["hijack"],
+                        })),
+                    };
                     return Ok(outcome);
                 }
                 if name == "delta_chain" {
@@ -1205,4 +1259,29 @@ fn signal_chain_merges_all_handler_domain_deltas() {
         .unwrap()
         .iter()
         .any(|id| id == "count"));
+}
+
+#[test]
+fn signal_chain_skips_non_object_deltas_and_keeps_object_deltas() {
+    let mut s = admin_session();
+    let report = s.invoke("null_delta_chain", json!({})).unwrap();
+    assert_eq!(report.rev, 5);
+    assert_eq!(s.rev(), 5);
+    assert_eq!(s.state()["history"]["count"], 5);
+    assert_eq!(report.result, json!({ "null_delta_chain": true }));
+
+    // The root delta was `null` and intermediate hops returned arrays/`null`; only the
+    // object deltas merge, with arrays appending in hop order and later scalars winning.
+    assert_eq!(report.delta["rows_added"], json!(["first", "second"]));
+    assert_eq!(report.delta["rows_removed"], json!(["gone", "gone2"]));
+    assert_eq!(report.delta["last_step"], json!(3));
+
+    // Runtime tree keys are never overwritten by handler deltas.
+    let changed = report.delta["changed"].as_array().unwrap();
+    assert!(changed.iter().any(|id| id == "count"));
+    assert!(!changed.iter().any(|id| id == "hijack"));
+    let added = report.delta["added"].as_array().unwrap();
+    assert!(!added.iter().any(|id| id == "hijack"));
+    let removed = report.delta["removed"].as_array().unwrap();
+    assert!(!removed.iter().any(|id| id == "hijack"));
 }

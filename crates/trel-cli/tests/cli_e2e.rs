@@ -362,6 +362,28 @@ fn static_commands_explain_catalog_docs_and_errors() {
     assert!(runtime_rule.status.success());
     assert_eq!(parse_json(&runtime_rule)["code"], "forbidden");
 
+    for code in [
+        "runtime/signal-loop",
+        "runtime/timer-loop",
+        "protocol/invalid-response",
+        "checkpoint/invalid",
+        "redo/empty",
+    ] {
+        let rule = run(&["--json", "explain", code]);
+        assert!(rule.status.success(), "explain {code}: {}", stderr(&rule));
+        let value = parse_json(&rule);
+        assert_eq!(value["code"], code);
+        assert!(!value["title"].as_str().unwrap().is_empty());
+        assert!(!value["cause"].as_str().unwrap().is_empty());
+        assert!(!value["fix"].as_str().unwrap().is_empty());
+        assert!(!value["example"].as_str().unwrap().is_empty());
+    }
+    let checkpoint_rule = run(&["--json", "explain", "checkpoint/invalid"]);
+    assert!(parse_json(&checkpoint_rule)["cause"]
+        .as_str()
+        .unwrap()
+        .contains("merged (union, deduplicated)"));
+
     let missing_rule = run(&["--json", "explain", "NOPE"]);
     assert!(!missing_rule.status.success());
     let missing_value = parse_json(&missing_rule);

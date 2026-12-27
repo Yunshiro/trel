@@ -122,10 +122,11 @@ fn generated_initial_state_is_deterministic() {
         &[("alias", alias)],
     ));
 
-    // 2. create + undo
-    if g.create.is_some() {
-        s.push_str(&sub(
-            r#"
+    // 2. create + undo (or create without an undo frame when not undoable)
+    if let Some(create) = g.create {
+        if create.undoable {
+            s.push_str(&sub(
+                r#"
 #[test]
 fn generated_create_and_undo() {
     let mut app = TestApp::new::<@alias@>(7);
@@ -136,13 +137,34 @@ fn generated_create_and_undo() {
     app.expect_state(&format!("@snake@.items | all(.id != \"{id}\")"));
 }
 "#,
-            &[
-                ("alias", alias),
-                ("intent", &rs_str(&create_intent)),
-                ("input", &input),
-                ("snake", snake),
-            ],
-        ));
+                &[
+                    ("alias", alias),
+                    ("intent", &rs_str(&create_intent)),
+                    ("input", &input),
+                    ("snake", snake),
+                ],
+            ));
+        } else {
+            s.push_str(&sub(
+                r#"
+#[test]
+fn generated_create_without_undo_frame() {
+    let mut app = TestApp::new::<@alias@>(7);
+    let created = app.invoke(@intent@, @input@);
+    let id = created["id"].as_str().expect("invoke create returns the new id").to_string();
+    app.expect_state(&format!("@snake@.items | any(.id == \"{id}\")"));
+    assert_eq!(app.session().undo_depth(), 0);
+    assert_eq!(app.session().redo_depth(), 0);
+}
+"#,
+                &[
+                    ("alias", alias),
+                    ("intent", &rs_str(&create_intent)),
+                    ("input", &input),
+                    ("snake", snake),
+                ],
+            ));
+        }
     }
 
     // 3. blank text validation
@@ -229,10 +251,11 @@ fn generated_dialog_validation_keeps_form_open() {
         }
     }
 
-    // 6. delete effect + virtual clock + undo
+    // 6. delete effect + virtual clock, plus undo when delete is undoable
     if g.create.is_some() && g.delete.is_some() {
-        s.push_str(&sub(
-            r#"
+        if g.delete.is_some_and(|intent| intent.undoable) {
+            s.push_str(&sub(
+                r#"
 #[test]
 fn generated_delete_effect_and_undo() {
     let mut app = TestApp::new::<@alias@>(7);
@@ -251,15 +274,48 @@ fn generated_delete_effect_and_undo() {
     app.expect_state(&format!("@snake@.items | any(.id == \"{id}\")"));
 }
 "#,
-            &[
-                ("alias", alias),
-                ("create_intent", &rs_str(&create_intent)),
-                ("delete_intent", &rs_str(&delete_intent)),
-                ("input", &input),
-                ("snake", snake),
-                ("toast_node", &rs_str(&toast_node)),
-            ],
-        ));
+                &[
+                    ("alias", alias),
+                    ("create_intent", &rs_str(&create_intent)),
+                    ("delete_intent", &rs_str(&delete_intent)),
+                    ("input", &input),
+                    ("snake", snake),
+                    ("toast_node", &rs_str(&toast_node)),
+                ],
+            ));
+        } else {
+            s.push_str(&sub(
+                r#"
+#[test]
+fn generated_delete_effect_without_undo() {
+    let mut app = TestApp::new::<@alias@>(7);
+    let created = app.invoke(@create_intent@, @input@);
+    let id = created["id"].as_str().expect("invoke create returns the new id").to_string();
+    let undo_before = app.session().undo_depth();
+    let redo_before = app.session().redo_depth();
+    app.invoke_confirmed(@delete_intent@, json!({ "ids": [id] }));
+    app.expect_state(&format!("@snake@.items | all(.id != \"{id}\")"));
+    assert!(app
+        .last_effects()
+        .iter()
+        .any(|record| matches!(record.effect, Effect::Timer { .. })));
+    assert!(app.node_exists(@toast_node@));
+    app.wait();
+    assert!(!app.node_exists(@toast_node@));
+    assert_eq!(app.session().undo_depth(), undo_before);
+    assert_eq!(app.session().redo_depth(), redo_before);
+}
+"#,
+                &[
+                    ("alias", alias),
+                    ("create_intent", &rs_str(&create_intent)),
+                    ("delete_intent", &rs_str(&delete_intent)),
+                    ("input", &input),
+                    ("snake", snake),
+                    ("toast_node", &rs_str(&toast_node)),
+                ],
+            ));
+        }
     }
 
     // 7. dialog edit flow
@@ -360,8 +416,8 @@ fn generated_operations_replay_deterministically() {
         ));
     }
 
-    // 10. redo after undo
-    if g.create.is_some() {
+    // 10. redo after undo (only when create records an undo frame)
+    if g.create.is_some_and(|intent| intent.undoable) {
         s.push_str(&sub(
             r#"
 #[test]
