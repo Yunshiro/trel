@@ -646,3 +646,193 @@ fn describe_respects_budget(app: &mut TestApp) {
     assert_eq!(text["total"], 1);
     assert_eq!(text["nodes"][0]["label"], "Delete tasks");
 }
+
+fn next_rand(state: &mut u64, bound: u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 33) % bound
+}
+
+fn visible_ids(session: &Session<TasksApp>) -> Vec<String> {
+    session.state()["tasks"]["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn random_operation_sequences_keep_incremental_view_equal_to_full_view() {
+    let mut session = tasks_session();
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+    let mut created = 0usize;
+    let initial_patches = session.app().view_cache_stats().patch_hits;
+
+    for step in 0..300 {
+        let ids = visible_ids(&session);
+        let dialog_open = session.tree().find("dialog.TaskForm").is_some();
+        if dialog_open {
+            match next_rand(&mut rng, 5) {
+                0 => {
+                    let title = if next_rand(&mut rng, 4) == 0 {
+                        String::new()
+                    } else {
+                        format!("Form edit {step}")
+                    };
+                    session
+                        .act("dialog.TaskForm/title", Action::SetText, Some(&title))
+                        .unwrap();
+                }
+                1 => {
+                    let priority = ["Low", "Normal", "High"][next_rand(&mut rng, 3) as usize];
+                    session
+                        .act("dialog.TaskForm/priority", Action::SetValue, Some(priority))
+                        .unwrap();
+                }
+                2 => {
+                    let due = ["2026-01-15", "2026-02-30", ""][next_rand(&mut rng, 3) as usize];
+                    session
+                        .act("dialog.TaskForm/due", Action::SetText, Some(due))
+                        .unwrap();
+                }
+                3 => {
+                    session
+                        .act("dialog.TaskForm/primary", Action::Click, None)
+                        .unwrap();
+                }
+                _ => {
+                    session
+                        .act("dialog.TaskForm/cancel", Action::Click, None)
+                        .unwrap();
+                }
+            }
+        } else {
+            match next_rand(&mut rng, 13) {
+                0 => {
+                    let title = format!("Random task {created}");
+                    session
+                        .invoke("tasks_create", json!({ "title": title }))
+                        .unwrap();
+                    created += 1;
+                }
+                1 if !ids.is_empty() => {
+                    let id = &ids[next_rand(&mut rng, ids.len() as u64) as usize];
+                    session
+                        .invoke("tasks_toggle", json!({ "id": id }))
+                        .unwrap();
+                }
+                2 if !ids.is_empty() => {
+                    let id = &ids[next_rand(&mut rng, ids.len() as u64) as usize];
+                    session
+                        .invoke(
+                            "tasks_edit",
+                            json!({ "id": id, "title": format!("Edited {step}") }),
+                        )
+                        .unwrap();
+                }
+                3 if !ids.is_empty() => {
+                    let id = &ids[next_rand(&mut rng, ids.len() as u64) as usize];
+                    session
+                        .invoke("tasks_complete", json!({ "ids": [id] }))
+                        .unwrap();
+                }
+                4 if !ids.is_empty() => {
+                    let id = &ids[next_rand(&mut rng, ids.len() as u64) as usize];
+                    session
+                        .invoke_confirmed("tasks_delete", json!({ "ids": [id] }), true)
+                        .unwrap();
+                }
+                5 => {
+                    let done = [json!(true), json!(false), json!(null)]
+                        [next_rand(&mut rng, 3) as usize]
+                        .clone();
+                    session
+                        .invoke("tasks_set_filter", json!({ "done": done }))
+                        .unwrap();
+                }
+                6 => {
+                    let priority = [json!("Low"), json!("Normal"), json!("High"), json!(null)]
+                        [next_rand(&mut rng, 4) as usize]
+                        .clone();
+                    session
+                        .invoke("tasks_set_filter", json!({ "priority": priority }))
+                        .unwrap();
+                }
+                7 => {
+                    let column = ["title", "priority", "due"]
+                        [next_rand(&mut rng, 3) as usize];
+                    let direction = if next_rand(&mut rng, 2) == 0 {
+                        json!({ "column": column })
+                    } else {
+                        json!({ "column": column, "direction": "desc" })
+                    };
+                    session.invoke("tasks_sort", direction).unwrap();
+                }
+                8 if !ids.is_empty() => {
+                    let id = &ids[next_rand(&mut rng, ids.len() as u64) as usize];
+                    session
+                        .invoke("tasks_select", json!({ "ids": [id] }))
+                        .unwrap();
+                }
+                9 => {
+                    session
+                        .act("screens.Tasks/toolbar/new", Action::Click, None)
+                        .unwrap();
+                }
+                10 if !ids.is_empty() => {
+                    let id = &ids[next_rand(&mut rng, ids.len() as u64) as usize];
+                    session
+                        .act(
+                            &format!("screens.Tasks/table/row/{id}/edit"),
+                            Action::Click,
+                            None,
+                        )
+                        .unwrap();
+                }
+                11 => {
+                    let header = ["title", "priority", "due"]
+                        [next_rand(&mut rng, 3) as usize];
+                    session
+                        .act(
+                            &format!("screens.Tasks/table/header/{header}"),
+                            Action::Click,
+                            None,
+                        )
+                        .unwrap();
+                }
+                _ => {
+                    if session.tree().find("screens.Tasks/toast").is_some() {
+                        session
+                            .act("screens.Tasks/toast", Action::Click, None)
+                            .unwrap();
+                    }
+                }
+            }
+        }
+
+        // Every mutation must leave the incrementally patched tree identical to a
+        // freshly built full view.
+        assert_tree_matches_full_view(&session);
+
+        if step % 19 == 18 {
+            let _ = session.undo();
+            assert_tree_matches_full_view(&session);
+        }
+        if step % 29 == 28 {
+            let _ = session.redo();
+            assert_tree_matches_full_view(&session);
+        }
+    }
+
+    assert!(created >= 5, "random sequence should create tasks");
+    let stats = session.app().view_cache_stats();
+    assert!(
+        stats.patch_hits > initial_patches + 20,
+        "expected many incremental patches across the sequence: {stats:?}"
+    );
+}

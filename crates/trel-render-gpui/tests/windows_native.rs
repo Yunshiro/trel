@@ -22,7 +22,7 @@ struct HiddenWindow {
 }
 
 impl HiddenWindow {
-    fn new() -> Result<Self, u32> {
+    fn new() -> Self {
         let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
         let title: Vec<u16> = "TrelRenderNativeTest"
             .encode_utf16()
@@ -44,10 +44,11 @@ impl HiddenWindow {
                 std::ptr::null(),
             )
         };
-        if hwnd.is_null() {
-            return Err(unsafe { windows_sys::Win32::Foundation::GetLastError() });
-        }
-        Ok(Self { hwnd })
+        assert!(
+            !hwnd.is_null(),
+            "CreateWindowExW must create the hidden test window"
+        );
+        Self { hwnd }
     }
 
     fn raw(&self) -> isize {
@@ -65,10 +66,7 @@ impl Drop for HiddenWindow {
 
 #[test]
 fn raw_window_handle_extracts_real_hwnd_and_applies_window_flags() {
-    let window = match HiddenWindow::new() {
-        Ok(window) => window,
-        Err(_) => return,
-    };
+    let window = HiddenWindow::new();
     let hwnd = window.raw();
     let raw = RawWindowHandle::Win32(Win32WindowHandle::new(
         NonZeroIsize::new(hwnd).expect("non-null HWND"),
@@ -103,20 +101,20 @@ fn raw_window_handle_extracts_real_hwnd_and_applies_window_flags() {
 
 #[test]
 fn ole_drop_target_registers_and_revokes_on_real_hwnd() {
-    let window = match HiddenWindow::new() {
-        Ok(window) => window,
-        Err(_) => return,
-    };
+    let window = HiddenWindow::new();
     let hwnd = window.raw();
     let guard = match OleFileDropTarget::register(hwnd) {
         Ok(guard) => guard,
         Err(error) => {
             // Service sessions without a desktop can reject OLE registration;
-            // the error must still be structured and not panic.
+            // the error must still be structured and not panic. Print the
+            // skip reason so CI logs show when the registration path was not
+            // exercised instead of silently passing as a no-op.
             assert!(matches!(
                 error.kind(),
                 ErrorKind::HResult(_) | ErrorKind::Win32(_) | ErrorKind::Unavailable
             ));
+            eprintln!("skipped OLE drop-target registration on this session: {error}");
             return;
         }
     };

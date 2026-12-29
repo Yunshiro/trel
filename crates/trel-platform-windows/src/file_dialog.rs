@@ -331,6 +331,7 @@ fn validate_filters(operation: &'static str, filters: &[FileFilter]) -> Result<(
     Ok(())
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn filter_spec_for(filter: &FileFilter) -> String {
     filter
         .patterns

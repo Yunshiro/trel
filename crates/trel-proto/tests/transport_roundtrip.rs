@@ -131,10 +131,9 @@ fn temp_dir(tag: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "trel proto transport-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
+    // Keep the path short: Unix domain socket paths are limited to SUN_LEN
+    // (104 bytes on macOS) and the test socket lives inside this directory.
+    let dir = std::env::temp_dir().join(format!("trel-p-{tag}-{:x}-{nanos:x}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }

@@ -1028,10 +1028,16 @@ mod tests {
                             hide_on_blur: true,
                         }
                     );
-                    // The mock platform exposes no HWND: OLE auto-registration
-                    // records NoWindowHandle and style operations fail with a
+                    // The mock platform exposes no HWND: on Windows OLE
+                    // auto-registration records NoWindowHandle, while other
+                    // targets report Unsupported. Style operations fail with a
                     // structured error rather than panicking.
-                    assert_eq!(view.ole_drop_status(), OleDropStatus::NoWindowHandle);
+                    let expected_ole = if cfg!(windows) {
+                        OleDropStatus::NoWindowHandle
+                    } else {
+                        OleDropStatus::Unsupported
+                    };
+                    assert_eq!(view.ole_drop_status(), expected_ole);
                     assert!(view.ole_drop_queue().is_none());
                     let _ = view.set_hide_on_blur(window, false);
                     for error in [

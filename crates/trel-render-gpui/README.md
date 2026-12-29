@@ -536,6 +536,12 @@ Pixels/Lines/clamping with no built-in inertia, keyboard navigation/focus trap/r
 tabs, IME composition with surrogate pairs and unmark/commit, context-menu overlay
 dismissal/keyboard actions, external file drop sequences and `pick_files` callbacks.
 
+`tests/runtime_integration.rs` wires a real `trel-runtime::Session` to `TrelView`
+(`on_action`/`on_text_change` → queue → `Session::act` → `Session::tree()` →
+`TrelView::set_tree`) and verifies button clicks, text edits and undo/redo on the mock
+platform. `examples/session_counter.rs` is the runnable native version of the same
+pattern.
+
 ## Known limits
 
 - GPUI 0.3.0 does not provide `PlatformHeadlessRenderer` on Windows, so there is no
@@ -610,5 +616,5 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
   and platform font resolution (hosts may register custom font assets with GPUI) are
   used natively. No font files are bundled or downloaded.
 - GPUI 0.3.0 tracks the latest stable Rust; its dependency graph currently requires
-  Rust 1.89, newer than the workspace's 1.85 MSRV, so this crate is excluded from the
+  Rust 1.100, newer than the workspace's 1.85 MSRV, so this crate is excluded from the
   workspace MSRV job.

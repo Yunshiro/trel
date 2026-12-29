@@ -257,10 +257,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn applies_and_queries_flags_on_hidden_window() {
-        let window = match crate::win::HiddenTestWindow::new() {
-            Ok(window) => window,
-            Err(_) => return,
-        };
+        let window = crate::win::HiddenTestWindow::new().expect("hidden test window");
         let handle = window.handle();
 
         // Hidden windows created without WS_VISIBLE start hidden.

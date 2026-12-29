@@ -1340,10 +1340,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn ime_helpers_report_unavailable_without_context() {
-        let window = match crate::win::HiddenTestWindow::new() {
-            Ok(window) => window,
-            Err(_) => return,
-        };
+        let window = crate::win::HiddenTestWindow::new().expect("hidden test window");
         // A hidden STATIC window has no input method context; accept either a
         // structured Unavailable/Win32 failure or success if the environment
         // attaches one.

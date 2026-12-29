@@ -5455,6 +5455,7 @@ dependencies = [
  "trel-core",
  "trel-platform-windows",
  "trel-render-html",
+ "trel-runtime",
  "trel-theme",
  "unicode-segmentation",
  "windows-sys 0.61.2",

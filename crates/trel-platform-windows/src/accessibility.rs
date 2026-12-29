@@ -289,7 +289,9 @@ pub fn map_semantic_tree(tree: &SemanticTree) -> AccessibilityTree {
 }
 
 /// Maps a semantic tree to an AccessKit update, querying optional node bounds
-/// `(x0, y0, x1, y1)` in physical pixels by semantic node id.
+/// `(x0, y0, x1, y1)` in physical pixels by semantic node id. Callers holding
+/// logical (CSS/GPUI) coordinates must scale them by the window scale factor
+/// before passing them here.
 pub fn map_semantic_tree_with_bounds<F>(tree: &SemanticTree, bounds: F) -> AccessibilityTree
 where
     F: FnMut(&str) -> Option<(f32, f32, f32, f32)>,

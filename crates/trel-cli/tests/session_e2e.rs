@@ -153,10 +153,10 @@ fn temp_root(tag: &str) -> TempDir {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "trel session e2e-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
+    // Keep the path short: Unix domain socket paths are limited to SUN_LEN
+    // (104 bytes on macOS) and the session socket lives inside `.trel`.
+    let path =
+        std::env::temp_dir().join(format!("trel-s-{tag}-{:x}-{nanos:x}", std::process::id()));
     fs::create_dir_all(path.join(".trel")).expect("create temp project");
     TempDir { path }
 }
@@ -186,7 +186,7 @@ fn parse_json(output: &Output) -> Value {
     })
 }
 
-fn wait_session_ready(endpoint_path: &Path, endpoint_arg: &str) -> String {
+fn wait_session_ready(_endpoint_path: &Path, endpoint_arg: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         #[cfg(unix)]
@@ -197,7 +197,7 @@ fn wait_session_ready(endpoint_path: &Path, endpoint_arg: &str) -> String {
         }
         #[cfg(not(unix))]
         {
-            if let Ok(text) = fs::read_to_string(endpoint_path) {
+            if let Ok(text) = fs::read_to_string(_endpoint_path) {
                 if let Ok(addr) = text.trim().parse::<std::net::SocketAddr>() {
                     if addr.ip().is_loopback() && std::net::TcpStream::connect(addr).is_ok() {
                         return addr.to_string();

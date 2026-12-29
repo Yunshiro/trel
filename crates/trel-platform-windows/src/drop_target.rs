@@ -361,10 +361,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn registers_and_revokes_on_hidden_window() {
-        let window = match crate::win::HiddenTestWindow::new() {
-            Ok(window) => window,
-            Err(_) => return,
-        };
+        let window = crate::win::HiddenTestWindow::new().expect("hidden test window");
         let guard = match FileDropTarget::register(window.handle(), |_| {}) {
             Ok(guard) => guard,
             Err(error) => {

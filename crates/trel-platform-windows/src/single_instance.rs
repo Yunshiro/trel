@@ -51,6 +51,7 @@ pub const MAX_PIPE_FRAME_LEN: usize = PIPE_FRAME_HEADER_LEN + MAX_ACTIVATION_PAY
 const ACTIVATION_MAGIC: usize = 0x5452_454C;
 #[cfg(windows)]
 const ACTIVATION_TIMEOUT_MS: u32 = 2_000;
+#[cfg(any(windows, test))]
 const PIPE_FRAME_MAGIC: u32 = 0x5452_454C;
 
 /// Returns the named-pipe path used for `name`, after validating `name`.
@@ -59,6 +60,7 @@ pub fn named_pipe_path(name: &str) -> Result<String, PlatformError> {
     Ok(format!("\\\\.\\pipe\\Trel.SingleInstance.{name}"))
 }
 
+#[cfg(any(windows, test))]
 fn encode_activation_frame(payload: &[u8]) -> Result<Vec<u8>, PlatformError> {
     validate_payload(payload)?;
     let mut frame = Vec::with_capacity(PIPE_FRAME_HEADER_LEN + payload.len());
@@ -68,6 +70,7 @@ fn encode_activation_frame(payload: &[u8]) -> Result<Vec<u8>, PlatformError> {
     Ok(frame)
 }
 
+#[cfg(any(windows, test))]
 fn decode_activation_header(header: &[u8]) -> Result<usize, PlatformError> {
     if header.len() < PIPE_FRAME_HEADER_LEN {
         return Err(PlatformError::invalid_input(
@@ -92,6 +95,7 @@ fn decode_activation_header(header: &[u8]) -> Result<usize, PlatformError> {
     Ok(len)
 }
 
+#[cfg(any(windows, test))]
 fn decode_activation_frame(frame: &[u8]) -> Result<Vec<u8>, PlatformError> {
     let len = decode_activation_header(frame)?;
     if frame.len() != PIPE_FRAME_HEADER_LEN + len {
@@ -103,6 +107,7 @@ fn decode_activation_frame(frame: &[u8]) -> Result<Vec<u8>, PlatformError> {
     Ok(frame[PIPE_FRAME_HEADER_LEN..].to_vec())
 }
 
+#[cfg(any(windows, test))]
 fn duration_to_timeout_ms(timeout: Duration) -> u32 {
     u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX)
 }
@@ -114,7 +119,7 @@ fn duration_to_timeout_ms(timeout: Duration) -> u32 {
 /// Each `accept_timeout` waits at most `timeout` for a client, reads one
 /// bounded frame and returns its payload. A timeout returns `Ok(None)` and
 /// recycles the pipe instance for the next call; malformed or oversized frames
-/// return [`ErrorKind::InvalidInput`] (after closing that connection).
+/// return [`crate::ErrorKind::InvalidInput`] (after closing that connection).
 pub struct NamedPipeActivationServer {
     #[cfg(windows)]
     pipe_name: Vec<u16>,
@@ -580,7 +585,7 @@ impl NamedPipeActivationServer {
     ///
     /// Returns `Ok(None)` when no client connected in time. Payloads are
     /// bounded to [`MAX_ACTIVATION_PAYLOAD`]; malformed frames return
-    /// [`ErrorKind::InvalidInput`].
+    /// [`crate::ErrorKind::InvalidInput`].
     pub fn accept_timeout(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, PlatformError> {
         #[cfg(windows)]
         {
@@ -605,7 +610,7 @@ impl Drop for NamedPipeActivationServer {
 /// Forwards an activation payload through the named-pipe transport.
 ///
 /// The timeout bounds both waiting for the pipe and the write. Returns
-/// [`ErrorKind::NotFound`] when no server is listening for `name`.
+/// [`crate::ErrorKind::NotFound`] when no server is listening for `name`.
 pub fn send_named_pipe_activation(
     name: &str,
     payload: &[u8],
@@ -707,7 +712,7 @@ fn push_activation(state: &InstanceState, bytes: Vec<u8>) -> bool {
 impl SingleInstance {
     /// Attempts to become the primary instance for `name`.
     ///
-    /// Returns [`ErrorKind::AlreadyRunning`] when another guard or process
+    /// Returns [`crate::ErrorKind::AlreadyRunning`] when another guard or process
     /// already owns the named mutex.
     pub fn acquire(name: &str) -> Result<Self, PlatformError> {
         validate_instance_name(name)?;
@@ -959,7 +964,7 @@ impl SingleInstance {
     /// [`Self::acquire_with_pipe`] over the named pipe.
     ///
     /// Uses the default [`PIPE_ACTIVATION_TIMEOUT_MS`] timeout. Returns
-    /// [`ErrorKind::NotFound`] when no pipe server is listening; use
+    /// [`crate::ErrorKind::NotFound`] when no pipe server is listening; use
     /// [`Self::forward_activation_auto`] to fall back to `WM_COPYDATA`.
     pub fn forward_pipe_activation(name: &str, payload: &[u8]) -> Result<(), PlatformError> {
         validate_instance_name(name)?;

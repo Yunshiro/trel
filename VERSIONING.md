@@ -10,7 +10,7 @@
 - `0.1.0` 是公共 alpha：公开 API、`app.toml` 规格细节、生成代码形状、CLI 输出、会话协议与
   原生渲染器都可能在后续 `0.x` 版本变更。
 - 各 crate 版本一起升级（workspace 统一版本），不单独发布某一个 crate 的版本；实验性的
-  `trel-render-gpui` 同样跟随工作区版本，但保留独立的 `rust-version = "1.89"`。
+  `trel-render-gpui` 同样跟随工作区版本，但保留独立的 `rust-version = "1.100"`。
 - 当前唯一支持的安装/依赖方式是 git（见下节）；`README`/脚手架中的 `trel = "0.1.0"` 是
   为未来 crates.io 发布预留的版本号，现阶段不要假设 crates.io 可解析。
 
@@ -19,10 +19,10 @@
 | 范围 | 最低 Rust | 说明 |
 |---|---|---|
 | 工作区其余 crate（`trel`、`trel-core`、`trel-theme`、`trel-render-html`、`trel-spec`、`trel-codegen`、`trel-runtime`、`trel-test`、`trel-macros`、`trel-proto`、`trel-cli`） | **1.85** | `Cargo.toml` 的 `rust-version.workspace = true`；CI `msrv` 作业校验 `cargo check --workspace --all-targets --locked --exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench` |
-| `trel-render-gpui` | **1.89** | 依赖 GPUI 0.3.0；GPUI 跟踪最新 stable 且无 MSRV 保证，其依赖图当前需要 Rust 1.89+ |
-| `trel-contract-tests`、`trel-bench` | **1.89** | 测试/基准依赖 `trel-render-gpui`；不参与 1.85 MSRV 作业 |
+| `trel-render-gpui` | **1.100** | 依赖 GPUI 0.3.0；GPUI 跟踪最新 stable 且无 MSRV 保证，其依赖图当前需要 Rust 1.100+ |
+| `trel-contract-tests`、`trel-bench` | **1.100** | 测试/基准依赖 `trel-render-gpui`；不参与 1.85 MSRV 作业 |
 
-- 1.85 校验不覆盖原生渲染器及其测试/基准；使用原生后端的应用必须以 1.89+ 工具链构建。
+- 1.85 校验不覆盖原生渲染器及其测试/基准；使用原生后端的应用必须以 1.100+ 工具链构建。
 - GPUI 0.3.0 不是 Trel 自身控制的依赖，升级 GPUI（例如 0.3.x 依赖变动）可能提高
   `trel-render-gpui` 的 MSRV 或带来 API 破坏；每次升级都会在 `CHANGELOG.md` 记录，并按需
   调整 `rust-version` 与 CI MSRV 排除列表。不要假设 `trel-render-gpui` 会为支持旧 stable

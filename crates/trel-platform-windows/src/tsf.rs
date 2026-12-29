@@ -233,6 +233,7 @@ mod tests {
                     error.kind(),
                     ErrorKind::HResult(_) | ErrorKind::Win32(_) | ErrorKind::Unavailable
                 ));
+                eprintln!("skipped TSF session test on this session: {error}");
                 return;
             }
         };

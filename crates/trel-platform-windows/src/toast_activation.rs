@@ -25,7 +25,9 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use crate::error::{ErrorKind, PlatformError};
+#[cfg(any(windows, test))]
+use crate::error::ErrorKind;
+use crate::error::PlatformError;
 use crate::notifications::validate_app_user_model_id;
 #[cfg(windows)]
 use crate::notifications::MAX_APP_USER_MODEL_ID_LEN;
@@ -840,7 +842,7 @@ pub struct ToastActivator {
 
 impl ToastActivator {
     /// Creates a COM activator that records navigations and invokes `callback`.
-    /// On non-Windows targets returns [`ErrorKind::Unsupported`].
+    /// On non-Windows targets returns [`crate::ErrorKind::Unsupported`].
     pub fn new<F>(callback: F) -> Result<Self, PlatformError>
     where
         F: Fn(ToastActivation) + Send + Sync + 'static,
@@ -1402,6 +1404,7 @@ mod tests {
             Ok(guard) => guard,
             Err(error) if matches!(error.kind(), ErrorKind::Win32(_) | ErrorKind::Unavailable) => {
                 // Locked-down registry/service accounts can reject HKCU writes.
+                eprintln!("skipped toast activation registry test on this session: {error}");
                 return;
             }
             Err(error) => panic!("register toast activation: {error}"),
@@ -1527,6 +1530,7 @@ mod tests {
                     ErrorKind::HResult(_) | ErrorKind::Win32(_) | ErrorKind::Unavailable
                 ) =>
             {
+                eprintln!("skipped toast activator COM server test on this session: {error}");
                 return;
             }
             Err(error) => panic!("start toast activator server: {error}"),

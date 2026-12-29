@@ -5,6 +5,35 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- End-to-end native runtime integration: `trel-render-gpui` adds
+  `examples/session_counter.rs` (queue `on_action` events, call `Session::act`, publish
+  `Session::tree()` through `TrelView::set_tree`) and `tests/runtime_integration.rs`,
+  which runs a real `trel-runtime::Session<CounterApp>` against `TrelView` on the GPUI
+  mock platform covering button actions, text input changes and undo/redo tree updates.
+  `trel-runtime` is a dev-dependency only, so the renderer crate's public dependency set
+  is unchanged.
+- Generated incremental-view differential test: `examples/tasks/tests/tasks.rs` adds
+  `random_operation_sequences_keep_incremental_view_equal_to_full_view`, a fixed-seed
+  300-step sequence of create/edit/toggle/complete/delete/filter/sort/select/form/toast
+  operations plus periodic undo/redo that asserts `app.view() == *session.tree()` after
+  every step.
+- Documentation and toolchain corrections: `trel-render-gpui`, `trel-contract-tests`
+  and `trel-bench` now declare `rust-version = "1.100"` because GPUI 0.3.0 uses standard
+  library APIs stabilized in Rust 1.98–1.100 (`map_or_default`, `DropGuard`,
+  `trim_prefix`/`trim_suffix`) — the previous 1.89 claim fails on Rust 1.96. Fixed
+  `NATIVE_RENDERER_GAP.md` row counts/stale baseline/63-role text, removed the
+  nonexistent `COMPONENT_ROADMAP.md` references, updated the stale `trel docs query
+  preview` text claiming the GPU renderer was absent, clarified that
+  `build_tree_with_bounds` expects physical pixels while `TrelView::node_bounds` returns
+  logical pixels, and documented that `UiaBridge` still requires host-side
+  `WM_GETOBJECT` subclassing (not provided by GPUI 0.3). Windows hidden-window tests now
+  fail loudly when `CreateWindowExW` fails instead of silently skipping, and environment
+  skips print their reason. Also fixed cross-platform test/lint blockers found while
+  verifying: the GPUI mock-platform OLE status test now expects `NoWindowHandle` on
+  Windows and `Unsupported` elsewhere, CLI client/session e2e and transport roundtrip
+  test temp directories use short names so Unix sockets fit `SUN_LEN` on macOS, and
+  Windows-only helper functions are `cfg(any(windows, test))` so non-Windows
+  `clippy -D warnings` passes.
 - Real GPUI headless GPU snapshots (`NATIVE_RENDERER_GAP.md` 6.1/6.4):
   `trel-render-gpui` adds additive feature `gpu-snapshot` and `gpu_snapshot` module:
   `render_gpu_image`/`render_gpu_fixture`/`render_gpu_fixtures`/`update_gpu_goldens`/
@@ -508,7 +537,7 @@ All notable changes to this project are documented in this file.
   alt-text image placeholders and text-glyph icons, and reported declared click
   actions to the host as `ActionEvent`s. Tests cover mapping logic plus GPUI
   mock-platform layout/draw and click dispatch; GPUI 0.3.0 tracks latest stable Rust
-  (currently requires Rust 1.89) so this crate is excluded from the workspace MSRV job.
+  (currently requires Rust 1.100) so this crate is excluded from the workspace MSRV job.
   Added `examples/hello.rs` and root guides `NATIVE_RENDERER_GUIDE.md`
   (usage/migration/role-matrix reference), `VERSIONING.md` (0.x compatibility,
   MSRV split and git/tag pinning policy) and `BENCHMARKS.md`.
@@ -548,7 +577,7 @@ All notable changes to this project are documented in this file.
   agree), and that every `trel-theme` token resolves identically across the
   theme CSS variables emitted into HTML and the native GPUI `ResolvedTheme`
   for light/dark built-in and custom themes (colors, fonts, radii, spacing,
-  shadows and motion). Like `trel-render-gpui`, this crate/tests need Rust 1.89+.
+  shadows and motion). Like `trel-render-gpui`, this crate/tests need Rust 1.100+.
 - Runnable benchmarks: new `trel-bench` binary crate using `std::time` only
   (no criterion dependency) covering session startup, GPUI mock-platform
   context/window setup and frame draw, runtime transition and streaming-style

@@ -9,8 +9,10 @@
 //!
 //! 1. On each rendered frame, call [`build_tree_with_bounds`] with the current
 //!    [`SemanticTree`] and a closure returning window-relative bounds
-//!    `(x0, y0, x1, y1)` for a semantic node id (for example from
-//!    `TrelView::node_bounds`).
+//!    `(x0, y0, x1, y1)` in **physical pixels** for a semantic node id.
+//!    `TrelView::node_bounds` returns logical GPUI pixels, so multiply by the
+//!    window scale factor (for example `window.scale_factor()`) on HiDPI
+//!    displays before passing bounds to the mapper.
 //! 2. On Windows, create `trel_platform_windows::UiaBridge::new(hwnd, focused,
 //!    tree, handler)` with the returned [`AccessibilityTree`], which drives
 //!    `accesskit_windows::Adapter` (WM_GETOBJECT / UIA provider). Later frames

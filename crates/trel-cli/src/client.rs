@@ -839,10 +839,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "trel-client-test-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        // Keep the directory name short: Unix domain socket paths are limited
+        // to SUN_LEN (104 bytes on macOS) and the test socket lives inside it.
+        let dir =
+            std::env::temp_dir().join(format!("trel-{tag}-{:x}-{nanos:x}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

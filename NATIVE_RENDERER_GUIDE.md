@@ -22,9 +22,9 @@ trel-render-gpui = { git = "https://github.com/Yunshiro/trel.git", rev = "<commi
 trel-render-gpui = { path = "../trel/crates/trel-render-gpui" }
 ```
 
-- **Rust 版本**：`trel-render-gpui` 的 `rust-version = "1.89"`，依赖 GPUI 0.3.0（跟踪最新
-  stable，其依赖图当前需要 Rust 1.89+）；工作区其余部分 MSRV 为 1.85。使用本 crate 的项目
-  必须使用 Rust 1.89+；它不参与工作区 1.85 MSRV 检查。
+- **Rust 版本**：`trel-render-gpui` 的 `rust-version = "1.100"`，依赖 GPUI 0.3.0（跟踪最新
+  stable，其依赖图当前需要 Rust 1.100+）；工作区其余部分 MSRV 为 1.85。使用本 crate 的项目
+  必须使用 Rust 1.100+；它不参与工作区 1.85 MSRV 检查。
 - `trel-render-gpui` 是独立的 workspace 成员，不改变 `trel` 门面 crate 的依赖与 HTML
   默认行为。如果你的应用已经直接依赖 GPUI，请保持与 `gpui = "0.3.0"` 兼容。
 - 可运行的最小窗口示例：`cargo run -p trel-render-gpui --example hello`（需要真实桌面窗口；
@@ -32,6 +32,10 @@ trel-render-gpui = { path = "../trel/crates/trel-render-gpui" }
   `trel-bench`；快照可用 `cargo run -p trel-render-gpui --example snapshots --locked` 校验，
   `-- --update` 重新生成，见 `crates/trel-render-gpui/tests/snapshots/README.md`；Linux/macOS 另有
   feature `gpu-snapshot` 的真实 GPUI 无头 GPU 快照，见下文第 6 条与 `tests/gpu_snapshots/README.md`）。
+- 完整 `Session` 端到端示例：`cargo run -p trel-render-gpui --example session_counter` 把
+  `RenderOptions::on_action` 收到的事件排队，由前台任务调用 `Session::act` 并把
+  `Session::tree()` 回写 `TrelView::set_tree`；无头版本见
+  `crates/trel-render-gpui/tests/runtime_integration.rs`（覆盖按钮、文本输入回调与 undo/redo）。
 
 ## 2. 最小用法
 
@@ -86,7 +90,11 @@ run(tree, options);
 - **语义树更新**：渲染器从不修改语义树。`on_action` 收到的 `ActionEvent { node_id, role, action }`
   应交给宿主状态机/运行时处理；宿主生成新的 `SemanticTree` 后调用 `TrelView::set_tree(tree, cx)`；
   需要替换回调时用 `TrelView::set_on_action` / `set_on_text_change` / `set_on_drag_drop` /
-  `set_on_value_change`。
+  `set_on_value_change`。回调在 GPUI 事件分发中同步执行且不携带 `App` 上下文，因此接
+  `trel-runtime` 的典型做法是把事件写入共享队列，在前台任务/下一帧调用 `Session::act`
+  （文本输入用 `on_text_change` → `Action::SetText`）并发布 `Session::tree()`；
+  `examples/session_counter.rs` 是完整最小实现，`tests/runtime_integration.rs` 在 mock 平台验证
+  action、文本输入、undo/redo 都会反映到渲染树。
 - **宿主回调**：
   - `on_text_change(TextChangeEvent { node_id, text, composing })`：可编辑 `TextInput` /
     `Textarea` / `Search` 与 CommandPalette 搜索框草稿；`composing=true` 表示 IME 预编辑中。
@@ -302,7 +310,8 @@ assert!(is_supported(Role::Button));
    选取的 Upload 文件经 `accept` 过滤后本地记录并通过 `on_files_dropped` 上报。
 6. **验证与回归**：以 HTML 预览作为视觉参考时，运行 `cargo test -p trel-contract-tests --locked`
    校验角色/主题契约；用 `cargo test -p trel-render-gpui --locked` 验证 mock-platform 布局/绘制、
-   交互、虚拟滚动、拖拽、动画纯函数与计时器行为（含 `interaction_driver` 交互驱动测试与
+   交互、虚拟滚动、拖拽、动画纯函数与计时器行为（含 `interaction_driver` 交互驱动测试、
+   `runtime_integration` 的 `Session` → `TrelView` → `Session::act` 端到端测试与
    `font_shaping` 字体资源/真实平台整形双向测试，后者在非 Windows 跳过）；用
    `cargo test -p trel-render-gpui --test snapshots --locked` 或
    `cargo run -p trel-render-gpui --example snapshots --locked` 校验 `tests/snapshots/` 的

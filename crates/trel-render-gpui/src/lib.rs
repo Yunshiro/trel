@@ -43,7 +43,7 @@
 //!   ([`accessibility::build_tree`]); GPUI 0.3 has no window accessibility hook,
 //!   so UIA wiring is host-owned.
 //! * GPUI 0.3.0 tracks the latest stable Rust (its dependency graph currently
-//!   needs Rust 1.89), newer than the rest of the workspace's 1.85 MSRV.
+//!   needs Rust 1.100), newer than the rest of the workspace's 1.85 MSRV.
 
 pub mod accessibility;
 pub mod animation;
