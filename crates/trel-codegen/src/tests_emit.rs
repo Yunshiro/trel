@@ -458,6 +458,60 @@ fn generated_host_signal_is_logged() {
         &[("alias", alias)],
     ));
 
+    if g.has_persistent_store() && g.create.is_some() {
+        s.push_str(&sub(
+            r#"
+#[test]
+fn generated_sqlite_store_persists_across_restart() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use trel::store::SqliteStore;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let file = std::env::temp_dir().join(format!(
+        "trel-generated-{}-{}-store.sqlite3",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_file(&file);
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(file.clone());
+
+    let mut first = TestApp::new_with_store::<@alias@>(
+        7,
+        Box::new(SqliteStore::open(&file).expect("open sqlite store")),
+    )
+    .expect("launch store-backed app");
+    let created = first.invoke(@intent@, @input@);
+    let id = created["id"].as_str().expect("invoke create returns the new id").to_string();
+    first.expect_state(&format!("@snake@.items | any(.id == \"{id}\")"));
+    let expected_hash = first.state_hash();
+    let expected_tree = first.tree_json();
+    drop(first);
+
+    let mut second = TestApp::new_with_store::<@alias@>(
+        7,
+        Box::new(SqliteStore::open(&file).expect("reopen sqlite store")),
+    )
+    .expect("relaunch store-backed app");
+    second.expect_state(&format!("@snake@.items | any(.id == \"{id}\")"));
+    assert_eq!(second.state_hash(), expected_hash);
+    assert_eq!(second.tree_json(), expected_tree);
+}
+"#,
+            &[
+                ("alias", alias),
+                ("intent", &rs_str(&create_intent)),
+                ("input", &input),
+                ("snake", snake),
+            ],
+        ));
+    }
+
     s
 }
 

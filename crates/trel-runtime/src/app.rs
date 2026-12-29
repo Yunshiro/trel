@@ -64,11 +64,35 @@ pub trait App: 'static {
         event: HostEvent,
         cx: &mut Ctx<'_>,
     ) -> Result<TransitionOutcome, UserError>;
+
+    /// Loads persisted state from an attached store during a store-backed session launch.
+    ///
+    /// Return `Ok(true)` when an existing persisted collection was loaded, or `Ok(false)`
+    /// when the store has no state for this app yet (the runtime then calls
+    /// [`App::save_to_store`] to persist the initial seeded state). The default is a no-op
+    /// used by hand-written apps and the default in-memory generated output.
+    fn load_from_store(&mut self, _store: &mut dyn trel_store::Store) -> Result<bool, UserError> {
+        Ok(false)
+    }
+
+    /// Persists the app's current records to the attached store after a committed mutation
+    /// (including undo, redo and checkpoint restore). The default is a no-op used by
+    /// hand-written apps and the default in-memory generated output.
+    fn save_to_store(&self, _store: &mut dyn trel_store::Store) -> Result<(), UserError> {
+        Ok(())
+    }
 }
 
 /// Generated applications implement this to tell the runtime how to build the initial state.
 pub trait AppInit: App + Sized {
     fn init(cx: &mut Ctx<'_>) -> Self;
+
+    /// Persistent store binding generated from `app.store`. `None` keeps the default
+    /// in-memory behavior; `Some(StoreConfig)` is returned by generated apps using
+    /// `app.store = "sqlite"` or `"memory"` with an explicit store binding.
+    fn store_config() -> Option<trel_store::StoreConfig> {
+        None
+    }
 }
 
 impl App for Box<dyn App> {
@@ -133,5 +157,13 @@ impl App for Box<dyn App> {
         cx: &mut Ctx<'_>,
     ) -> Result<TransitionOutcome, UserError> {
         (**self).on_event(event, cx)
+    }
+
+    fn load_from_store(&mut self, store: &mut dyn trel_store::Store) -> Result<bool, UserError> {
+        (**self).load_from_store(store)
+    }
+
+    fn save_to_store(&self, store: &mut dyn trel_store::Store) -> Result<(), UserError> {
+        (**self).save_to_store(store)
     }
 }

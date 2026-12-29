@@ -586,6 +586,23 @@ fn emit_impl(s: &mut String, g: &Gen) {
         )
     );
 
+    if g.has_persistent_store() {
+        s.push_str(
+            r#"
+    /// Allocates a fresh UUID that does not collide with existing rows (persistent stores
+    /// may reload rows created by earlier sessions that reused the same seed).
+    pub fn fresh_id(&self, cx: &mut Ctx) -> Uuid {
+        loop {
+            let id = cx.new_uuid();
+            if self.items.iter().all(|row| row.id != id) {
+                return id;
+            }
+        }
+    }
+"#,
+        );
+    }
+
     // ---- visible ---------------------------------------------------------------
     let filters = g
         .filter_cols
@@ -688,7 +705,11 @@ fn emit_impl(s: &mut String, g: &Gen) {
             .iter()
             .map(|f| {
                 let expr = if f.name == "id" {
-                    "cx.new_uuid()".to_string()
+                    if g.has_persistent_store() {
+                        "self.fresh_id(cx)".to_string()
+                    } else {
+                        "cx.new_uuid()".to_string()
+                    }
                 } else if g.editable_fields.iter().any(|e| e.name == f.name) {
                     f.name.clone()
                 } else {

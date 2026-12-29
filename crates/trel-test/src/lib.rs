@@ -34,6 +34,37 @@ impl TestApp {
         Self { session }
     }
 
+    /// Creates a fresh deterministic session attached to an explicit persistent store.
+    ///
+    /// The generated app's [`trel_runtime::App::load_from_store`] hook runs at launch
+    /// (loading existing rows or returning `false` so the runtime persists initial rows),
+    /// and every committed mutation (including undo/redo/checkpoint restore) persists through
+    /// [`trel_runtime::App::save_to_store`]. [`TestApp::new`] remains memory-only so
+    /// generated in-memory tests stay isolated and deterministic.
+    pub fn new_with_store<A: AppInit>(
+        seed: u64,
+        store: Box<dyn trel_store::Store>,
+    ) -> Result<Self, UserError> {
+        Self::new_with_config_and_store::<A>(seed, SessionConfig::default(), store)
+    }
+
+    /// Like [`TestApp::new_with_store`] with an explicit [`SessionConfig`].
+    pub fn new_with_config_and_store<A: AppInit>(
+        seed: u64,
+        config: SessionConfig,
+        store: Box<dyn trel_store::Store>,
+    ) -> Result<Self, UserError> {
+        let session = Session::launch_with_principal_and_config_and_store(
+            seed,
+            Actor::test(),
+            trel_runtime::Principal::admin(),
+            config,
+            store,
+            |cx| Box::new(A::init(cx)) as Box<dyn App>,
+        )?;
+        Ok(Self { session })
+    }
+
     pub fn session(&self) -> &Session<Box<dyn App>> {
         &self.session
     }

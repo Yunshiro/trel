@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Persistent storage (`NATIVE_RENDERER_GAP.md` 4.4): `app.store` now accepts `memory`
+  (default, unchanged) and `sqlite` with an optional project-relative `app.store_path`
+  (`.sqlite3`/`.sqlite`/`.db`, default `.trel/store.sqlite3`; absolute paths, drive/scheme
+  prefixes, backslashes, `.`/`..` components and escaping symlinks are rejected with
+  `TREL-SPEC-0014`; `TREL_STORE_PATH` overrides the path at runtime). Added workspace crates
+  `trel-store` (`Store` trait with ordered JSON-object collections, `MemoryStore`,
+  `StoreConfig`/`StoreError`, safe store path validation/resolution) and `trel-store-sqlite`
+  (`SqliteStore`/`open_store` using `rusqlite` 0.32.1 bundled SQLite via `libsqlite3-sys`/`cc`,
+  transactional whole-collection replacement with collection-existence and schema-version
+  checks, corruption/error reporting). `App` gained default `load_from_store`/`save_to_store`
+  hooks and `AppInit::store_config`; `Session::launch_with_store` /
+  `launch_as_with_config_and_store` / `launch_with_principal_and_config_and_store` load or seed
+  persisted rows at launch and persist after every committed mutation (including undo, redo,
+  signals/batches and checkpoint restore) with save-failure rollback, while `TestApp::new`
+  remains memory-only and `TestApp::new_with_store` attaches an explicit store. Codegen emits
+  `src/generated/store.rs`, `AppInit::store_config`, `App::load_from_store`/`save_to_store` and a
+  collision-free `fresh_id` helper plus a restart round-trip test **only** for sqlite specs;
+  memory-store generated output (including `examples/tasks`) stays byte-identical.
+  `serve_session`/`trel run` open the configured store automatically. Added
+  `examples/tasks-sqlite` with cross-restart form create/edit/delete, complete, undo/redo,
+  ordering/ID and corrupt-row tests; store crates cover CRUD, ordering, restart, invalid-row
+  atomicity, corrupt files/rows/schema, path validation/escaping and environment override.
+  Boundaries: only record rows persist (filters/sort/selection/dialog/toast are transient),
+  each mutation replaces the whole collection in one transaction (no row-level diff, schema
+  migration, encryption or multi-writer coordination beyond SQLite `busy_timeout`), and the
+  generator still supports one table screen plus at most one form dialog.
 - Typed/compiled component props: `trel-core` now exposes `CompiledProps` (`Node::compile_props()` /
   `compile_props_checked()`, `Role::compile_props()` / `compile_props_checked()`,
   `ComponentSchema::compile_props()`), `CompiledProp`, typed `PropValue`

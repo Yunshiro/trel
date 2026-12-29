@@ -6,7 +6,8 @@ set -eu
 # so rustfmt is checked on the library/CLI crates only (same as CI).
 cargo fmt \
   -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui \
-  -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto \
+  -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite \
+  -p trel-runtime -p trel-test -p trel-proto \
   -p trel-macros -p trel-cli -p trel-platform-windows \
   -p trel-contract-tests -p trel-bench -- --check
 
@@ -22,5 +23,9 @@ RUSTDOCFLAGS="-D warnings" CARGO_TARGET_DIR=target/doc-cli cargo doc -p trel-cli
 cargo build -p trel-cli --locked
 
 cd examples/tasks
+../../target/debug/trel check
+../../target/debug/trel test
+
+cd ../tasks-sqlite
 ../../target/debug/trel check
 ../../target/debug/trel test

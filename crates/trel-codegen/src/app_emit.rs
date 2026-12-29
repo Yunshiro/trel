@@ -44,6 +44,9 @@ pub fn emit(g: &Gen) -> String {
     }
     let _ = writeln!(s, "use serde::{{Deserialize, Serialize}};");
     let _ = writeln!(s, "use serde_json::{{json, Value}};");
+    if g.has_persistent_store() {
+        let _ = writeln!(s, "use super::store as persistent_store;");
+    }
     let _ = writeln!(s, "use trel::prelude::*;\n");
 
     // struct
@@ -91,7 +94,7 @@ pub struct @app@ {
             @screen_snake@: @state@::new(cx),@init_dialog@
         }
     }
-}
+@store_config_fn@}
 
 impl App for @app@ {
     fn name(&self) -> &'static str {
@@ -153,7 +156,7 @@ impl App for @app@ {
 @dynamic_arms@
         Err(UserError::unknown_node(node))
     }
-}
+@store_hooks@}
 
 @submit_fn@
 
@@ -200,11 +203,44 @@ impl App for @app@ {
                 ("dynamic_arms", &dynamic_arms(g)),
                 ("submit_fn", &submit_fn(g)),
                 ("capabilities_fn", &capabilities_fn(g)),
+                ("store_config_fn", &store_config_fn(g)),
+                ("store_hooks", &store_hooks(g)),
             ]
         )
     );
 
     s
+}
+
+fn store_config_fn(g: &Gen) -> String {
+    if g.has_persistent_store() {
+        "\n    fn store_config() -> Option<StoreConfig> {\n        Some(persistent_store::store_config())\n    }\n"
+            .to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn store_hooks(g: &Gen) -> String {
+    if !g.has_persistent_store() {
+        return String::new();
+    }
+    let snake = &g.screen_snake;
+    format!(
+        r#"
+    fn load_from_store(&mut self, store: &mut dyn Store) -> Result<bool, UserError> {{
+        let Some(items) = persistent_store::load_items(store)? else {{
+            return Ok(false);
+        }};
+        self.{snake}.items = items;
+        Ok(true)
+    }}
+
+    fn save_to_store(&self, store: &mut dyn Store) -> Result<(), UserError> {{
+        persistent_store::save_items(store, &self.{snake}.items)
+    }}
+"#
+    )
 }
 
 fn describe_dialog_stmt(g: &Gen) -> String {
@@ -279,15 +315,23 @@ fn static_arms(g: &Gen) -> String {
 
     if g.open_create_from_ui {
         let dialog_name = g.dialog.map(|d| d.name.as_str()).unwrap_or("");
+        let form_state = format!("{dialog_name}State");
+        let open_body = if g.has_persistent_store() {
+            format!(
+                "                let mut form = {form_state}::open_create(cx);\n                form.draft.id = self.{snake}.fresh_id(cx);\n                self.dialog = Some(form);"
+            )
+        } else {
+            format!("                self.dialog = Some({form_state}::open_create(cx));")
+        };
         arms.push(sub(
             r#"            "screens.@screen@/toolbar/new" => {
-                self.dialog = Some(@form_state@::open_create(cx));
+@body@
                 return Ok(TransitionOutcome::ok(json!({ "dialog": @dialog@ })));
             }"#,
             &[
                 ("screen", screen),
                 ("dialog", &rs_str(dialog_name)),
-                ("form_state", &format!("{dialog_name}State")),
+                ("body", &open_body),
             ],
         ));
     }

@@ -75,7 +75,28 @@ fn parse_profile(raw: &str) -> Result<SessionConfig, String> {
 }
 
 pub fn serve_session<A: AppInit>(args: SessionArgs) {
-    let session = Session::launch_with_config(args.seed, args.config, |cx| A::init(cx));
+    let session = if let Some(config) = A::store_config() {
+        let project_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let store = match trel_store_sqlite::open_store(&config, &project_dir) {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!(
+                    "trel session: cannot open {} store: {error}",
+                    config.backend.as_str()
+                );
+                std::process::exit(1);
+            }
+        };
+        match Session::launch_with_store(args.seed, args.config, store, |cx| A::init(cx)) {
+            Ok(session) => session,
+            Err(error) => {
+                eprintln!("trel session: cannot initialize store-backed state: {error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        Session::launch_with_config(args.seed, args.config, |cx| A::init(cx))
+    };
     serve(session, &args.socket, &args.token);
 }
 

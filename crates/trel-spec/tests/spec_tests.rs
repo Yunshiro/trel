@@ -57,6 +57,11 @@ fn example_spec_parses_and_fingerprint_is_stable() {
     let again = parse_str(&tasks_spec(), "app.toml").unwrap();
     assert_eq!(spec_fingerprint(&spec), spec_fingerprint(&again));
     assert_eq!(spec_fingerprint(&spec).len(), 16);
+    // Adding the optional `store_path` field must not change the memory-store fingerprint.
+    assert_eq!(spec_fingerprint(&spec), "f386d62485adff6d");
+    assert_eq!(spec.app.store.as_deref(), Some("memory"));
+    assert_eq!(spec.app.store_path, None);
+    assert!(!serde_json::to_string(&spec).unwrap().contains("store_path"));
 }
 
 #[test]
@@ -194,13 +199,114 @@ fn invalid_toml_is_a_single_diagnostic() {
 }
 
 #[test]
-fn unsupported_store_and_invalid_theme_paths_are_diagnosed() {
-    let store_spec = tasks_spec().replace("store   = \"memory\"", "store   = \"sqlite\"");
-    let diags = parse_str(&store_spec, "app.toml").unwrap_err();
+fn store_values_and_paths_are_validated() {
+    // The SQLite store (with or without an explicit project-relative path) is accepted.
+    let sqlite = tasks_spec().replace("store   = \"memory\"", "store   = \"sqlite\"");
+    let parsed = parse_str(&sqlite, "app.toml").expect("sqlite store must validate");
+    assert_eq!(parsed.app.store.as_deref(), Some("sqlite"));
+    assert_eq!(parsed.app.store_path, None);
+    let with_path = sqlite.replace(
+        "store   = \"sqlite\"",
+        "store   = \"sqlite\"\nstore_path = \"data/tasks.sqlite3\"",
+    );
+    let parsed = parse_str(&with_path, "app.toml").expect("relative sqlite path must validate");
+    assert_eq!(parsed.app.store_path.as_deref(), Some("data/tasks.sqlite3"));
+    assert!(serde_json::to_string(&parsed)
+        .unwrap()
+        .contains("\"store_path\":\"data/tasks.sqlite3\""));
+    assert_ne!(
+        spec_fingerprint(&parsed),
+        spec_fingerprint(&parse_str(&sqlite, "app.toml").unwrap())
+    );
+
+    // Unknown backends are diagnosed at /app/store.
+    let unknown = tasks_spec().replace("store   = \"memory\"", "store   = \"postgres\"");
+    let diags = parse_str(&unknown, "app.toml").unwrap_err();
     let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0014").unwrap();
     assert_eq!(diag.location.pointer, "/app/store");
+    assert!(diag.message.contains("postgres"));
+    assert!(diag.message.contains("memory"));
     assert!(diag.message.contains("sqlite"));
 
+    // `store_path` is only valid for sqlite.
+    let memory_path = tasks_spec().replace(
+        "store   = \"memory\"",
+        "store   = \"memory\"\nstore_path = \"data/tasks.sqlite3\"",
+    );
+    let diags = parse_str(&memory_path, "app.toml").unwrap_err();
+    let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0014").unwrap();
+    assert_eq!(diag.location.pointer, "/app/store_path");
+    assert!(diag.message.contains("only valid"));
+
+    // Unsafe sqlite paths are rejected with TREL-SPEC-0014.
+    for bad in [
+        "../outside.sqlite3",
+        "/etc/tasks.sqlite3",
+        "data\\tasks.sqlite3",
+        "C:/tasks.sqlite3",
+        "data/tasks.txt",
+        "data/../../tasks.sqlite3",
+        "",
+    ] {
+        let spec = sqlite.replace(
+            "store   = \"sqlite\"",
+            &format!("store   = \"sqlite\"\nstore_path = \"{bad}\""),
+        );
+        let diags = parse_str(&spec, "app.toml").unwrap_err();
+        let diag = diags
+            .iter()
+            .find(|d| d.code == "TREL-SPEC-0014")
+            .unwrap_or_else(|| panic!("missing TREL-SPEC-0014 for `{bad}`"));
+        assert_eq!(diag.location.pointer, "/app/store_path");
+        assert!(
+            diag.message.contains("invalid store path")
+                || diag.message.contains("unsupported store"),
+            "unexpected message for `{bad}`: {}",
+            diag.message
+        );
+    }
+
+    let rule = explain("TREL-SPEC-0014").unwrap();
+    assert!(rule.cause.contains("sqlite"));
+    assert!(rule.cause.contains("store_path"));
+    assert!(rule.fix.contains("sqlite"));
+}
+
+#[test]
+fn load_rejects_sqlite_store_symlink_escape() {
+    let project = temp_project("store-load");
+    let app = tasks_spec()
+        .replace("theme   = \"design/tokens.toml\"\n", "")
+        .replace(
+            "store   = \"memory\"",
+            "store   = \"sqlite\"\nstore_path = \"data/tasks.sqlite3\"",
+        );
+    std::fs::write(project.join("app.toml"), &app).unwrap();
+    let app_path = project.join("app.toml");
+    // Missing target directory is fine: it is created when the store opens.
+    assert!(trel_spec::load(&app_path).is_ok());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = temp_project("store-outside");
+        symlink(&outside, project.join("data")).unwrap();
+        let diags = trel_spec::load(&app_path).unwrap_err();
+        let diag = diags.iter().find(|d| d.code == "TREL-SPEC-0014").unwrap();
+        assert_eq!(diag.location.pointer, "/app/store_path");
+        assert!(
+            diag.message.contains("outside the project directory")
+                || diag.message.contains("symlink"),
+            "unexpected message: {}",
+            diag.message
+        );
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[test]
+fn unsupported_store_and_invalid_theme_paths_are_diagnosed() {
     // Relative `.toml` paths are no longer restricted to the built-in name; the
     // project loading path validates readability separately.
     let custom = tasks_spec().replace(

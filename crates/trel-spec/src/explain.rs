@@ -76,10 +76,10 @@ pub static RULES: &[RuleDoc] = &[
     },
     RuleDoc {
         code: "TREL-SPEC-0014",
-        title: "Unsupported store",
-        cause: "This build only implements the in-memory store; other `app.store` values are not available yet.",
-        fix: "Set `store = \"memory\"` or remove the key.",
-        example: "[app]\nname = \"Tasks\"\nstore = \"memory\"",
+        title: "Invalid or unsupported store",
+        cause: "`app.store` must be `memory` (default) or `sqlite`. With `store = \"sqlite\"`, optional `app.store_path` must be a project-relative `.sqlite3`, `.sqlite` or `.db` path inside the project directory (no absolute paths, drive/scheme prefixes, backslashes, `.`/`..` components or symlink escapes); `store_path` is rejected for the memory store. The `TREL_STORE_PATH` environment variable can override the SQLite path at runtime.",
+        fix: "Set `store = \"memory\"` (or remove `store`) for in-memory state, or set `store = \"sqlite\"` with an optional safe relative `store_path` such as `data/tasks.sqlite3` (default `.trel/store.sqlite3`).",
+        example: "[app]\nname = \"Tasks\"\nstore = \"sqlite\"\nstore_path = \"data/tasks.sqlite3\"",
     },
     RuleDoc {
         code: "TREL-SPEC-0020",

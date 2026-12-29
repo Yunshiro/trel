@@ -8,7 +8,7 @@ use trel_core::{Confirm, Risk};
 const TOP_KEYS: &[&str] = &[
     "schema", "app", "types", "enums", "screens", "dialogs", "patterns",
 ];
-const APP_KEYS: &[&str] = &["name", "theme", "store", "session", "init"];
+const APP_KEYS: &[&str] = &["name", "theme", "store", "store_path", "session", "init"];
 const TABLE_KEYS: &[&str] = &[
     "columns",
     "sortable",
@@ -40,15 +40,33 @@ pub fn load(path: &Path) -> Result<Spec, Vec<Diagnostic>> {
         )]
     })?;
     let spec = parse_str(&source, &file)?;
+    let project_dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     if let Some(theme) = &spec.app.theme {
-        let project_dir = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
         if let Err(reason) = crate::theme::load_theme_file(project_dir, theme) {
             let mut diag = Diagnostic::error("TREL-SPEC-0013", reason, file, "/app/theme");
             diag.expected = Some(
                 "a valid theme TOML file inside the project (including safe dark tokens and extension keys), or remove `theme` to use the built-in light/dark tokens"
+                    .to_string(),
+            );
+            return Err(vec![diag]);
+        }
+    }
+    if spec.app.store.as_deref() == Some("sqlite") {
+        let configured = spec.app.store_path.as_deref();
+        if let Err(error) =
+            trel_store::resolve_store_path_with_override(project_dir, configured, None)
+        {
+            let pointer = if configured.is_some() {
+                "/app/store_path"
+            } else {
+                "/app/store"
+            };
+            let mut diag = Diagnostic::error("TREL-SPEC-0014", error.to_string(), file, pointer);
+            diag.expected = Some(
+                "a project-relative `.sqlite3`, `.sqlite` or `.db` path inside the project (no absolute paths, `..` components or escaping symlinks), or remove `store_path` to use `.trel/store.sqlite3`"
                     .to_string(),
             );
             return Err(vec![diag]);
@@ -337,6 +355,7 @@ impl Cx {
                     name: String::new(),
                     theme: None,
                     store: None,
+                    store_path: None,
                     session: None,
                     init: None,
                 }
@@ -375,15 +394,37 @@ impl Cx {
                     }
                 }
                 let store = self.opt_str(t, "store", "/app");
-                if let Some(store) = &store {
-                    if store != "memory" {
+                let store_path = self.opt_str(t, "store_path", "/app");
+                let store_kind = store.as_deref().unwrap_or("memory");
+                match store_kind {
+                    "memory" => {
+                        if store_path.is_some() {
+                            self.err_expected(
+                                "TREL-SPEC-0014",
+                                "/app/store_path",
+                                "`store_path` is only valid with `store = \"sqlite\"`",
+                                "remove `store_path` or set `store = \"sqlite\"`",
+                            );
+                        }
+                    }
+                    "sqlite" => {
+                        if let Some(path) = &store_path {
+                            if let Err(reason) = trel_store::validate_store_path(path) {
+                                self.err_expected(
+                                    "TREL-SPEC-0014",
+                                    "/app/store_path",
+                                    format!("invalid store path `{path}`: {reason}"),
+                                    "a project-relative `.sqlite3`, `.sqlite` or `.db` path such as \"data/tasks.sqlite3\"",
+                                );
+                            }
+                        }
+                    }
+                    other => {
                         self.err_expected(
                             "TREL-SPEC-0014",
                             "/app/store",
-                            format!(
-                                "unsupported store `{store}`: this build only supports the in-memory store"
-                            ),
-                            "store = \"memory\"",
+                            format!("unsupported store `{other}`: expected `memory` or `sqlite`"),
+                            "store = \"memory\" or store = \"sqlite\"",
                         );
                     }
                 }
@@ -391,6 +432,7 @@ impl Cx {
                     name,
                     theme,
                     store,
+                    store_path,
                     session: self.opt_str(t, "session", "/app"),
                     init,
                 }
@@ -406,6 +448,7 @@ impl Cx {
                     name: String::new(),
                     theme: None,
                     store: None,
+                    store_path: None,
                     session: None,
                     init: None,
                 }

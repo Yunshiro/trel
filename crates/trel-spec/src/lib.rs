@@ -13,6 +13,7 @@ pub use model::*;
 pub use parse::{load, parse_str};
 pub use theme::{load_theme_file, resolve_theme_path, validate_theme_path};
 pub use trel_core::{Confirm, Risk};
+pub use trel_store::{validate_store_path, DEFAULT_STORE_PATH, STORE_PATH_ENV};
 
 use sha2::{Digest, Sha256};
 

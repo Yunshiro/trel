@@ -6,6 +6,7 @@
 mod app_emit;
 mod form_emit;
 mod schema;
+mod store_emit;
 mod table_emit;
 mod tests_emit;
 mod types_emit;
@@ -47,6 +48,9 @@ pub fn generate(spec: &Spec, crate_name: &str) -> Result<Generated, Vec<Diagnost
         );
     }
     files.insert("src/generated/app.rs".into(), app_emit::emit(&g));
+    if g.store.is_some() {
+        files.insert("src/generated/store.rs".into(), store_emit::emit(&g));
+    }
     files.insert(
         "src/generated/capabilities.json".into(),
         schema::manifest_json(&g),
@@ -107,6 +111,15 @@ fn precheck(spec: &Spec) -> Vec<Diagnostic> {
     diags
 }
 
+/// Persistent store binding generated for specs with `app.store = "sqlite"`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreBinding {
+    /// Collection name (screen snake_case) used in the store.
+    pub collection: String,
+    /// Optional project-relative path from `app.store_path`.
+    pub path: Option<String>,
+}
+
 pub struct Gen<'a> {
     pub spec: &'a Spec,
     pub crate_name: String,
@@ -117,6 +130,9 @@ pub struct Gen<'a> {
     pub dialog: Option<&'a Dialog>,
     pub screen_snake: String,
     pub dialog_snake: Option<String>,
+    /// Present only when a persistent (`sqlite`) store is configured; memory/default specs
+    /// generate byte-identical output without store hooks.
+    pub store: Option<StoreBinding>,
     pub app_struct: String,
     pub test_alias: String,
     pub create: Option<&'a IntentDecl>,
@@ -144,6 +160,13 @@ impl<'a> Gen<'a> {
         let dialog = spec.open_dialog();
         let screen_snake = to_snake(&screen.name);
         let dialog_snake = dialog.map(|d| to_snake(&d.name));
+        let store = match spec.app.store.as_deref() {
+            Some("sqlite") => Some(StoreBinding {
+                collection: screen_snake.clone(),
+                path: spec.app.store_path.clone(),
+            }),
+            _ => None,
+        };
         let create = spec.intent(&screen.name, "create");
         let edit = spec.intent(&screen.name, "edit");
         let complete = spec.intent(&screen.name, "complete");
@@ -199,6 +222,7 @@ impl<'a> Gen<'a> {
             dialog,
             screen_snake,
             dialog_snake,
+            store,
             app_struct: format!("{}App", screen.name),
             test_alias: format!("{}TestApp", screen.name),
             create,
@@ -229,6 +253,10 @@ impl<'a> Gen<'a> {
 
     pub fn has_dialog(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    pub fn has_persistent_store(&self) -> bool {
+        self.store.is_some()
     }
 
     pub fn has_select(&self) -> bool {

@@ -14,12 +14,15 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `crates/trel-contract-tests` — HTML/native 共享契约一致性集成测试（94 个 Role 的 schema/dispatch/fallback、`Role::ALL` 覆盖、主题 token 在 `trel-theme` → HTML CSS 变量 → GPUI `ResolvedTheme` 的 light/dark 一致性）；依赖 `trel-render-gpui`，需要 Rust 1.89+
   - `crates/trel-bench` — 可运行 `std::time` 基准套件二进制 `trel-bench`（启动/上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐、GPUI mock-platform 帧绘制）；依赖 `trel-render-gpui`，需要 Rust 1.89+
   - `crates/trel-spec` — `app.toml` 解析、校验诊断（`TREL-SPEC-*`）与 `explain` 规则
-  - `crates/trel-codegen` — `app.toml` → 可读 Rust、`capabilities.json`、默认测试与规格指纹
+  - `crates/trel-codegen` — `app.toml` → 可读 Rust、`capabilities.json`、默认测试与规格指纹；sqlite 规格额外生成 `store.rs` 与存储钩子
+  - `crates/trel-store` — 存储抽象 `Store`、`MemoryStore`、`StoreConfig`/`StoreError` 与项目相对存储路径校验/解析（`TREL_STORE_PATH` 覆盖）
+  - `crates/trel-store-sqlite` — `rusqlite` bundled SQLite 持久化后端（`SqliteStore`、`open_store`、事务整集合替换）
   - `crates/trel-runtime` — `App` trait、确定性 `Session`、虚拟时钟、undo/redo、确定性检查点、Timer/Signal 效果、事件日志、观察 diff 与查询
   - `crates/trel-test` / `crates/trel-macros` — `TestApp` 无头测试驱动（含 redo/signal/checkpoint）与 `#[trel::test]`
   - `crates/trel-proto` — 本机逐行 JSON 会话协议（Unix domain socket / Windows 回环 TCP；每会话 token；含 redo/signal/checkpoint/restore 与分块 restore_begin/chunk/commit/abort）
   - `crates/trel-cli` — `trel` 二进制：`new/gen/check/test/bless/run/describe/tree/act/invoke/observe/expect/trace/wait/undo/redo/signal/checkpoint/restore/stop/preview/explain/catalog/docs`
-  - `examples/tasks` — 示例应用（`table` + `form`）；细节见 `examples/tasks/AGENTS.md`
+  - `examples/tasks` — 示例应用（`table` + `form`，`store = "memory"`）；细节见 `examples/tasks/AGENTS.md`
+  - `examples/tasks-sqlite` — 持久化示例应用（`store = "sqlite"`、`store_path = "data/tasks.sqlite3"`，生成存储钩子与跨重启测试）
   - `.github/workflows/ci.yml` — CI（rustfmt / clippy / 三平台测试 / Windows 原生 headless mock-platform 渲染作业 / rustdoc / MSRV / 示例与脚手架 e2e）
   - `scripts/check.sh` — 本地统一检查入口（fmt + clippy + 全量测试 + rustdoc + 示例门禁）
   - `TESTING.md` — 测试分层、跨平台注意事项与新增测试约定
@@ -36,7 +39,7 @@ sh scripts/check.sh                    # 统一完整检查：fmt + clippy + 全
 cargo fetch --locked                   # 按 Cargo.lock 拉取依赖（构建/测试也会自动拉取）
 
 # 单独运行各项检查
-cargo fmt -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-platform-windows -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros -p trel-cli -p trel-contract-tests -p trel-bench -- --check
+cargo fmt -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-platform-windows -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite -p trel-runtime -p trel-test -p trel-proto -p trel-macros -p trel-cli -p trel-contract-tests -p trel-bench -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --all-targets
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
@@ -68,7 +71,7 @@ cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 BE
 - `Cargo.lock` 仅在 manifest 变更时更新；所有检查命令使用 `--locked`。
 - 生成代码必须可读且 clippy-clean；Windows 上注意 CRLF/LF 归一化（漂移检查、语义快照与规格测试已处理）。Windows 上静态与会话 CLI 命令均可用：会话协议在 Unix 使用用户私有 Unix domain socket，在 Windows 使用仅绑定 `127.0.0.1` 的回环 TCP 与临时端点 discovery 文件；两平台都保留每会话 token 鉴权、1 MiB 请求行、30 秒超时与分批恢复上限。
 - 高风险路径统一列在 `REVIEW.md`。
-- 非目标/已知边界：0.x 默认仍交付语义树 → HTML/CSS 预览层；`trel-render-gpui` 仅是独立的实验性 T0 原生 GPUI 渲染骨架（32 个核心 Role、只读输入、占位图片/文本字形图标、mock-platform 测试、依赖需 Rust 1.89+），不做完整原生文本编辑/文本整形引擎与 PNG 黄金截图流水线；`trel-platform-windows` 的 OLE 拖入仅处理 `CF_HDROP` 文件（复制语义，不提供拖出源/虚拟文件）、WinRT toast 仅展示不实现点击激活、命名管道仅在 `acquire_with_pipe`/`forward_activation_auto` 中启用（默认 API 保持 `WM_COPYDATA`）、IME 仅提供 IMM32 辅助而不实现完整 TSF/候选 UI，且无 macOS/Linux 原生实现（非 Windows 目标仅提供返回 `Unsupported` 的可编译桩）；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 仅接受 `memory`（未接 SQLite），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
+- 非目标/已知边界：0.x 默认仍交付语义树 → HTML/CSS 预览层；`trel-render-gpui` 是独立的实验性 T0/T1 原生 GPUI 渲染器（49 个核心 Role、原生可编辑输入/IME 路径、焦点/浮层、内联 SVG 图标、mock-platform 测试、依赖需 Rust 1.89+），不做完整原生文本整形/多光标引擎、虚拟滚动、拖拽状态机与 PNG 黄金截图流水线；`trel-platform-windows` 的 OLE 拖入仅处理 `CF_HDROP` 文件（复制语义，不提供拖出源/虚拟文件）、WinRT toast 仅展示不实现点击激活、命名管道仅在 `acquire_with_pipe`/`forward_activation_auto` 中启用（默认 API 保持 `WM_COPYDATA`）、IME 仅提供 IMM32 辅助而不实现完整 TSF/候选 UI，且无 macOS/Linux 原生实现（非 Windows 目标仅提供返回 `Unsupported` 的可编译桩）；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 支持 `memory`（默认，生成输出保持不变）与 `sqlite`（`trel-store`/`trel-store-sqlite`，安全项目相对 `store_path`，`TREL_STORE_PATH` 覆盖；仅持久化记录行、整集合事务替换、无迁移/加密），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
 
 ## Lightweight workflow
 

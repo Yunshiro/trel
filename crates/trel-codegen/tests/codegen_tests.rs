@@ -308,6 +308,116 @@ fn generated_undo_and_redo_assertions_follow_each_intent_undoable_flag() {
     assert_eq!(tests.matches("app.redo()").count(), 1);
 }
 
+fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+fn sqlite_spec() -> trel_spec::Spec {
+    let source = tasks_spec().replace(
+        "store   = \"memory\"",
+        "store      = \"sqlite\"\nstore_path = \"data/tasks.sqlite3\"",
+    );
+    parse_str(&source, "app.toml").expect("sqlite spec is valid")
+}
+
+#[test]
+fn memory_default_output_stays_byte_identical_to_examples_tasks() {
+    let generated = generate(&example(), "tasks_app").unwrap();
+    assert!(!generated.files.contains_key("src/generated/store.rs"));
+    let tasks_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tasks");
+    for (rel, content) in &generated.files {
+        let on_disk = std::fs::read_to_string(tasks_root.join(rel))
+            .unwrap_or_else(|error| panic!("read examples/tasks/{rel}: {error}"));
+        assert_eq!(
+            normalize_newlines(&on_disk),
+            *content,
+            "memory-store generated output changed for {rel}"
+        );
+    }
+    let app = &generated.files["src/generated/app.rs"];
+    for unexpected in [
+        "store_config",
+        "load_from_store",
+        "save_to_store",
+        "persistent_store",
+    ] {
+        assert!(
+            !app.contains(unexpected),
+            "memory app.rs must not contain `{unexpected}`"
+        );
+    }
+    let screen = &generated.files["src/generated/tasks.rs"];
+    assert!(!screen.contains("fresh_id"));
+    let tests = &generated.files["tests/generated_tasks.rs"];
+    assert!(!tests.contains("generated_sqlite_store_persists_across_restart"));
+    assert!(!tests.contains("new_with_store"));
+}
+
+#[test]
+fn sqlite_store_generates_hooks_store_module_and_roundtrip_test() {
+    let spec = sqlite_spec();
+    let first = generate(&spec, "tasks_app").unwrap();
+    let second = generate(&spec, "tasks_app").unwrap();
+    assert_eq!(first.files, second.files);
+    assert_eq!(first.files.len(), 8);
+    assert!(first.files.contains_key("src/generated/store.rs"));
+
+    let store = &first.files["src/generated/store.rs"];
+    assert!(store.contains("pub const COLLECTION: &str = \"tasks\";"));
+    assert!(store.contains("StoreConfig { backend: StoreBackend::Sqlite, path: Some(\"data/tasks.sqlite3\".to_string()) }"));
+    assert!(store.contains("pub fn load_items(store: &mut dyn Store)"));
+    assert!(store.contains("pub fn save_items(store: &mut dyn Store, items: &[Task])"));
+    assert!(store.contains("store/corrupt"));
+    assert!(store.contains("store.save_rows(COLLECTION, &rows)"));
+
+    let module = &first.files["src/generated/mod.rs"];
+    assert!(module.contains("pub mod store;"));
+
+    let app = &first.files["src/generated/app.rs"];
+    assert!(app.contains("use super::store as persistent_store;"));
+    assert!(app.contains("fn store_config() -> Option<StoreConfig>"));
+    assert!(app.contains("Some(persistent_store::store_config())"));
+    assert!(app.contains(
+        "fn load_from_store(&mut self, store: &mut dyn Store) -> Result<bool, UserError>"
+    ));
+    assert!(app.contains("fn save_to_store(&self, store: &mut dyn Store) -> Result<(), UserError>"));
+    assert!(app.contains("form.draft.id = self.tasks.fresh_id(cx);"));
+
+    let screen = &first.files["src/generated/tasks.rs"];
+    assert!(screen.contains("pub fn fresh_id(&self, cx: &mut Ctx) -> Uuid"));
+    assert!(screen.contains("id: self.fresh_id(cx),"));
+    assert!(!screen.contains("id: cx.new_uuid(),"));
+
+    let tests = &first.files["tests/generated_tasks.rs"];
+    assert!(tests.contains("fn generated_sqlite_store_persists_across_restart()"));
+    assert!(tests.contains("TestApp::new_with_store::<TasksTestApp>"));
+    assert!(tests.contains("use trel::store::SqliteStore;"));
+
+    // The path is optional: omitting `store_path` uses the default project-relative path.
+    let no_path = tasks_spec().replace("store   = \"memory\"", "store = \"sqlite\"");
+    let spec = parse_str(&no_path, "app.toml").unwrap();
+    let generated = generate(&spec, "tasks_app").unwrap();
+    let store = &generated.files["src/generated/store.rs"];
+    assert!(store.contains("StoreConfig { backend: StoreBackend::Sqlite, path: None }"));
+}
+
+#[test]
+fn examples_tasks_sqlite_generated_files_match_their_spec() {
+    let source = include_str!("../../../examples/tasks-sqlite/app.toml").replace("\r\n", "\n");
+    let spec = parse_str(&source, "app.toml").expect("example sqlite spec is valid");
+    let generated = generate(&spec, "tasks_sqlite_app").unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tasks-sqlite");
+    for (rel, content) in &generated.files {
+        let on_disk = std::fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|error| panic!("read examples/tasks-sqlite/{rel}: {error}"));
+        assert_eq!(
+            normalize_newlines(&on_disk),
+            *content,
+            "examples/tasks-sqlite/{rel} is out of date; run `trel gen`"
+        );
+    }
+}
+
 #[test]
 fn complete_intent_requires_a_bool_column() {
     let stripped = tasks_spec().replace(

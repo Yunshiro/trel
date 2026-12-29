@@ -19,3 +19,6 @@ pub use session::{
 
 // Re-export the core types most generated code touches through the runtime prelude.
 pub use trel_core::*;
+// Storage abstraction types used by generated store hooks (`App::load_from_store` /
+// `save_to_store`, `AppInit::store_config`) and prelude users.
+pub use trel_store::{Store, StoreBackend, StoreConfig, StoreError};

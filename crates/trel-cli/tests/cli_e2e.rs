@@ -343,6 +343,62 @@ fn scaffold_generate_check_and_drift_detection_work_cross_platform() {
 }
 
 #[test]
+fn sqlite_store_generation_and_path_validation_work_in_a_project() {
+    let root = temp_root("sqlite-store");
+    let project = scaffold_project(&root, "sqlite-app");
+    let app_path = project.join("app.toml");
+    let app = fs::read_to_string(&app_path).unwrap();
+    let sqlite = app.replace(
+        "store   = \"memory\"",
+        "store      = \"sqlite\"\nstore_path = \"data/tasks.sqlite3\"",
+    );
+    assert_ne!(sqlite, app);
+    fs::write(&app_path, sqlite).unwrap();
+
+    let gen = run_in(&project, &["--json", "gen"]);
+    assert!(gen.status.success(), "gen failed: {}", stderr(&gen));
+    let gen_value = parse_json(&gen);
+    let files: Vec<String> = gen_value["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_string())
+        .collect();
+    assert!(files.iter().any(|file| file == "src/generated/store.rs"));
+    let store_module = fs::read_to_string(project.join("src/generated/store.rs")).unwrap();
+    assert!(store_module.contains("StoreBackend::Sqlite"));
+    assert!(store_module.contains("Some(\"data/tasks.sqlite3\".to_string())"));
+    let app_rs = fs::read_to_string(project.join("src/generated/app.rs")).unwrap();
+    assert!(app_rs.contains("fn store_config() -> Option<StoreConfig>"));
+    assert!(app_rs.contains("fn load_from_store"));
+    assert!(app_rs.contains("fn save_to_store"));
+
+    let check = run_in(&project, &["check", "--no-cargo", "--format", "json"]);
+    assert!(check.status.success(), "check failed: {}", stderr(&check));
+    assert_eq!(parse_json(&check)["drift"], "clean");
+
+    // Unsafe store paths are rejected with TREL-SPEC-0014 at /app/store_path.
+    let invalid = fs::read_to_string(&app_path)
+        .unwrap()
+        .replace("data/tasks.sqlite3", "../escape.sqlite3");
+    fs::write(&app_path, invalid).unwrap();
+    let bad = run_in(&project, &["check", "--no-cargo", "--format", "json"]);
+    assert!(!bad.status.success());
+    let bad_value = parse_json(&bad);
+    assert!(diagnostic_codes(&bad_value).contains(&"TREL-SPEC-0014".to_string()));
+    assert_eq!(
+        bad_value["diagnostics"][0]["location"]["pointer"],
+        "/app/store_path"
+    );
+
+    let explain = run(&["--json", "explain", "TREL-SPEC-0014"]);
+    assert!(explain.status.success());
+    let rule = parse_json(&explain);
+    assert!(rule["cause"].as_str().unwrap().contains("sqlite"));
+    assert!(rule["fix"].as_str().unwrap().contains("sqlite"));
+}
+
+#[test]
 fn static_commands_explain_catalog_docs_and_errors() {
     let explain = run(&["--json", "explain", "TREL-SPEC-0142"]);
     assert!(explain.status.success(), "{}", stderr(&explain));

@@ -35,3 +35,10 @@ pub mod prelude {
 pub mod test {
     pub use trel_test::TestApp;
 }
+
+/// Persistent storage abstraction (`trel_store`) plus the bundled SQLite backend
+/// (`trel_store_sqlite`). Generated apps with `app.store = "sqlite"` use these hooks.
+pub mod store {
+    pub use trel_store::*;
+    pub use trel_store_sqlite::*;
+}

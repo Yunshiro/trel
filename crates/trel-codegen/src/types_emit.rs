@@ -8,6 +8,9 @@ pub fn emit_mod(g: &Gen) -> String {
     s.push_str("//! Generated module. Run `trel gen` after editing app.toml.\n\n");
     s.push_str("pub mod app;\n");
     s.push_str("pub mod types;\n");
+    if g.has_persistent_store() {
+        s.push_str("pub mod store;\n");
+    }
     let _ = writeln!(s, "pub mod {};", g.screen_snake);
     if let Some(dialog_snake) = &g.dialog_snake {
         let _ = writeln!(s, "pub mod {dialog_snake};");

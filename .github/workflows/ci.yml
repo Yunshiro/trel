@@ -21,7 +21,8 @@ jobs:
       - run: >-
           cargo fmt
           -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui
-          -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto
+          -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite
+          -p trel-runtime -p trel-test -p trel-proto
           -p trel-macros -p trel-cli -p trel-platform-windows
           -p trel-contract-tests -p trel-bench -- --check
 
@@ -105,6 +106,11 @@ jobs:
       - run: cargo build -p trel-cli --locked
       - name: Example app gate
         working-directory: examples/tasks
+        run: |
+          ../../target/debug/trel check
+          ../../target/debug/trel test
+      - name: Persistent SQLite example gate
+        working-directory: examples/tasks-sqlite
         run: |
           ../../target/debug/trel check
           ../../target/debug/trel test

@@ -12,11 +12,11 @@ sh scripts/check.sh
 
 脚本与 CI（`.github/workflows/ci.yml`）保持一致，依次执行：
 
-1. `cargo fmt`（仅库与 CLI crate，不含 `examples/tasks` 生成代码）
+1. `cargo fmt`（仅库与 CLI crate，不含 `examples/tasks` 与 `examples/tasks-sqlite` 生成代码）
 2. `cargo clippy --workspace --all-targets --locked -- -D warnings`
-3. `cargo test --workspace --locked --all-targets`（含集成测试、示例 target 与跨平台 CLI e2e）
+3. `cargo test --workspace --locked --all-targets`（含集成测试、示例 target、SQLite 存储与跨平台 CLI e2e）
 4. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
-5. 构建 `trel` CLI，并在 `examples/tasks` 中运行 `trel check` 与 `trel test`
+5. 构建 `trel` CLI，并在 `examples/tasks` 与 `examples/tasks-sqlite` 中运行 `trel check` 与 `trel test`
 
 CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MSRV（Rust 1.85）`cargo check --workspace --all-targets --locked --exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench` 与脚手架 e2e；另有 `native-render-windows` 作业在 `windows-latest` 上以 headless mock platform 运行 `cargo test -p trel-render-gpui --locked`、`cargo test -p trel-contract-tests --locked` 以及 `cargo run -p trel-bench --locked -- --quick --only native` 冒烟（不创建 GPU 设备/真实窗口，不做 PNG 像素断言）。Windows 上会话协议通过仅绑定 `127.0.0.1` 的回环 TCP 与临时端点 discovery 文件运行，因此跨平台测试覆盖真实会话的 `run`/`invoke`/`observe`/`signal`/`checkpoint`/`restore`/`preview --serve` 与 `stop`（包括 pid 兜底终止）；静态 CLI 命令与所有纯逻辑/渲染/解析测试同样在 Windows 运行。Windows 本地请用 Git Bash 运行 `scripts/check.sh`（若本机 shell/PATH 环境导致脚本失败，可直接分别运行等价的 cargo 命令）。
 
@@ -31,7 +31,12 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | 运行时补丁与增量视图 | `crates/trel-runtime/tests/runtime_patch_tests.rs` | `Session::tree_patch_since(rev)`/`last_patch()` 在 intent、结构变化、signal/`signal_batch`、undo/redo、检查点恢复后与 `tree_at` 快照 diff 一致且可重建当前树；`snapshot_history` 禁用/淘汰时与 `observe` 一致的 `validation/invalid` 边界；`App::view_patch` 命中时不再调用 `view()`、无法表示时回退完整视图、非法补丁安全回退；taint/undo/redo/检查点形状与确定性 hash 不变 |
 | 标识符/参数边界与模糊 | `crates/trel-core/tests/id_boundaries.rs` | `Uuid`/`Date` 严格解析、固定种子随机输入不 panic、`params` 任意 JSON |
 | 主题解析模糊 | `crates/trel-theme/tests/theme_fuzz.rs` | 随机/畸形 TOML 与结构化 token/扩展段（`[css]`/`[dark.css]`/`[component.*]`/`[dark.component.*]`/`[dark.*]`）文档不 panic；接受主题的全部输出 API（`:root`/暗色/媒体查询/scoped/组件 CSS）不得注入声明、未闭合引号括号或资源加载函数；失败结果诊断非空；另含合法扩展段输出与分隔符回归测试 |
-| 规格解析模糊 | `crates/trel-spec/tests/spec_fuzz.rs` | `parse_str` 随机/变异 TOML 不 panic、诊断结构完整、`FieldType`/theme 路径边界 |
+| 规格解析模糊 | `crates/trel-spec/tests/spec_fuzz.rs` | `parse_str` 随机/变异 TOML（含 `store`/`store_path` token）不 panic、诊断结构完整、`FieldType`/theme 路径边界；`spec_tests.rs` 覆盖 `store = "memory"|"sqlite"`、项目相对 `store_path` 语法/逃逸符号链接（Unix）与 `TREL-SPEC-0014` explain，内存默认规格指纹保持 `f386d62485adff6d` |
+| 存储抽象与路径 | `crates/trel-store/tests/store_tests.rs` | `MemoryStore` 按集合 CRUD/顺序/`None` 与空集合区分、非法行原子拒绝；`validate_store_path` 与 `resolve_store_path_with_override` 覆盖绝对/反斜杠/盘符/`.`/`..`/扩展名/目录目标、Unix 符号链接逃逸与 `TREL_STORE_PATH` 覆盖 |
+| SQLite 后端 | `crates/trel-store-sqlite/tests/sqlite_tests.rs` | `SqliteStore` 文件与内存库的集合 CRUD、顺序/集合存在性/重启往返、Unicode/JSON 往返、非法行事务回滚、损坏数据库文件/损坏行/ID 不匹配/schema 版本拒绝、`open_store` 的 memory/sqlite 相对路径与拒绝逃逸路径 |
+| 生成器存储输出 | `crates/trel-codegen/tests/codegen_tests.rs` | memory 默认生成与 `examples/tasks` 逐字节一致且不含 store 钩子；sqlite 规格生成 `store.rs`、`AppInit::store_config`、`App::load_from_store`/`save_to_store`、`fresh_id` 与重启往返测试；`examples/tasks-sqlite` 生成文件与生成器一致 |
+| 运行时存储集成 | `crates/trel-runtime/tests/runtime_store_tests.rs` | 启动时首次种子持久化与已有行加载、`invoke`/undo/redo/`restore_checkpoint` 后同步、加载失败与保存失败（invoke/undo/redo）返回 `store/error` 并完整回滚内存状态与存储内容 |
+| 持久化示例 | `examples/tasks-sqlite/tests/sqlite_store.rs`、`tests/generated_tasks.rs` | 表单创建/编辑/删除、complete、undo/redo 跨重启往返、种子顺序与 ID 稳定、同 seed 新建 ID 防碰撞、生成 `store_config` 路径解析与 `store/corrupt` 畸形行；生成测试包含 `generated_sqlite_store_persists_across_restart` |
 | 运行时状态机不变量 | `crates/trel-runtime/tests/runtime_invariants.rs` | 随机操作序列下 rev 单调、日志/快照上限、state hash 可复现、失败操作不可观测、undo/timer/taint 恢复、权限+taint 组合、`observe` 与 `tree_diff` 一致、同脚本重放一致 |
 | 运行时轻量配置与视图复用 | `crates/trel-runtime/tests/runtime_config_tests.rs` | `SessionConfig` 默认与历史行为一致、`lightweight`、构造器、超界夹紧与检查点 `config` 校验/裁剪；`snapshot_history`/`log_capacity`/`undo_depth` 为 0 或小值时的 observe/undo/redo/taint/principal 安全语义；`App::view_shared` 缓存复用与共享 `Arc` 树 diff 跳过 |
 | 运行时事件批处理 | `crates/trel-runtime/tests/runtime_batch_tests.rs` | `Session::signal_batch` 顺序交付、单次 rev/log/snapshot 提交、timer/effect id、domain delta 合并与保留树键、空/超界/非法输入、错误/回环/非法信号原子回滚、RNG/taint/redo/principal 语义、确定性重放与检查点往返、伪造批处理日志拒绝；`trel-proto` 同步覆盖 RPC 与 `--profile` 参数 |
@@ -46,7 +51,7 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | CLI 跨平台 e2e | `crates/trel-cli/tests/cli_e2e.rs` | `trel new`/`gen`/`check --no-cargo`/`explain`/`catalog`/`docs`，JSON/人类输出、退出码、诊断码、`gen` 幂等与漂移检测（`TREL-GEN-0001/0002/0003`）、CRLF 归一化、临时目录清理 |
 | 会话传输与 CLI 会话 e2e | `crates/trel-proto/tests/transport_roundtrip.rs`、`crates/trel-cli/tests/session_e2e.rs` | 跨平台（含 Windows 回环 TCP）真实会话服务器连接发现与清理、token 鉴权、`describe`/`invoke`/`observe`/`signal`/`checkpoint`/`restore`（含分块）/`undo`/`redo`/shutdown，以及 CLI 子进程的会话命令、`preview --serve` 安全头/token 拒绝与 `trel stop` pid 兜底终止 |
 | 预览安全纯函数 | `crates/trel-cli/src/main.rs` 内 `preview_security_tests` | 跨平台（含 Windows）验证 `Host`/`Origin`/token 常量时间比较、HTML 转义、HTTP 请求头解析、`Content-Type` 与 `Content-Length` 边界 |
-| 示例应用 | `examples/tasks/tests/` | 手写流程、生成测试与语义快照、HTML 预览断言 |
+| 示例应用 | `examples/tasks/tests/`、`examples/tasks-sqlite/tests/` | `examples/tasks` 手写流程、生成测试与语义快照、HTML 预览断言（`store = "memory"`）；`examples/tasks-sqlite` 持久化表单/意图/undo/redo/重启与损坏存储测试 |
 | 性能与规模 | `crates/trel-runtime/tests/runtime_perf.rs`、`crates/trel-core/tests/tree_patch.rs`、`crates/trel-bench` | 大树 diff/observe/undo 正确性；非忽略测试用 `view_calls` 计数证明批处理相对逐条 `signal` 只做一次整树提交，以及轻量配置裁剪历史；`tree_patch.rs` 验证数千节点树单行更新只产生少量更新操作且补丁字节数远小于整树，并循环应用补丁保持正确；忽略计时基准分别用 `cargo test -p trel-runtime --test runtime_perf -- --ignored --nocapture` 与 `cargo test -p trel-core --test tree_patch -- --ignored --nocapture` 手动运行；`trel-bench` 覆盖启动/GPUI 上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐与 GPUI mock-platform 帧绘制（`cargo run -p trel-bench --release -- --quick`），口径与基线见 `BENCHMARKS.md` |
 
 ## 单独运行
@@ -66,22 +71,26 @@ cargo test -p trel-core --test tree_patch --locked
 cargo test -p trel-spec --test spec_fuzz --locked
 cargo test -p trel-theme --test theme_fuzz --locked
 cargo test -p trel-core --test schema_consistency --test id_boundaries --test model_extensions --test compiled_props --locked
+cargo test -p trel-store -p trel-store-sqlite --locked
+cargo test -p trel-runtime --test runtime_store_tests --locked
+cargo test -p trel-codegen -p trel-spec -p trel-test --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
 cargo build -p trel-cli --locked
 (cd examples/tasks && ../../target/debug/trel check && ../../target/debug/trel test)
+(cd examples/tasks-sqlite && ../../target/debug/trel check && ../../target/debug/trel test)
 ```
 
 ## 约定
 
-- **不引入新依赖**：除经评审的渲染后端依赖（`trel-render-gpui` 使用的 GPUI 0.3.0 及其平台 crate）与 Windows 平台集成依赖（`trel-platform-windows` 使用的 `accesskit`/`accesskit_windows`/`windows`/`windows-core`/`windows-sys`）外不新增依赖；模糊/属性式测试使用固定种子的本地伪随机数（xorshift），所有命令使用 `--locked`。交互脚本行为测试只调用环境中的 `node` 运行手写 harness，不提交 `package.json`/`node_modules` 或前端打包链；缺少 `node` 时按 skip 处理并通过。
+- **不引入新依赖**：除经评审的渲染后端依赖（`trel-render-gpui` 使用的 GPUI 0.3.0 及其平台 crate）、Windows 平台集成依赖（`trel-platform-windows` 使用的 `accesskit`/`accesskit_windows`/`windows`/`windows-core`/`windows-sys`）与 SQLite 持久化后端依赖（`trel-store-sqlite` 使用的 `rusqlite` 0.32.1 bundled，经 `libsqlite3-sys`/`cc` 编译内置 SQLite，无需系统库）外不新增依赖；模糊/属性式测试使用固定种子的本地伪随机数（xorshift），所有命令使用 `--locked`。交互脚本行为测试只调用环境中的 `node` 运行手写 harness，不提交 `package.json`/`node_modules` 或前端打包链；缺少 `node` 时按 skip 处理并通过。
 - **原生 GPUI 测试**：`trel-render-gpui` 需要 Rust 1.89+（高于工作区 1.85 MSRV），依赖它的 `trel-contract-tests` 与 `trel-bench` 同样需要 1.89+，CI MSRV job 使用 `--exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench`；其测试使用 `gpui::TestAppContext` / `VisualTestContext` 的 mock 平台做布局/绘制、点击/键盘/剪贴板/焦点/IME handler 断言，不依赖真实 GPU 或显示器，也不伪造 PNG 像素快照或真实 OS IME 候选窗。Windows CI 的 `native-render-windows` 作业同样只运行这套 headless mock-platform 测试与契约测试，不宣称真实 GPU 像素渲染。
 - **契约一致性**：新增或改动 `Role`、`ComponentSchema`、GPUI `RenderKind`/`SUPPORTED_ROLES`、`trel-theme` token 或 GPUI `ResolvedTheme` 字段时，同步更新 `trel-contract-tests` 与 `NATIVE_RENDERER_GUIDE.md`/`README.md` 的支持矩阵；主题 token 表必须与 `trel_theme::tokens()` 完全对应。
 - **基准**：`trel-bench` 只依赖 `std::time` 与现有 workspace/GPUI 依赖，不引入 criterion 等新基准框架；基线机器与结果记录在 `BENCHMARKS.md`，数字仅用于同机/同配置对比。
 - **Windows 平台原语测试**：`trel-platform-windows` 的纯解析/映射/错误路径测试在 Linux/macOS 也会运行（编译为 `Unsupported` 桩）；真实 Win32 冒烟测试使用隐藏顶层窗口，不显示 UI、不依赖 GPU。托盘图标在无 Explorer 的服务会话中会接受结构化 OS 失败，OLE 拖放注册在无桌面会话中接受结构化错误，跨进程 `WM_COPYDATA` 单实例激活需要主实例运行消息循环。文件对话框（模态 UI）与 WinRT toast（需已注册 AppUserModelID）不做真实 UI 展示测试，只覆盖选项校验/XML 转义/错误路径；命名管道激活使用真实本机 `\\.\pipe\...` 往返、超时与缺失服务端测试。
-- **确定性**：随机测试必须固定种子，失败可复现；不要使用真实时间、网络或未播种随机数。
+- **确定性**：随机测试必须固定种子，失败可复现；不要使用真实时间、网络或未播种随机数。持久化测试使用每个测试独立的临时 SQLite 路径并在 `Drop` 中清理，`TestApp::new` 保持纯内存；生成 sqlite 规格额外生成 `fresh_id` 以避免同一 seed 重启后新行 ID 与已加载行碰撞。存储失败/损坏测试覆盖 `store/error`、`store/corrupt` 以及保存失败时内存转移与 undo/redo 栈的原子回滚。
 - **跨平台**：路径比较先归一化 `\`/`/`；文件内容比较先归一化 CRLF/LF；会话传输测试通过平台端点工作（Unix socket / Windows 回环 TCP），仅平台专属逻辑（如 Unix socket 文件类型检查、Windows `taskkill` 路径）使用 `#[cfg(unix)]`/`#[cfg(not(unix))]`。标记为 cross-platform 的测试应在 Windows 可编译可运行。
 - **临时目录**：CLI e2e 在系统临时目录创建唯一目录并在 `Drop` 中清理；若测试中断，可手动删除名称以 `trel cli e2e-` 开头的残留目录。
 - **HTML 稳定性摘要**：`crates/trel-render-html/tests/html_stability.rs` 中的 `STABLE_STRUCTURE_HASH` 由 body 内语义标签、`data-node`、`role`/`aria-*`/`data-*` 及少量结构属性计算，忽略 `<style>`、文案与 `class`/`style` 展示属性。仅当有意修改组件标记/ARIA/节点结构时，运行测试并把断言输出中的新摘要更新到常量；主题、CSS 与纯文案改动不应改动它。
-- **生成文件**：不要手改 `examples/tasks/src/generated/**`、`examples/tasks/tests/generated_*.rs` 或 `previews/**`；修改规格或生成器后运行 `trel gen`，语义快照更新先审阅 diff 再 `trel bless`。
+- **生成文件**：不要手改 `examples/tasks/src/generated/**`、`examples/tasks/tests/generated_*.rs`、`examples/tasks-sqlite/src/generated/**`、`examples/tasks-sqlite/tests/generated_*.rs` 或 `previews/**`；修改规格或生成器后运行 `trel gen`，语义快照更新先审阅 diff 再 `trel bless`。memory 默认生成输出必须保持逐字节不变（`codegen_tests` 与 `examples/tasks` 对照断言）。
 - **缺陷修复**：先写失败的回归测试，再修复。高风险路径见 `REVIEW.md`。

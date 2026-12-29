@@ -15,6 +15,7 @@ use trel_core::{
     Action, Actor, Confirm, Effect, HostEvent, IntentSpec, Node, Role, SemanticTree, TreePatch,
     Trust, UserError,
 };
+use trel_store::Store;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimerEntry {
@@ -450,6 +451,8 @@ pub struct Session<A: App> {
     last_observe_delta: Value,
     state_hash: String,
     config: SessionConfig,
+    /// Optional persistent store attached at launch for generated `app.store` apps.
+    store: Option<Box<dyn Store>>,
 }
 
 /// Minimal rollback state for an atomic [`Session::signal_batch`] that has not committed yet.
@@ -540,6 +543,92 @@ impl<A: App> Session<A> {
             };
             init(&mut ctx)
         };
+        Self::build_session(seed, rng, actor, principal, config, app, None)
+    }
+
+    /// Launches a session attached to an explicit persistent store (used by generated apps
+    /// with a non-memory `app.store`). The app's [`App::load_from_store`] hook runs first;
+    /// when it reports a fresh store (`false`), the runtime persists the initial state via
+    /// [`App::save_to_store`]. Both failures are returned as errors before a session exists.
+    pub fn launch_with_store(
+        seed: u64,
+        config: SessionConfig,
+        store: Box<dyn Store>,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Result<Self, UserError> {
+        Self::launch_with_principal_and_config_and_store(
+            seed,
+            Actor::agent(),
+            Principal::admin(),
+            config,
+            store,
+            init,
+        )
+    }
+
+    /// Like [`Session::launch_with_store`], with an explicit caller actor and default admin
+    /// principal.
+    pub fn launch_as_with_config_and_store(
+        seed: u64,
+        actor: Actor,
+        config: SessionConfig,
+        store: Box<dyn Store>,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Result<Self, UserError> {
+        Self::launch_with_principal_and_config_and_store(
+            seed,
+            actor,
+            Principal::admin(),
+            config,
+            store,
+            init,
+        )
+    }
+
+    /// Core store-backed launch with explicit actor, principal and [`SessionConfig`].
+    pub fn launch_with_principal_and_config_and_store(
+        seed: u64,
+        actor: Actor,
+        principal: Principal,
+        config: SessionConfig,
+        store: Box<dyn Store>,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Result<Self, UserError> {
+        let mut rng = Rng::new(seed);
+        let mut app = {
+            let mut ctx = Ctx {
+                rng: &mut rng,
+                now_ms: 0,
+                actor: actor.clone(),
+                principal: principal.clone(),
+            };
+            init(&mut ctx)
+        };
+        let mut store = store;
+        let loaded = app.load_from_store(&mut *store)?;
+        if !loaded {
+            app.save_to_store(&mut *store)?;
+        }
+        Ok(Self::build_session(
+            seed,
+            rng,
+            actor,
+            principal,
+            config,
+            app,
+            Some(store),
+        ))
+    }
+
+    fn build_session(
+        seed: u64,
+        rng: Rng,
+        actor: Actor,
+        principal: Principal,
+        config: SessionConfig,
+        app: A,
+        store: Option<Box<dyn Store>>,
+    ) -> Self {
         let tree = shared_view(&app);
         let state_hash = hash_state(&app.state());
         let capabilities = app.capabilities();
@@ -565,7 +654,21 @@ impl<A: App> Session<A> {
             last_observe_delta: empty_tree_delta(),
             state_hash,
             config,
+            store,
         }
+    }
+
+    /// Whether this session is attached to a persistent store.
+    pub fn has_store(&self) -> bool {
+        self.store.is_some()
+    }
+
+    fn persist_store(&mut self) -> Result<(), UserError> {
+        let Self { app, store, .. } = self;
+        if let Some(store) = store.as_deref_mut() {
+            app.save_to_store(store)?;
+        }
+        Ok(())
     }
 
     /// Active history limits for this session (normalized to the global ceilings).
@@ -897,6 +1000,13 @@ impl<A: App> Session<A> {
                 }
             }
         }
+        // Persist before committing effects/undo/log/rev; on a store failure roll back the
+        // in-memory transition (the collection-level store write is atomic).
+        if let Err(error) = self.persist_store() {
+            let _ = self.app.restore(prev_snapshot);
+            self.rng = prev_rng;
+            return Err(error);
+        }
         let has_signal = outcome
             .effects
             .iter()
@@ -1059,7 +1169,8 @@ impl<A: App> Session<A> {
         self.last_tree = rollback.last_tree;
         self.last_observe_delta = rollback.last_observe_delta;
         self.state_hash = rollback.state_hash;
-        Ok(())
+        // Keep a persistent store in sync with the rolled-back in-memory state.
+        self.persist_store()
     }
 
     /// Invoke a capability by name. The caller's principal must hold the capability
@@ -1388,6 +1499,7 @@ impl<A: App> Session<A> {
                 }
             }
 
+            self.persist_store()?;
             let new_tree = next_shared_view(&self.app, &self.last_tree);
             let tree_delta = shared_tree_diff(&self.last_tree, &new_tree);
             let delta = merge_delta(tree_delta.clone(), domain_delta);
@@ -1446,9 +1558,16 @@ impl<A: App> Session<A> {
             timers: self.timers.clone(),
             taint: self.taint.clone(),
         };
-        self.app.restore(frame.snapshot)?;
-        self.timers = frame.timers;
-        self.taint = frame.taint;
+        self.app.restore(frame.snapshot.clone())?;
+        self.timers = frame.timers.clone();
+        self.taint = frame.taint.clone();
+        if let Err(error) = self.persist_store() {
+            let _ = self.app.restore(redo_frame.snapshot.clone());
+            self.timers = redo_frame.timers.clone();
+            self.taint = redo_frame.taint.clone();
+            self.undo_stack.push(frame);
+            return Err(error);
+        }
         if self.config.undo_depth > 0 {
             self.redo_stack.push(redo_frame);
             trim_frames(&mut self.redo_stack, self.config.undo_depth);
@@ -1497,9 +1616,16 @@ impl<A: App> Session<A> {
             timers: self.timers.clone(),
             taint: self.taint.clone(),
         };
-        self.app.restore(frame.snapshot)?;
-        self.timers = frame.timers;
-        self.taint = frame.taint;
+        self.app.restore(frame.snapshot.clone())?;
+        self.timers = frame.timers.clone();
+        self.taint = frame.taint.clone();
+        if let Err(error) = self.persist_store() {
+            let _ = self.app.restore(undo_frame.snapshot.clone());
+            self.timers = undo_frame.timers.clone();
+            self.taint = undo_frame.taint.clone();
+            self.redo_stack.push(frame);
+            return Err(error);
+        }
         if self.config.undo_depth > 0 {
             self.undo_stack.push(undo_frame);
             trim_frames(&mut self.undo_stack, self.config.undo_depth);
@@ -1909,6 +2035,9 @@ impl<A: App> Session<A> {
                     "checkpoint semantic tree does not match the restored application view",
                 ));
             }
+            // Persist the validated checkpoint state to any attached store before committing
+            // the session fields; a store failure rolls the app back in the caller branch.
+            self.persist_store()?;
             Ok((final_hash, capabilities, tree))
         })();
         let (state_hash, capabilities, tree) = match validated {

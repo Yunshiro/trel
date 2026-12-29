@@ -429,6 +429,13 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
             "preview": "trel preview --theme light|dark|auto; light is default, dark sets body.trel--dark, auto emits both sets behind @media (prefers-color-scheme: dark) and color-scheme: light dark",
             "precedence": "trel preview --theme-file <path> > app.theme > built-in Geist Light; dark tokens always come from the selected theme (custom [dark.*] overrides or built-in dark fallback)",
             "example": "extends = \"light\"\n[color]\ncanvas = \"#F7F1E3\"\n[dark.color]\ncanvas = \"#0B0B0C\"\n[css]\nbrand = \"#B45309\"\n[component.button]\nborder_radius = \"10px\"\n[dark.component.button]\nbackground = \"#B45309\""
+        },
+        "store": {
+            "backends": "memory (default) | sqlite",
+            "path": "optional project-relative `.sqlite3`, `.sqlite` or `.db` path for `store = \"sqlite\"` (default `.trel/store.sqlite3`); absolute paths, drive/scheme prefixes, backslashes, `.`/`..` components and escaping symlinks are rejected; `TREL_STORE_PATH` overrides the path at runtime (host-controlled, may be absolute)",
+            "hooks": "generated sqlite apps emit `src/generated/store.rs` and implement `AppInit::store_config` plus `App::load_from_store` / `App::save_to_store`; runtime loads/seeds at session launch and saves ordered rows after every committed mutation (including undo/redo/checkpoint restore)",
+            "tests": "`TestApp::new` stays in-memory; `TestApp::new_with_store` attaches an explicit store; generated sqlite projects also emit a restart round-trip test",
+            "limits": "generator still supports one table screen plus at most one form dialog; only record rows are persisted (filters/sort/selection/dialog state are transient); each save replaces the whole collection in a transaction (no row-level diff or schema migration)"
         }
     });
     match topic {
@@ -476,7 +483,7 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
                 }));
             }
             Err(format!(
-                "unknown catalog topic `{topic}`; try one of: patterns, table, form, actions, roles, components, preview_roles, value_types, hooks, example_spec, theme, schemas, schema:<role>, <role>"
+                "unknown catalog topic `{topic}`; try one of: patterns, table, form, actions, roles, components, preview_roles, value_types, hooks, example_spec, theme, store, schemas, schema:<role>, <role>"
             ))
         }
     }
@@ -572,6 +579,12 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "Theme tokens, dark mode and extension points",
         "theme tokens dark light auto custom css component variables theme-file prefers-color-scheme preview",
         "Themes are TOML files referenced by `app.theme` or `trel preview --theme-file <path>`; both accept only project-relative `.toml` paths inside the project directory (no absolute paths, drive/scheme prefixes, backslashes, `.`/`..` components or symlink escapes). `[color]`, `[font]`, `[radius]`, `[space]`, `[shadow]`, `[motion]` and `[effect]` define light tokens; a standalone theme requires every required token while `extends = \"light\"` allows partial overrides. Optional spacing steps (`space.xxs` = 2, `space.2xl` = 32, `space.3xl` = 48) and optional semantic tokens (`accent_ink`, `video`, extra shadows, all `[effect]` values) default to built-in values so older theme files keep working. `[dark.color]`, `[dark.font]`, `[dark.radius]`, `[dark.space]`, `[dark.shadow]`, `[dark.motion]` and `[dark.effect]` override the built-in dark token set for that theme; omitted dark tokens inherit Geist Dark, and `Theme::get_dark` reads them. `[css] name = \"value\"` adds safe custom properties emitted as `--trel-<name>` on `:root` (`[dark.css]` for dark mode). `[component.<key>] property = \"value\"` emits whitelisted component-level CSS overrides (keys such as button, icon_button, input, checkbox, switch, table, badge, card, banner, dialog, drawer, toast, tabs, ...; properties background/color/border_color/border_radius/border_width/shadow/padding/gap/font/font_size/font_weight/letter_spacing); `[dark.component.<key>]` applies under `body.trel--dark` and the auto media query. All custom values reject `;`, `{}`, markup, comments, `@import`, resource-loading functions (`url()`, `image-set()`, `-webkit-image-set()`, `cross-fade()`, `image()`, `src()`, `expression()`) and remote/protocol-relative URLs (`://`, `//`) or `javascript:`/`vbscript:`/`data:` schemes, and generated theme CSS is sanitized before embedding. Built-in stylesheet gaps, padding and margins use the `--space-*` tokens. `trel preview --theme light|dark|auto` selects explicit dark, default light, or auto: both token sets with `@media (prefers-color-scheme: dark)` and `<meta name=\"color-scheme\" content=\"light dark\">`. Run `trel catalog theme` for the structured schema and `trel explain TREL-SPEC-0013` for diagnostic details.",
+    ),
+    (
+        "storage",
+        "Persistent storage (memory and SQLite)",
+        "store storage persistence sqlite memory database save load restart new_with_store TREL_STORE_PATH transaction",
+        "`app.store` accepts `memory` (default) or `sqlite`. With `store = \"sqlite\"`, optional `app.store_path` is a project-relative `.sqlite3`, `.sqlite` or `.db` path inside the project (no absolute paths, drive/scheme prefixes, backslashes, `.`/`..` components or symlink escapes; default `.trel/store.sqlite3`); `TREL_STORE_PATH` overrides the path at runtime for hosts and CI. `trel gen` emits `src/generated/store.rs` plus `AppInit::store_config` and `App::load_from_store` / `App::save_to_store` hooks only for sqlite specs (memory-store generated output is unchanged). The runtime loads persisted rows at store-backed session launch (`serve_session` / `trel run`, `Session::launch_with_store`, `TestApp::new_with_store`), seeds a fresh store from `app.init`, and persists the ordered row collection in a transaction after every committed mutation, including undo, redo and checkpoint restore; a failed save rolls back the in-memory transition. Each row is a JSON object with a unique string `id`; order is preserved across restarts and ids are allocated collision-free (`fresh_id`). `TestApp::new` stays memory-only for deterministic tests. Limits: only record rows persist (filters/sort/selection/dialog/toast state is transient), writes replace the whole collection, and the generator still supports one table screen plus at most one form dialog.",
     ),
     (
         "components",
@@ -716,8 +729,18 @@ mod tests {
             .unwrap()
             .contains("[dark.component.<key>]"));
         assert!(value["preview"].as_str().unwrap().contains("auto"));
+        let store = catalog(Some("store")).unwrap();
+        assert!(store["value"]["backends"]
+            .as_str()
+            .unwrap()
+            .contains("sqlite"));
+        assert!(store["value"]["path"]
+            .as_str()
+            .unwrap()
+            .contains("TREL_STORE_PATH"));
         let unknown = catalog(Some("not-a-topic")).unwrap_err();
         assert!(unknown.contains("theme"));
+        assert!(unknown.contains("store"));
     }
 
     #[test]

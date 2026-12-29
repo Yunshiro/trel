@@ -18,6 +18,8 @@ trel-runtime.workspace = true
 trel-macros.workspace = true
 trel-test.workspace = true
 trel-proto.workspace = true
+trel-store.workspace = true
+trel-store-sqlite.workspace = true
 
 [lints]
 workspace = true

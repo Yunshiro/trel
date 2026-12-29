@@ -43,6 +43,9 @@ pub struct AppSpec {
     pub theme: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<String>,
+    /// Optional project-relative SQLite path used with `store = "sqlite"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_path: Option<String>,
     /// Binary that hosts the headless session (`trel run` spawns it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,

@@ -1,5 +1,7 @@
 # Trel 原生渲染后端缺口清单
 
+> 进展（2026-12-29 补充）：4.4 存储缺口已补齐（`app.store` 支持 `memory`/`sqlite`、`trel-store`/`trel-store-sqlite`（rusqlite bundled）、生成 `store.rs` 与运行时加载/持久化钩子、`examples/tasks-sqlite` 与跨重启/损坏数据测试；memory 默认生成输出逐字节不变）。剩余边界见 4.4 条目说明。
+>
 > 目标：记录从当前「语义树 → HTML/CSS 预览层」补齐到「语义树 → 原生像素与交互」所需的全部缺口，
 > 以 GPUI 作为候选底座（复用窗口、GPU 绘制、文本整形、输入法底座），服务 eros 等桌面应用。
 >
@@ -117,7 +119,7 @@
 - [x] **异步与外部事件入口**：`Effect` 仍只有 Notify/Timer/Signal（`HostEvent` 只有 TimerFired/Signal），`App` 是同步纯状态机；除 `Session::signal` / RPC `signal` / `trel signal` 与 `Effect::Signal` 同步回灌外，运行契约已明确为「Trel 只管视图与同步交互，异步状态由宿主提供」：宿主持有异步 I/O/后台任务，通过 `Session::signal_batch`（及 `signal`）把外部结果注入确定性会话，不内置异步 effect 或后台任务队列
 - [x] **流式 delta 的更新节流与批处理**：`Session::signal_batch(events)`（`SignalEvent`，1..=256 条/批，RPC `signal_batch`）按序交付宿主事件，整批只做一次 rev/`view()`/树 diff/快照/state hash 提交并记录单条 `CommandRecord::SignalBatch`；反馈信号整批合计上限 64 跳，失败原子回滚，单条 `signal` 语义不变。节流窗口与合批时机由宿主决定（确定性虚拟时钟下不引入自动定时节流）；token 级流式更新可通过该 API 把多条 delta 合并为单次提交
 - [~] **撤销/检查点/日志开销**：已有 `Arc` 共享、逐字段 diff、`checkpoint --compact`（省略旧树快照）与有界历史（默认 undo/redo 64、日志 10,000、树快照 256）；新增 `SessionConfig` 可配置/禁用快照历史、日志与 undo/redo（`lightweight` 预设 + 默认兼容，检查点按配置校验/裁剪），`observe(None)` 改用每步缓存树 delta 不依赖历史快照，信号回滚快照仅在发出 `Effect::Signal` 时采集，`view_shared` 复用同一 `Arc` 时跳过整树 diff；新增 `App::view_patch` 可选增量视图（命中时按补丁构造新树，避免整树 `view()` 重建）与 `Session::tree_patch_since(rev)`/`last_patch()` 懒计算补丁（从现有快照派生，不写入日志/检查点，也不增加默认热路径开销）；但默认每步仍全量 `App::snapshot`/`state` hash，未提供补丁时仍整树 `view`/diff，通用增量树构建仍未完成
-- [ ] **存储**：`app.store` 只有 memory，没有 SQLite；生成器只支持单 table 屏 + 单 form 对话框，eros 不会用生成器，但作为通用库这部分仍是缺口（可低优先级）
+- [x] **存储**：`app.store` 支持 `memory`（默认，生成输出与 `examples/tasks` 逐字节不变）与 `sqlite`（可选 `app.store_path`，默认 `.trel/store.sqlite3`；项目相对 `.sqlite3`/`.sqlite`/`.db` 路径，拒绝绝对路径/`..`/逃逸符号链接，`TREL-SPEC-0014`；`TREL_STORE_PATH` 宿主覆盖）。新增 `trel-store`（`Store` 按集合有序 JSON 行、`MemoryStore`、`StoreConfig`/`StoreError`、路径校验/解析）与 `trel-store-sqlite`（`rusqlite` 0.32.1 bundled SQLite、`SqliteStore`/`open_store`、事务整集合替换、集合存在性与 schema 版本校验、损坏文件/行报 `Corrupt`）。生成器仅为 sqlite 规格输出 `src/generated/store.rs`、`AppInit::store_config`、`App::load_from_store`/`save_to_store` 与防碰撞 `fresh_id`；`serve_session`/`trel run`、`Session::launch_with_store`、`TestApp::new_with_store` 启动时加载或写入 `app.init` 种子，并在每次提交的状态变更（invoke/act/signal/batch/undo/redo/checkpoint restore）后事务同步，保存失败回滚内存转移；`TestApp::new` 保持纯内存。`examples/tasks-sqlite` 与存储/运行时/生成器测试覆盖 CRUD、顺序、重启往返、undo/redo、损坏数据、原子失败与路径逃逸。**剩余边界**：生成器仍只支持单 `table` 屏 + 至多一个 `form` 对话框；仅记录行持久化（筛选/排序/选中/对话框/Toast 为瞬态）；每次变更整集合事务替换，不做行级增量、schema 迁移、加密或多写者协调（仅 SQLite `busy_timeout`）；启动时 `app.init` 仍执行（随后被已持久化行覆盖，RNG 按新会话 seed 重置，`fresh_id` 防碰撞）；未做 SQLite 原生 UI 编辑器/多集合查询。
 
 ## 5. Windows 与平台集成（P0 / P1，eros 是 Windows 优先）
 

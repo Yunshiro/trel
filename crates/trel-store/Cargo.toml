@@ -1,0 +1,17 @@
+[package]
+name = "trel-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Storage abstraction, in-memory store and safe project-relative store paths for Trel."
+keywords = ["ui", "storage", "persistence", "store", "sqlite"]
+categories = ["gui", "development-tools"]
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
