@@ -376,7 +376,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel describe` — compact state + available intents + rev
 - `trel tree [--role R] [--label L] [--depth D] [--budget N]` — semantic nodes (flat, with depth)
 - `trel invoke <intent> '<json>' [--confirm]` — call an intent (schema validated; `confirm = "always"` requires `--confirm`)
-- `trel act <node> <action> [arg]` — semantic action on a node (`click`, `set-text`, `set-value`, `select`)
+- `trel act <node> <action> [arg]` — semantic action on a node (`click`, `set-text`, `set-value`, `select`, `hover`, `resize`, `scroll`, `close`, `window-event`, `compose-text`, ...)
 - `trel observe --since <rev>` — what changed since a revision
 - `trel expect state '<query>'` / `trel expect node <id> --value V` — assertions
 - `trel trace --last 5`, `trel wait`, `trel undo`, `trel redo`, `trel signal <name> '<json>'`, `trel checkpoint [--out FILE] [--compact]`, `trel restore FILE`, `trel stop`

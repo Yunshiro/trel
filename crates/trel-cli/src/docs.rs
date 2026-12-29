@@ -22,7 +22,7 @@ const RUNTIME_RULES: &[(&str, &str, &str, &str, &str)] = &[
     (
         "input/missing-arg",
         "Missing action argument",
-        "`set-text`, `set-value`, `key` or `drag` requires an argument.",
+        "`set-text`, `set-value`, `key`, `drag`, `resize`, `scroll`, `window-event` or `compose-text` requires an argument.",
         "Pass the argument after the action name.",
         "trel act dialog.TaskForm/title set-text \"Buy milk\"",
     ),
@@ -305,8 +305,19 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
         "actions": [
             {"name": "click", "arg": false, "used_on": ["button", "checkbox", "column_header", "toast"]},
             {"name": "set-text", "arg": true, "used_on": ["text_input", "editable cell"]},
-            {"name": "set-value", "arg": true, "used_on": ["combobox"]},
-            {"name": "select", "arg": false, "used_on": ["row"]}
+            {"name": "set-value", "arg": true, "used_on": ["combobox", "slider", "date_picker", "rating"]},
+            {"name": "select", "arg": false, "used_on": ["row", "list_item", "tab"]},
+            {"name": "press", "arg": false, "used_on": [], "note": "reserved semantic press gesture; no role schema declares it yet"},
+            {"name": "focus", "arg": false, "used_on": ["interactive controls"]},
+            {"name": "scroll-into-view", "arg": false, "used_on": ["list", "scroll", "scrollbar"]},
+            {"name": "key", "arg": true, "used_on": ["text_input", "menu"]},
+            {"name": "drag", "arg": true, "used_on": ["upload", "scrollbar", "row", "list_item", "card", "column_header", "tab"], "note": "single string payload; structured multi-field drag payload is future work"},
+            {"name": "hover", "arg": false, "used_on": ["button", "row", "list_item", "card", "tab", "chip", "column_header"]},
+            {"name": "resize", "arg": true, "used_on": ["window", "column_header"]},
+            {"name": "scroll", "arg": true, "used_on": ["list", "scroll", "tree_view", "scrollbar"]},
+            {"name": "close", "arg": false, "used_on": ["dialog", "drawer", "bottom_sheet", "confirm_dialog", "toast", "menu", "popover", "window"]},
+            {"name": "window-event", "arg": true, "used_on": ["window"]},
+            {"name": "compose-text", "arg": true, "used_on": ["text_input", "textarea", "search", "tag_input", "masked_input", "otp_input", "editable cell"]}
         ],
         "roles": ["window", "screen", "toolbar", "heading", "text", "button", "icon_button", "text_input", "textarea", "combobox", "checkbox", "radio", "switch", "table", "column_header", "row", "cell", "tag", "avatar", "progress", "spinner", "skeleton", "scrollbar", "card", "banner", "tooltip", "dialog", "drawer", "status", "empty", "toast", "list", "list_item", "tab_list", "tab", "separator", "stack", "positioned", "grid", "wrap", "padding", "spacer", "scroll", "icon", "image", "badge", "slider", "number_input", "search", "multi_select", "segmented_button", "date_picker", "time_picker", "popup_menu", "bottom_sheet", "loading_overlay", "confirm_dialog", "form", "form_field", "pagination", "expansion_tile", "breadcrumb", "tree_view", "stepper", "chip", "upload", "color_picker", "rating", "tag_input", "masked_input", "otp_input", "timeline", "carousel", "calendar", "statistic", "chart", "heatmap", "code_viewer", "rich_text", "tab_panel", "popover", "hover_card", "command_palette", "context_menu", "refresh_indicator", "app_bar", "navigation_bar", "navigation_rail", "navigation_drawer", "scaffold", "map", "web_view", "video", "canvas"],
         "components": {
@@ -565,8 +576,8 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
     (
         "components",
         "Component schemas, props and builders",
-        "component components schema props flags actions state aria role builder validate strict catalog",
-        "Every Role has a ComponentSchema (Role::schema() / trel_core::props::schema): description mode with declared flags and constrained key=value props, value kind and meaning, supported NodeState fields, Action list and ARIA mapping. Query one role with `trel catalog schema:<role>` (or `trel catalog <role>` for roles that are not already catalog topics) and all 94 with `trel catalog schemas`. Validate nodes with `Node::validate_props` / `validate_tree_props`; typed builders live in `trel::components` (plus generic `Role::builder(id, label) -> ComponentBuilder`), and every builder implements Into<Node> with build()/try_build(). RenderOptions.strict_props (or render_document_checked) rejects invalid props with structured PropIssue diagnostics.",
+        "component components schema props flags actions state aria role builder validate strict catalog transient hovered pressed dragging drop_target",
+        "Every Role has a ComponentSchema (Role::schema() / trel_core::props::schema): description mode with declared flags and constrained key=value props, value kind and meaning, supported NodeState fields, Action list and ARIA mapping. NodeState includes durable state (enabled/focused/selected/checked/expanded/required/read_only/busy/invalid) and opt-in transient pointer/drag mirrors (hovered/pressed/dragging/drop_target): renderers may keep hover/press purely local, while tests/hosts that set the fields get schema validation and JSON omits them when false. Action is a closed, Copy, single-string-argument enum (click, set-text, set-value, select, press, focus, scroll-into-view, key, drag, hover, resize, scroll, close, window-event, compose-text); multi-field drag payloads stay future work. Query one role with `trel catalog schema:<role>` (or `trel catalog <role>` for roles that are not already catalog topics) and all 94 with `trel catalog schemas`. Validate nodes with `Node::validate_props` / `validate_tree_props`; typed builders live in `trel::components` (plus generic `Role::builder(id, label) -> ComponentBuilder`), and every builder implements Into<Node> with build()/try_build(). RenderOptions.strict_props (or render_document_checked) rejects invalid props with structured PropIssue diagnostics.",
     ),
     (
         "preview",
@@ -618,6 +629,7 @@ pub fn docs_query(term: &str) -> Value {
 mod tests {
     use super::{catalog, docs_query, explain_json};
     use serde_json::json;
+    use trel_core::Action;
 
     #[test]
     fn runtime_and_protocol_error_codes_have_explain_entries() {
@@ -729,7 +741,10 @@ mod tests {
         assert_eq!(button["value"]["role"], "button");
         assert_eq!(button["value"]["aria_role"], "button");
         assert_eq!(button["value"]["mode"], "mixed");
-        assert_eq!(button["value"]["actions"], json!(["click", "focus", "key"]));
+        assert_eq!(
+            button["value"]["actions"],
+            json!(["click", "focus", "key", "hover"])
+        );
         assert!(button["value"]["flags"]
             .as_array()
             .unwrap()
@@ -779,5 +794,53 @@ mod tests {
         assert!(results
             .iter()
             .any(|entry| entry["anchor"] == "trel://docs/components"));
+    }
+
+    #[test]
+    fn catalog_actions_cover_closed_action_enum() {
+        let full = catalog(Some("actions")).unwrap();
+        let actions = full["value"].as_array().unwrap();
+        assert_eq!(actions.len(), Action::ALL.len());
+        for action in Action::ALL {
+            let entry = actions
+                .iter()
+                .find(|entry| entry["name"] == action.as_str())
+                .unwrap_or_else(|| panic!("catalog is missing action `{action}`"));
+            assert_eq!(
+                entry["arg"],
+                action.needs_arg(),
+                "arg mismatch for {action}"
+            );
+            assert!(
+                entry["used_on"].is_array(),
+                "used_on must be an array for {action}"
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_docs_describe_transient_states_and_action_extensions() {
+        let result = docs_query("transient");
+        let results = result["results"].as_array().unwrap();
+        let snippet = results
+            .iter()
+            .find(|entry| entry["anchor"] == "trel://docs/components")
+            .and_then(|entry| entry["snippet"].as_str())
+            .expect("components docs entry");
+        for needle in [
+            "hovered",
+            "pressed",
+            "dragging",
+            "drop_target",
+            "window-event",
+            "compose-text",
+            "single-string-argument",
+            "multi-field drag payloads",
+        ] {
+            assert!(
+                snippet.contains(needle),
+                "components docs should mention `{needle}`"
+            );
+        }
     }
 }

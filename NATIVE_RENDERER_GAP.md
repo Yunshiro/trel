@@ -10,7 +10,7 @@
 >
 > 进展（2026-12-29，HEAD 见提交历史）：T0 原生 GPUI 骨架（32 角色、主题桥接、
 > mock-platform 测试）、Windows 回环 TCP 会话传输、RichText 结构化 Markdown 模型
-> 已落地；其余条目仍在推进。
+> 与 `trel-core` 瞬态交互状态/Action 扩展已落地；其余条目仍在推进。
 >
 > 为什么放在根目录：`.gitignore` 忽略了 `/docs/`，因此本清单放在仓库根目录；
 > 如需移到 `docs/` 需先调整 `.gitignore`。
@@ -21,7 +21,11 @@
   “It is not the GPU renderer — there is no font shaping or layout solver here”）；`Cargo.lock`
   中没有 `gpui`/`winit`/`wgpu`/`accesskit`/`cosmic-text` 等窗口、GPU、文本或无障碍依赖。
 - **已确认（模型基线）**：`Role` 共 94 个（`crates/trel-core/src/semantic.rs` 的 `Role::ALL`）；
-  `NodeState` 9 个字段、`Action` 9 个封闭变体、`Effect` 3 个变体与草稿一致。
+  `NodeState` 现为 13 个字段（原 9 个持久字段 + 4 个可选瞬态语义镜像
+  `hovered`/`pressed`/`dragging`/`drop_target`）、`Action` 现为 15 个封闭变体
+  （原 9 个 + `hover`/`resize`/`scroll`/`close`/`window-event`/`compose-text`）、
+  `Effect` 仍为 3 个变体、`HostEvent` 仍只有 `TimerFired`/`Signal`；结构化多参数
+  拖拽载荷仍未进入 `Action`（单字符串参数限制见 3.3）。
 - **修正（props schema 已存在）**：`trel-core` 已有 `ComponentSchema` 校验层
   （`crates/trel-core/src/props.rs`：flag / `key=value` 解析、`ValueConstraint`、`parse_props`、
   `validate_props`、可序列化 schema、`strict_props` 渲染与 `trel catalog schema:<role>`）。
@@ -70,14 +74,14 @@
 - [ ] **指针与滚轮**：hover/按下状态跟踪、右键菜单、滚轮/触控板滚动、惯性滚动、光标样式
 - [ ] **浮层定位**：Popover/Tooltip/ContextMenu/PopupMenu 的锚点定位、视口边界翻转、点击外部关闭、层级（z-order）与模态遮罩
 - [ ] **虚拟滚动/列表窗口化**：现在 HTML 层是 CSS `content-visibility: auto` + 分页切片（Table 分页）；聊天记录这种变高列表必须做真正的窗口化，并处理滚动锚定
-- [ ] **原生拖拽**：看板卡片拖拽需要指针拖拽状态机、放置目标高亮、排序/跨列重排。`Action::Drag` 目前只有一个字符串参数（`crates/trel-core/src/action.rs`），语义太薄
+- [ ] **原生拖拽**：看板卡片拖拽需要指针拖拽状态机、放置目标高亮、排序/跨列重排。模型侧已支持 `NodeState.dragging`/`drop_target` 瞬态状态与 `Action::Drag`（行/列表项/卡片/列头/滚动条/上传），但 `Action::Drag` 仍只有一个字符串参数（`crates/trel-core/src/action.rs`），结构化多参数拖拽载荷与原生状态机仍未实现
 - [ ] **原生剪贴板、文件对话框、外部文件拖入**（按需）
 
 ## 3. `trel-core` 模型扩展（P1）
 
 - [ ] **布局与样式 typed props**：已有 `ComponentSchema` 校验与描述 token 语法，但值仍存在 `description: Option<String>` 字符串 DSL 中、渲染时解析；原生布局和样式需要强类型字段（或编译后的 `Props` 结构），否则渲染层要反复解析字符串、表达能力也受限
-- [ ] **交互状态补全**：`NodeState` 只有 `enabled/focused/selected/checked/expanded/required/read_only/busy/invalid`，缺 hover、pressed、dragging、drop-target 等瞬态（可放在渲染层，但需要约定哪些进树、哪些只做局部状态）
-- [ ] **事件与 Action 扩展**：`Action` 是封闭的 9 个变体（Click/SetText/SetValue/Select/Press/Focus/ScrollIntoView/Key/Drag），缺 hover、resize、scroll、close、window event、文本组合事件、多参数拖拽载荷等
+- [x] **交互状态补全**：`NodeState` 在原有 9 个持久字段外新增 `hovered`/`pressed`/`dragging`/`drop_target` 四个可选瞬态语义镜像（`#[serde(default, skip_serializing_if = "is_false")]`，默认 `false`，旧 JSON 兼容；`StateField` 扩充到 13 个并按角色 schema 声明，如 Row/ListItem/Card 支持 `dragging`/`drop_target`、Upload 支持 `drop_target`、Scrollbar/Slider 支持 `dragging`）。约定：宿主/测试/Agent 需要断言或驱动瞬态时显式写入语义树（参与 schema 校验与 JSON 序列化）；渲染器纯视觉 hover/press 反馈可保留为本地状态（CSS `:hover`/`:active`、GPUI hover 样式）不回写树；当前 HTML/GPUI 渲染器尚未消费这些字段
+- [~] **事件与 Action 扩展**：`Action` 仍是封闭 `Copy` 枚举（保持旧 9 个变体名、顺序与单字符串参数协议），已新增 `Hover`/`Resize`/`Scroll`/`Close`/`WindowEvent`/`ComposeText` 到 15 个变体，更新 `as_str`/`parse`/`ALL`/`needs_arg`、角色 schema action 列表、`trel catalog actions`/`trel explain input/missing-arg`/内嵌文档，并新增核心模型测试；核心只校验动作种类与参数存在，HTML 预览只为已实现交互输出 JS hook。**仍未完成**：结构化多参数拖拽载荷（`Drag` 继续使用单字符串载荷，源/目标/落点索引等字段留待后续设计）与宿主窗口事件/异步事件队列（`HostEvent` 仍只有 `TimerFired`/`Signal`，未引入异步运行时；`Action::WindowEvent` 只是语义动作，不等同于宿主事件入口）
 - [~] **富文本/聊天内容模型**：已新增公开结构化 Markdown 模型（`trel_render_html::markdown`：标题 1–6、嵌套有序/无序列表、引用、围栏代码块 + 复制按钮、对齐表格、分隔线、强调/粗体/删除线/行内代码/安全链接，容错未闭合流式输入）；仍缺代码语法高亮、增量块 delta、原生端消费、聊天「推理折叠 / 工具调用折叠 / 文件补丁」块与相应 Role/子节点协议
 - [~] **列表项的稳定 key 与增量更新契约**：`Node.id` 与运行时 diff 已有，但 `App::view()` 每次返回完整 `SemanticTree`；流式更新时如何按 node id 精准更新局部 entity，而不是每次整棵树重建
 - [~] **视图性能模型**：`Node` 每次 `view()` 都会整树重建（`label/value/description` 都是 `String`）；运行时已有 `Arc` 树快照、逐字段 diff 与流式 hash/令牌估算，但长会话几千条消息 + token 级流式更新所需的局部化构建/增量视图仍缺

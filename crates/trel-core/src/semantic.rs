@@ -397,6 +397,17 @@ impl Source {
 }
 
 /// Interaction state of a semantic node. Serialized compactly.
+///
+/// The durable states (`enabled`, `focused`, `selected`, `checked`, `expanded`,
+/// `required`, `read_only`, `busy`, `invalid`) describe application-level semantics.
+/// The transient pointer/drag states (`hovered`, `pressed`, `dragging`, `drop_target`)
+/// are optional semantic-tree mirrors of host interaction: renderers may keep purely
+/// visual hover/press feedback renderer-local (CSS `:hover`/`:active`, GPUI hover
+/// style) without writing it into the tree. Hosts, tests and agents that need to
+/// observe or drive hover/press/drag state set these fields explicitly. All four
+/// default to `false`, are omitted from JSON when false, and old JSON without them
+/// still deserializes. Setting one requires a role whose schema declares the matching
+/// [`crate::props::StateField`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeState {
     pub enabled: bool,
@@ -416,6 +427,18 @@ pub struct NodeState {
     pub busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invalid: Option<String>,
+    /// Transient pointer-hover semantic state.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hovered: bool,
+    /// Transient pointer/activation press semantic state.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pressed: bool,
+    /// Transient drag-source state (for example a kanban card or list item).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dragging: bool,
+    /// Transient drag-destination state (for example a drop zone or kanban column).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drop_target: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -434,6 +457,10 @@ impl Default for NodeState {
             read_only: false,
             busy: false,
             invalid: None,
+            hovered: false,
+            pressed: false,
+            dragging: false,
+            drop_target: false,
         }
     }
 }
@@ -521,6 +548,30 @@ impl Node {
 
     pub fn busy(mut self, busy: bool) -> Self {
         self.state.busy = busy;
+        self
+    }
+
+    /// Sets the transient pointer-hover semantic state.
+    pub fn hovered(mut self, hovered: bool) -> Self {
+        self.state.hovered = hovered;
+        self
+    }
+
+    /// Sets the transient pressed semantic state.
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.state.pressed = pressed;
+        self
+    }
+
+    /// Sets the transient drag-source semantic state.
+    pub fn dragging(mut self, dragging: bool) -> Self {
+        self.state.dragging = dragging;
+        self
+    }
+
+    /// Sets the transient drop-target semantic state.
+    pub fn drop_target(mut self, drop_target: bool) -> Self {
+        self.state.drop_target = drop_target;
         self
     }
 

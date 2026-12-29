@@ -5,7 +5,9 @@
 //! - the allowed `description` token syntax (`flag`, `key=value` or free text),
 //! - value constraints for tokens such as `cols=1..=12` or `pin=left|right`,
 //! - the meaning of the node's `value` field,
-//! - which [`StateField`]s and [`Action`]s the component uses,
+//! - which [`StateField`]s and [`Action`]s the component uses (including transient
+//!   pointer/drag state fields such as `hovered`, `pressed`, `dragging` and
+//!   `drop_target`),
 //! - its ARIA role mapping and accessibility notes.
 //!
 //! The schema layer is additive: existing `Node` constructors keep working, the HTML
@@ -34,10 +36,14 @@ pub enum StateField {
     ReadOnly,
     Busy,
     Invalid,
+    Hovered,
+    Pressed,
+    Dragging,
+    DropTarget,
 }
 
 impl StateField {
-    pub const ALL: [StateField; 9] = [
+    pub const ALL: [StateField; 13] = [
         StateField::Enabled,
         StateField::Focused,
         StateField::Selected,
@@ -47,6 +53,10 @@ impl StateField {
         StateField::ReadOnly,
         StateField::Busy,
         StateField::Invalid,
+        StateField::Hovered,
+        StateField::Pressed,
+        StateField::Dragging,
+        StateField::DropTarget,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -60,6 +70,10 @@ impl StateField {
             StateField::ReadOnly => "read_only",
             StateField::Busy => "busy",
             StateField::Invalid => "invalid",
+            StateField::Hovered => "hovered",
+            StateField::Pressed => "pressed",
+            StateField::Dragging => "dragging",
+            StateField::DropTarget => "drop_target",
         }
     }
 
@@ -989,6 +1003,18 @@ fn active_state_fields(state: &NodeState) -> Vec<StateField> {
     if state.invalid.is_some() {
         fields.push(StateField::Invalid);
     }
+    if state.hovered {
+        fields.push(StateField::Hovered);
+    }
+    if state.pressed {
+        fields.push(StateField::Pressed);
+    }
+    if state.dragging {
+        fields.push(StateField::Dragging);
+    }
+    if state.drop_target {
+        fields.push(StateField::DropTarget);
+    }
     fields
 }
 
@@ -1113,18 +1139,35 @@ impl DescriptionBuilder {
 
 // `enabled` is honored generically (parents can disable their subtree), so every role
 // schema accepts it even when the role itself has no other state fields.
+// Transient pointer/drag states (hovered/pressed/dragging/drop_target) are declared
+// only on the roles that can actually observe or render them.
 const S_NONE: &[StateField] = &[StateField::Enabled];
-const S_ENABLED_FOCUSED: &[StateField] = &[StateField::Enabled, StateField::Focused];
+const S_ENABLED_FOCUSED: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
+];
 const S_BUTTON: &[StateField] = &[
     StateField::Enabled,
     StateField::Focused,
     StateField::Selected,
+    StateField::Hovered,
+    StateField::Pressed,
     StateField::Busy,
 ];
-const S_CLICKABLE: &[StateField] = &[StateField::Enabled, StateField::Focused, StateField::Busy];
+const S_CLICKABLE: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
+    StateField::Busy,
+];
 const S_TOGGLE: &[StateField] = &[
     StateField::Enabled,
     StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
     StateField::Checked,
     StateField::Required,
     StateField::Invalid,
@@ -1132,6 +1175,7 @@ const S_TOGGLE: &[StateField] = &[
 const S_INPUT: &[StateField] = &[
     StateField::Enabled,
     StateField::Focused,
+    StateField::Hovered,
     StateField::Required,
     StateField::ReadOnly,
     StateField::Invalid,
@@ -1139,6 +1183,16 @@ const S_INPUT: &[StateField] = &[
 const S_INPUT_SIMPLE: &[StateField] = &[
     StateField::Enabled,
     StateField::Focused,
+    StateField::Hovered,
+    StateField::Required,
+    StateField::Invalid,
+];
+const S_SLIDER: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
+    StateField::Dragging,
     StateField::Required,
     StateField::Invalid,
 ];
@@ -1146,49 +1200,140 @@ const S_SELECTABLE: &[StateField] = &[
     StateField::Enabled,
     StateField::Selected,
     StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
 ];
 const S_ROW: &[StateField] = &[
     StateField::Enabled,
     StateField::Selected,
     StateField::Expanded,
     StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
+    StateField::Dragging,
+    StateField::DropTarget,
 ];
 const S_EXPANDABLE: &[StateField] = &[
     StateField::Enabled,
     StateField::Expanded,
     StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
 ];
 const S_EXPANDED: &[StateField] = &[StateField::Enabled, StateField::Expanded];
 const S_FOCUSED: &[StateField] = &[StateField::Enabled, StateField::Focused];
+const S_HOVER_FOCUSED: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Hovered,
+];
+const S_INTERACTIVE_FOCUSED: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
+];
 const S_SELECTED: &[StateField] = &[StateField::Enabled, StateField::Selected];
 const S_INVALID: &[StateField] = &[StateField::Enabled, StateField::Invalid];
 const S_BUSY: &[StateField] = &[StateField::Enabled, StateField::Busy];
 const S_MULTISELECT: &[StateField] = &[
     StateField::Enabled,
     StateField::Focused,
+    StateField::Hovered,
     StateField::Expanded,
     StateField::Required,
     StateField::ReadOnly,
     StateField::Invalid,
 ];
-const S_SCROLLBAR: &[StateField] = &[StateField::Enabled];
+const S_SCROLLBAR: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Hovered,
+    StateField::Pressed,
+    StateField::Dragging,
+];
+const S_COLUMN_HEADER: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
+    StateField::Dragging,
+    StateField::DropTarget,
+];
+const S_UPLOAD: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Focused,
+    StateField::Hovered,
+    StateField::Pressed,
+    StateField::DropTarget,
+];
+const S_CARD: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Hovered,
+    StateField::Dragging,
+    StateField::DropTarget,
+];
+const S_LIST: &[StateField] = &[
+    StateField::Enabled,
+    StateField::Hovered,
+    StateField::DropTarget,
+];
 
 const A_NONE: &[Action] = &[];
-const A_CLICK_FOCUS_KEY: &[Action] = &[Action::Click, Action::Focus, Action::Key];
-const A_CLICK_FOCUS: &[Action] = &[Action::Click, Action::Focus];
-const A_CLICK_SELECT_FOCUS_KEY: &[Action] =
-    &[Action::Click, Action::Select, Action::Focus, Action::Key];
-const A_CLICK_SELECT_SELECTABLE: &[Action] =
-    &[Action::Click, Action::Select, Action::Focus, Action::Key];
-const A_SET_TEXT: &[Action] = &[Action::SetText, Action::Click, Action::Focus, Action::Key];
-const A_SET_VALUE: &[Action] = &[Action::SetValue, Action::Click, Action::Focus, Action::Key];
-const A_SET_VALUE_CLICK: &[Action] = &[Action::SetValue, Action::Click, Action::Focus, Action::Key];
+const A_WINDOW: &[Action] = &[Action::Close, Action::Resize, Action::WindowEvent];
+const A_DIALOG: &[Action] = &[Action::Close];
+const A_TOAST: &[Action] = &[Action::Click, Action::Focus, Action::Close, Action::Hover];
+const A_CLICK_FOCUS_KEY: &[Action] = &[Action::Click, Action::Focus, Action::Key, Action::Hover];
+const A_CLICK_SELECT_FOCUS_KEY: &[Action] = &[
+    Action::Click,
+    Action::Select,
+    Action::Focus,
+    Action::Key,
+    Action::Hover,
+];
+const A_REORDERABLE: &[Action] = &[
+    Action::Click,
+    Action::Select,
+    Action::Focus,
+    Action::Key,
+    Action::Hover,
+    Action::Drag,
+];
+const A_CLICK_SELECT_SELECTABLE: &[Action] = &[
+    Action::Click,
+    Action::Select,
+    Action::Focus,
+    Action::Key,
+    Action::Hover,
+];
+const A_SET_TEXT: &[Action] = &[
+    Action::SetText,
+    Action::ComposeText,
+    Action::Click,
+    Action::Focus,
+    Action::Key,
+    Action::Hover,
+];
+const A_SET_VALUE: &[Action] = &[
+    Action::SetValue,
+    Action::Click,
+    Action::Focus,
+    Action::Key,
+    Action::Hover,
+];
+const A_SET_VALUE_CLICK: &[Action] = &[
+    Action::SetValue,
+    Action::Click,
+    Action::Focus,
+    Action::Key,
+    Action::Hover,
+];
 const A_SET_VALUE_SELECT: &[Action] = &[
     Action::SetValue,
     Action::Click,
     Action::Select,
     Action::Focus,
     Action::Key,
+    Action::Hover,
 ];
 const A_SET_VALUE_TEXT: &[Action] = &[
     Action::SetValue,
@@ -1196,33 +1341,76 @@ const A_SET_VALUE_TEXT: &[Action] = &[
     Action::Click,
     Action::Focus,
     Action::Key,
+    Action::Hover,
 ];
 const A_EDIT_CELL: &[Action] = &[
     Action::SetText,
+    Action::ComposeText,
     Action::SetValue,
     Action::Click,
     Action::Focus,
     Action::Key,
+    Action::Hover,
 ];
-const A_ROW: &[Action] = &[Action::Click, Action::Select, Action::Focus];
-const A_SCROLL: &[Action] = &[Action::ScrollIntoView, Action::Focus];
+const A_ROW: &[Action] = &[
+    Action::Click,
+    Action::Select,
+    Action::Drag,
+    Action::Focus,
+    Action::Hover,
+];
+const A_SCROLL: &[Action] = &[
+    Action::Scroll,
+    Action::ScrollIntoView,
+    Action::Focus,
+    Action::Hover,
+];
 const A_FOCUS: &[Action] = &[Action::Focus];
-const A_MENU: &[Action] = &[Action::Focus, Action::Key];
+const A_MENU: &[Action] = &[Action::Focus, Action::Key, Action::Close];
 const A_CHIP: &[Action] = &[
     Action::Click,
     Action::Select,
     Action::SetValue,
     Action::Focus,
     Action::Key,
+    Action::Hover,
 ];
-const A_UPLOAD: &[Action] = &[Action::Click, Action::Drag, Action::Focus, Action::Key];
-const A_SCROLLBAR: &[Action] = &[Action::Drag, Action::ScrollIntoView, Action::Focus];
+const A_UPLOAD: &[Action] = &[
+    Action::Click,
+    Action::Drag,
+    Action::Focus,
+    Action::Key,
+    Action::Hover,
+];
+const A_SCROLLBAR: &[Action] = &[
+    Action::Drag,
+    Action::Scroll,
+    Action::ScrollIntoView,
+    Action::Focus,
+    Action::Hover,
+];
 const A_MULTISELECT: &[Action] = &[
     Action::Click,
     Action::SetValue,
     Action::Select,
     Action::Focus,
     Action::Key,
+    Action::Hover,
+];
+const A_COLUMN_HEADER: &[Action] = &[
+    Action::Click,
+    Action::Resize,
+    Action::Drag,
+    Action::Focus,
+    Action::Key,
+    Action::Hover,
+];
+const A_CARD: &[Action] = &[
+    Action::Click,
+    Action::Drag,
+    Action::Focus,
+    Action::Key,
+    Action::Hover,
 ];
 
 const PIN_VALUES: &[&str] = &["left", "right"];
@@ -1279,7 +1467,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the window label is the brand/page name.", required: false },
         state: S_NONE,
-        actions: A_NONE,
+        actions: A_WINDOW,
         aria_role: "document",
         aria_notes: "Window title is used for the page heading and preview top bar; body contains main content and overlay layers.",
         label_required: true,
@@ -1472,8 +1660,8 @@ static SCHEMAS: [ComponentSchema; 94] = [
             ],
         ),
         value: ValueSpec { kind: ValueKind::Enum(SORT_VALUES), meaning: "Optional sort direction: `asc` or `desc` (requires the Click action to render as a sortable header).", required: false },
-        state: S_ENABLED_FOCUSED,
-        actions: A_CLICK_FOCUS_KEY,
+        state: S_COLUMN_HEADER,
+        actions: A_COLUMN_HEADER,
         aria_role: "columnheader",
         aria_notes: "Native `<th scope=\"col\">`; sortable headers wrap a button with sort arrows.",
         label_required: true,
@@ -1497,7 +1685,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         summary: "Table data cell with text or monospace formatting and optional inline editing.",
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::Text, meaning: "Cell text; empty cells render an em dash in monospace columns.", required: false },
-        state: S_FOCUSED,
+        state: S_INTERACTIVE_FOCUSED,
         actions: A_EDIT_CELL,
         aria_role: "cell",
         aria_notes: "Native `<td>`; editable cells expose `data-editable` and `data-value` hooks.",
@@ -1617,8 +1805,8 @@ static SCHEMAS: [ComponentSchema; 94] = [
             &[],
         ),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the card title is the label.", required: false },
-        state: S_NONE,
-        actions: A_NONE,
+        state: S_CARD,
+        actions: A_CARD,
         aria_role: "region",
         aria_notes: "Rendered as a `<section>` with an `<h3>` title; no explicit ARIA role.",
         label_required: true,
@@ -1662,7 +1850,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; fields and buttons are children.", required: false },
         state: S_NONE,
-        actions: A_NONE,
+        actions: A_DIALOG,
         aria_role: "dialog",
         aria_notes: "`role=\"dialog\"` with `aria-modal=\"true\"` and `aria-label` from the node label.",
         label_required: true,
@@ -1676,7 +1864,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         ),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; drawer content is children.", required: false },
         state: S_NONE,
-        actions: A_NONE,
+        actions: A_DIALOG,
         aria_role: "dialog",
         aria_notes: "Rendered as an `<aside class=\"drawer\" role=\"dialog\" aria-modal=\"true\" aria-label=...>` over a scrim.",
         label_required: true,
@@ -1708,8 +1896,8 @@ static SCHEMAS: [ComponentSchema; 94] = [
         summary: "Transient notification toast with optional action children.",
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the toast message is the label.", required: false },
-        state: S_FOCUSED,
-        actions: A_CLICK_FOCUS,
+        state: S_INTERACTIVE_FOCUSED,
+        actions: A_TOAST,
         aria_role: "status",
         aria_notes: "`role=\"status\"`; stacked toasts render in a `toast-stack` container.",
         label_required: true,
@@ -1722,7 +1910,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
             &[PropSpec::new("max-h", ValueConstraint::int(32, 4096), "Maximum height in pixels.")],
         ),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; items are children.", required: false },
-        state: S_NONE,
+        state: S_LIST,
         actions: A_SCROLL,
         aria_role: "list",
         aria_notes: "`role=\"list\"`; the label is used as `aria-label` when present.",
@@ -1737,7 +1925,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         ),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the item title is the label and free description is detail copy.", required: false },
         state: S_ROW,
-        actions: A_CLICK_SELECT_FOCUS_KEY,
+        actions: A_REORDERABLE,
         aria_role: "listitem",
         aria_notes: "`role=\"listitem\"`; inside TreeView children render as `role=\"treeitem\"` with `aria-expanded`.",
         label_required: false,
@@ -1759,7 +1947,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::IconName, meaning: "Optional icon name when used as a navigation item; otherwise unused (the tab caption is the label).", required: false },
         state: S_SELECTABLE,
-        actions: A_CLICK_SELECT_FOCUS_KEY,
+        actions: A_REORDERABLE,
         aria_role: "tab",
         aria_notes: "`role=\"tab\"` with `aria-selected`.",
         label_required: true,
@@ -1879,7 +2067,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
             ],
         ),
         value: ValueSpec { kind: ValueKind::Integer, meaning: "Fallback max height/width in pixels when the matching token is absent.", required: false },
-        state: S_FOCUSED,
+        state: S_HOVER_FOCUSED,
         actions: A_SCROLL,
         aria_role: "group",
         aria_notes: "Focusable `role=\"group\"` with `tabindex=\"0\"` and `aria-label` when labelled.",
@@ -1959,7 +2147,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
             ],
         ),
         value: ValueSpec { kind: ValueKind::Number, meaning: "Current numeric value, clamped to min..max.", required: false },
-        state: S_INPUT_SIMPLE,
+        state: S_SLIDER,
         actions: A_SET_VALUE,
         aria_role: "slider",
         aria_notes: "Native `<input type=\"range\">` tied to its label and paired with an output element.",
@@ -2063,7 +2251,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; sheet content is children.", required: false },
         state: S_EXPANDED,
-        actions: A_NONE,
+        actions: A_DIALOG,
         aria_role: "dialog",
         aria_notes: "`role=\"dialog\"` with `aria-modal=\"true\"` over a scrim; description renders as subtitle.",
         label_required: false,
@@ -2085,7 +2273,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the dialog title is the label and description is the message.", required: false },
         state: S_EXPANDED,
-        actions: A_NONE,
+        actions: A_DIALOG,
         aria_role: "alertdialog",
         aria_notes: "`role=\"alertdialog\"` with `aria-modal=\"true\"`; label defaults to `Confirm`.",
         label_required: false,
@@ -2195,7 +2383,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         summary: "File drop zone with title, helper copy and action children.",
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; the title is the label and description is helper copy.", required: false },
-        state: S_ENABLED_FOCUSED,
+        state: S_UPLOAD,
         actions: A_UPLOAD,
         aria_role: "group",
         aria_notes: "`role=\"group\"` with `aria-label`; description renders as helper copy.",
@@ -2376,7 +2564,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; title is the label and description is body copy.", required: false },
         state: S_NONE,
-        actions: A_NONE,
+        actions: A_DIALOG,
         aria_role: "dialog",
         aria_notes: "`role=\"dialog\"` with `aria-label` when labelled.",
         label_required: false,
@@ -2387,7 +2575,7 @@ static SCHEMAS: [ComponentSchema; 94] = [
         description: DescriptionSchema::free_text(),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; title is the label and description is body copy.", required: false },
         state: S_NONE,
-        actions: A_NONE,
+        actions: A_DIALOG,
         aria_role: "dialog",
         aria_notes: "`role=\"dialog\"` styled as a hover card.",
         label_required: false,

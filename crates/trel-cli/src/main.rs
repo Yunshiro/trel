@@ -164,7 +164,7 @@ enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
-    /// Perform a semantic action on a node: click, select, set-text, set-value
+    /// Perform a semantic action on a node: click, select, set-text, set-value, hover, resize, scroll, close, window-event, compose-text, ...
     Act {
         node: String,
         action: String,

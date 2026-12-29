@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Core semantic model extensions: `NodeState` adds opt-in transient interaction
+  state fields `hovered`, `pressed`, `dragging` and `drop_target` (default `false`,
+  omitted from JSON when false, and old JSON without them still deserializes).
+  `Node` and every schema-backed builder expose chainable `hovered`/`pressed`/
+  `dragging`/`drop_target` helpers; `StateField::ALL` now has 13 fields with
+  per-role declarations (for example buttons/inputs/toggles support hovered and
+  pressed, rows/list items/cards support dragging and drop_target, Upload supports
+  drop_target, Scrollbar/Slider support dragging). `Action` grows from 9 to 15
+  closed variants while preserving existing names, order and `Copy`/single-string
+  serde/CLI encoding: `Hover`, `Resize`, `Scroll`, `Close`, `WindowEvent` and
+  `ComposeText` with documented single-string argument conventions and updated
+  `needs_arg`; schema action lists now cover hover, resize/close/window events,
+  scroll, text composition and drag/reorder where meaningful. `trel catalog
+  actions`, `trel explain input/missing-arg` and embedded component docs list all
+  15 actions. Structured multi-field drag payloads remain future work (drag keeps
+  its single string argument for compatibility), and the HTML preview does not
+  emit handlers for unimplemented actions; `HostEvent`/async event delivery is
+  unchanged. Added `crates/trel-core/tests/model_extensions.rs` for backward
+  compatibility, round-trips, builder helpers and schema validation.
 - Structured RichText Markdown: public `trel_render_html::markdown` model
   (`MarkdownDocument`, `Block`, `Inline`, list/table/alignment types) with
   `MarkdownDocument::parse` / `render_html`, `render_markdown_html` and

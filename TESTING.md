@@ -25,7 +25,7 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | 范围 | 位置 | 关注点 |
 |---|---|---|
 | 单元测试 | 各 crate `src/` 内 `#[cfg(test)]` | 解析、布局/渲染片段、运行时策略、脚手架模板 |
-| 角色 schema 与构建器 | `crates/trel-core/tests/schema_consistency.rs` | 94 个 `Role` schema 完整性、token 约束边界、数值 `value` 语义范围边界（Progress/Scrollbar/Pagination/Grid/Padding/Scroll/Rating/Slider/NumberInput/Carousel）、`parse_props`/`validate_props` 诊断、`validate_tree_props`、全部 typed builders |
+| 角色 schema 与构建器 | `crates/trel-core/tests/schema_consistency.rs`、`crates/trel-core/tests/model_extensions.rs` | 94 个 `Role` schema 完整性、token 约束边界、数值 `value` 语义范围边界（Progress/Scrollbar/Pagination/Grid/Padding/Scroll/Rating/Slider/NumberInput/Carousel）、`parse_props`/`validate_props` 诊断、`validate_tree_props`、全部 typed builders；`model_extensions.rs` 覆盖 `NodeState` 瞬态字段（`hovered`/`pressed`/`dragging`/`drop_target`）与 `Action` 新增变体（`hover`/`resize`/`scroll`/`close`/`window-event`/`compose-text`）的旧 JSON 兼容、序列化往返、`needs_arg`、构建器辅助方法、角色 schema 接受/拒绝诊断与树级校验 |
 | 标识符/参数边界与模糊 | `crates/trel-core/tests/id_boundaries.rs` | `Uuid`/`Date` 严格解析、固定种子随机输入不 panic、`params` 任意 JSON |
 | 主题解析模糊 | `crates/trel-theme/tests/theme_fuzz.rs` | 随机/畸形 TOML 与结构化 token/扩展段（`[css]`/`[dark.css]`/`[component.*]`/`[dark.component.*]`/`[dark.*]`）文档不 panic；接受主题的全部输出 API（`:root`/暗色/媒体查询/scoped/组件 CSS）不得注入声明、未闭合引号括号或资源加载函数；失败结果诊断非空；另含合法扩展段输出与分隔符回归测试 |
 | 规格解析模糊 | `crates/trel-spec/tests/spec_fuzz.rs` | `parse_str` 随机/变异 TOML 不 panic、诊断结构完整、`FieldType`/theme 路径边界 |
@@ -52,7 +52,7 @@ cargo test -p trel-cli --test cli_e2e --locked
 cargo test -p trel-runtime --test runtime_invariants --locked
 cargo test -p trel-spec --test spec_fuzz --locked
 cargo test -p trel-theme --test theme_fuzz --locked
-cargo test -p trel-core --test schema_consistency --test id_boundaries --locked
+cargo test -p trel-core --test schema_consistency --test id_boundaries --test model_extensions --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
 cargo build -p trel-cli --locked

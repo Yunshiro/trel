@@ -55,6 +55,10 @@ fn activate_state(node: &mut Node, field: StateField) {
         StateField::ReadOnly => node.state.read_only = true,
         StateField::Busy => node.state.busy = true,
         StateField::Invalid => node.state.invalid = Some("bad value".into()),
+        StateField::Hovered => node.state.hovered = true,
+        StateField::Pressed => node.state.pressed = true,
+        StateField::Dragging => node.state.dragging = true,
+        StateField::DropTarget => node.state.drop_target = true,
     }
 }
 

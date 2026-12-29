@@ -95,6 +95,30 @@ macro_rules! builder_common {
                 self
             }
 
+            /// Sets the transient pointer-hover semantic state (`state.hovered`).
+            pub fn hovered(mut self, hovered: bool) -> Self {
+                self.core.node = self.core.node.hovered(hovered);
+                self
+            }
+
+            /// Sets the transient pressed semantic state (`state.pressed`).
+            pub fn pressed(mut self, pressed: bool) -> Self {
+                self.core.node = self.core.node.pressed(pressed);
+                self
+            }
+
+            /// Sets the transient drag-source semantic state (`state.dragging`).
+            pub fn dragging(mut self, dragging: bool) -> Self {
+                self.core.node = self.core.node.dragging(dragging);
+                self
+            }
+
+            /// Sets the transient drop-target semantic state (`state.drop_target`).
+            pub fn drop_target(mut self, drop_target: bool) -> Self {
+                self.core.node = self.core.node.drop_target(drop_target);
+                self
+            }
+
             /// Adds a semantic action (deduplicated by `Node::action`).
             pub fn action(mut self, action: Action) -> Self {
                 self.core.node = self.core.node.action(action);
