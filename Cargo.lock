@@ -5419,6 +5419,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "trel-platform-linux"
+version = "0.1.0"
+
+[[package]]
 name = "trel-platform-macos"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,17 @@
+[package]
+name = "trel-platform-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Linux desktop platform integration primitives for native Trel hosts."
+readme = "README.md"
+keywords = ["linux", "notifications", "secret-service", "single-instance", "trel"]
+categories = ["gui", "os::linux-apis"]
+
+[dependencies]
+
+[lints]
+workspace = true
