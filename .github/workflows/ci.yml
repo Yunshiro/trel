@@ -20,9 +20,9 @@ jobs:
       # that must match `trel gen` byte-for-byte, so rustfmt is checked on the library/CLI crates.
       - run: >-
           cargo fmt
-          -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-spec
-          -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros
-          -p trel-cli -- --check
+          -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui
+          -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto
+          -p trel-macros -p trel-cli -- --check
 
   clippy:
     name: clippy
@@ -67,7 +67,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.85.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-targets --locked
+      # GPUI 0.3.0 tracks latest stable Rust (its dependency graph requires 1.89+),
+      # so the experimental native renderer is excluded from the 1.85 MSRV job.
+      - run: cargo check --workspace --all-targets --locked --exclude trel-render-gpui
 
   example-and-scaffold:
     name: example + scaffold e2e

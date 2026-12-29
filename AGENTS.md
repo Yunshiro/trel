@@ -9,6 +9,7 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `crates/trel-core` — 语义树与公开模型（`Node`/`Role`/`NodeState`/`Action`/`Effect`/`IntentSpec` 等）
   - `crates/trel-theme` — 设计 token TOML 模型（完整自定义主题 / `extends = "light"` 部分覆盖与校验、每主题 `[dark.*]` 暗色覆盖、`[css]` 自定义变量与 `[component.<key>]` 安全组件覆盖）、Geist Light/dark token 与 `:root` CSS 变量
   - `crates/trel-render-html` — 语义树 → 自包含 HTML/CSS 渲染器（URL allowlist、交互脚本）；`examples/gallery.rs` 生成画廊与预览
+  - `crates/trel-render-gpui` — 实验性 T0 原生 GPUI 渲染器（GPUI 0.3.0）：主题 token 桥接、CJK 字体回退、32 个核心 Role 原生渲染与通用回退、只读输入/占位图片与图标、GPUI mock-platform 布局与点击测试；依赖图需要 Rust 1.89+，不参与 1.85 MSRV 检查
   - `crates/trel-spec` — `app.toml` 解析、校验诊断（`TREL-SPEC-*`）与 `explain` 规则
   - `crates/trel-codegen` — `app.toml` → 可读 Rust、`capabilities.json`、默认测试与规格指纹
   - `crates/trel-runtime` — `App` trait、确定性 `Session`、虚拟时钟、undo/redo、确定性检查点、Timer/Signal 效果、事件日志、观察 diff 与查询
@@ -29,7 +30,7 @@ sh scripts/check.sh                    # 统一完整检查：fmt + clippy + 全
 cargo fetch --locked                   # 按 Cargo.lock 拉取依赖（构建/测试也会自动拉取）
 
 # 单独运行各项检查
-cargo fmt -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros -p trel-cli -- --check
+cargo fmt -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros -p trel-cli -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --all-targets
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
@@ -44,7 +45,8 @@ cargo build -p trel-cli --locked       # 构建 CLI → target/debug/trel
 - 刷新组件画廊/预览：`cargo run -p trel-render-html --example gallery -- examples/tasks/previews/components.html`；Drawer 预览加 `-- --drawer examples/tasks/previews/tasks-drawer.html`。
 - 示例应用内：`cd examples/tasks` 后运行 `../../target/debug/trel gen` → `check` → `test`；更新语义快照前先审阅 diff，再运行 `../../target/debug/trel bless`。
 - 交互式预览：`trel run --headless --detach --seed 7` 后 `trel preview --serve --open --port 4173`（Windows 与 Unix 均可用；Windows 会话传输为仅回环 TCP）。
-- MSRV（Rust 1.85）与 `trel new` 脚手架 e2e 目前只在 CI 对应 job 运行；本地未安装 1.85 工具链时可跳过 MSRV。
+- MSRV（Rust 1.85）与 `trel new` 脚手架 e2e 目前只在 CI 对应 job 运行；本地未安装 1.85 工具链时可跳过 MSRV（`trel-render-gpui` 依赖 GPUI 0.3.0，需 Rust 1.89+，MSRV job 用 `--exclude trel-render-gpui` 跳过）。
+- 原生 GPUI 渲染 T0 验证：`cargo test -p trel-render-gpui --locked`；在 Windows 上只有 GPUI mock-platform 布局/绘制测试，没有 PNG 像素快照（GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`）。
 
 ## 约定与非目标
 
@@ -55,7 +57,7 @@ cargo build -p trel-cli --locked       # 构建 CLI → target/debug/trel
 - `Cargo.lock` 仅在 manifest 变更时更新；所有检查命令使用 `--locked`。
 - 生成代码必须可读且 clippy-clean；Windows 上注意 CRLF/LF 归一化（漂移检查、语义快照与规格测试已处理）。Windows 上静态与会话 CLI 命令均可用：会话协议在 Unix 使用用户私有 Unix domain socket，在 Windows 使用仅绑定 `127.0.0.1` 的回环 TCP 与临时端点 discovery 文件；两平台都保留每会话 token 鉴权、1 MiB 请求行、30 秒超时与分批恢复上限。
 - 高风险路径统一列在 `REVIEW.md`。
-- 非目标/已知边界：0.x 只交付语义树 → HTML/CSS 预览层，不做 GPU 原生渲染、文本整形/布局引擎与 PNG 黄金截图流水线；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 仅接受 `memory`（未接 SQLite），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
+- 非目标/已知边界：0.x 默认仍交付语义树 → HTML/CSS 预览层；`trel-render-gpui` 仅是独立的实验性 T0 原生 GPUI 渲染骨架（32 个核心 Role、只读输入、占位图片/文本字形图标、mock-platform 测试、依赖需 Rust 1.89+），不做完整原生文本编辑/文本整形引擎与 PNG 黄金截图流水线；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 仅接受 `memory`（未接 SQLite），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
 
 ## Lightweight workflow
 

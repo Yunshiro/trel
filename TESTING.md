@@ -33,6 +33,7 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | 解析器/校验器模糊 | `crates/trel-runtime/tests/parser_fuzz.rs` | 状态查询词法/解析、JSON Schema `validate_with_defaults` 随机输入不 panic 与边界/默认值 |
 | 全角色 HTML 安全矩阵 | `crates/trel-render-html/tests/role_safety_matrix.rs` | 94 个 Role 的恶意文本/属性转义、`data-node` 覆盖、ARIA/语义标记、URL allowlist 回退（image/avatar/web_view/video/rich_text link）、重复节点 id/label、gallery 树全角色可渲染 |
 | HTML 稳定性 | `crates/trel-render-html/tests/html_stability.rs` | 关键组件树的确定性、语义/ARIA 断言、节点 id 列表与结构摘要（非全页字节快照） |
+| 原生 GPUI 渲染（T0） | `crates/trel-render-gpui/src/*` 与 `tests/mock_render.rs` | 主题 token→GPUI 映射、字体栈 CJK 回退、layout token 解析、32 角色分发与通用回退、GPUI mock 平台（`TestAppContext`）全角色树布局/绘制与点击 `ActionEvent`；不包含 PNG 像素快照（GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`） |
 | 交互脚本行为 | `crates/trel-render-html/tests/js_harness.js`（由 `tests/interactive_js.rs` 调用） | 零 npm 依赖的 Node harness 从 `js.rs` 提取 IIFE 并配最小 DOM/fetch stub，真实执行队列按最后编辑顺序合并、Upload 子按钮与拖放、旧响应不覆盖新输入、clear 控件、Disabled/未声明 action 控件不请求且不本地改写（含 Upload/TagInput/Rating/Row/Slider/通用按钮）、小数 Rating roving、CommandPalette 关闭重开不泄漏过滤值、CommandPalette/Dialog Escape、TagInput/Masked/Otp、Markdown 代码块复制按钮（成功/失败反馈且不发预览请求），以及 gallery 与 Rust 渲染 fixture（disabled upload/tag、rating 2.5、Row 声明 select）实际标记；本机无 `node` 时测试打印 skip 说明并通过 |
 | 结构化 Markdown | `crates/trel-render-html/tests/markdown.rs` | 块/行内解析模型、HTML 渲染、新元素 XSS/转义与手写恶意模型防绕过、部分/未闭合流式输入容错、表格对齐与代码/转义管道 |
 | CLI 跨平台 e2e | `crates/trel-cli/tests/cli_e2e.rs` | `trel new`/`gen`/`check --no-cargo`/`explain`/`catalog`/`docs`，JSON/人类输出、退出码、诊断码、`gen` 幂等与漂移检测（`TREL-GEN-0001/0002/0003`）、CRLF 归一化、临时目录清理 |
@@ -46,6 +47,7 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 ```sh
 cargo test --workspace --locked --all-targets
 cargo test -p trel-render-html --test role_safety_matrix --locked
+cargo test -p trel-render-gpui --locked
 cargo test -p trel-cli --test cli_e2e --locked
 cargo test -p trel-runtime --test runtime_invariants --locked
 cargo test -p trel-spec --test spec_fuzz --locked
@@ -59,7 +61,8 @@ cargo build -p trel-cli --locked
 
 ## 约定
 
-- **不引入新依赖**：模糊/属性式测试使用固定种子的本地伪随机数（xorshift），所有命令使用 `--locked`。交互脚本行为测试只调用环境中的 `node` 运行手写 harness，不提交 `package.json`/`node_modules` 或前端打包链；缺少 `node` 时按 skip 处理并通过。
+- **不引入新依赖**：除经评审的渲染后端依赖（`trel-render-gpui` 使用的 GPUI 0.3.0 及其平台 crate）外不新增依赖；模糊/属性式测试使用固定种子的本地伪随机数（xorshift），所有命令使用 `--locked`。交互脚本行为测试只调用环境中的 `node` 运行手写 harness，不提交 `package.json`/`node_modules` 或前端打包链；缺少 `node` 时按 skip 处理并通过。
+- **原生 GPUI 测试**：`trel-render-gpui` 需要 Rust 1.89+（高于工作区 1.85 MSRV），CI MSRV job 使用 `--exclude trel-render-gpui`；其测试使用 `gpui::TestAppContext` 的 mock 平台做布局/绘制与点击断言，不依赖真实 GPU 或显示器，也不伪造 PNG 像素快照。
 - **确定性**：随机测试必须固定种子，失败可复现；不要使用真实时间、网络或未播种随机数。
 - **跨平台**：路径比较先归一化 `\`/`/`；文件内容比较先归一化 CRLF/LF；会话传输测试通过平台端点工作（Unix socket / Windows 回环 TCP），仅平台专属逻辑（如 Unix socket 文件类型检查、Windows `taskkill` 路径）使用 `#[cfg(unix)]`/`#[cfg(not(unix))]`。标记为 cross-platform 的测试应在 Windows 可编译可运行。
 - **临时目录**：CLI e2e 在系统临时目录创建唯一目录并在 `Drop` 中清理；若测试中断，可手动删除名称以 `trel cli e2e-` 开头的残留目录。

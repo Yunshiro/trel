@@ -261,6 +261,45 @@ cd examples/tasks
 | | List (`list` / `list_item`)、Row (`row`) | 纵向堆叠 / 横向排列容器；`Toolbar` 用于页面工具栏 |
 | 页面骨架 | Window、Screen、Toolbar、Heading、Text、Status | 1120px 双轨页面框架、顶栏、hero、工具栏分区与统计 |
 
+## 原生 GPU 渲染（trel-render-gpui，T0 实验）
+
+`crates/trel-render-gpui` 在 GPUI 0.3.0 上提供原生窗口渲染的 T0 骨架：读取同一份 `SemanticTree`，把 `trel-theme` 的颜色/字体/圆角/间距/阴影/动效 token 映射为 GPUI 类型，并渲染核心角色。它独立于 HTML 预览与 `trel` 门面 crate，不改变现有 `trel` 的依赖与行为。GPUI 0.3.0 跟踪最新 stable（其依赖图当前需要 Rust 1.89+，高于工作区其余部分的 1.85 MSRV）。
+
+```rust
+use trel_core::{Node, Role, SemanticTree};
+use trel_render_gpui::{run, RenderOptions};
+
+let tree = SemanticTree::new(
+    Node::new("app", Role::Window, "Demo").child(
+        Node::new("screen", Role::Screen, "Demo")
+            .child(Node::new("title", Role::Heading, "Hello from GPUI"))
+            .child(Node::new("body", Role::Text, "Native Trel rendering")),
+    ),
+);
+run(tree, RenderOptions::default().title("Trel Demo").size(960.0, 640.0));
+```
+
+在已有 GPUI `App` 中可调用 `trel_render_gpui::open_window(cx, tree, options)`，或直接使用实现 `Render` 的 `TrelView`（`TrelView::set_tree` 更新语义树并重绘）。`RenderOptions::theme(Theme)` 接收自定义 `trel-theme` 主题，`color_scheme(ColorScheme::Dark)` 切换暗色 token；`on_action(...)` 在声明的动作（如 `Action::Click`）触发时收到 `ActionEvent { node_id, role, action }`，T0 不自行修改语义树。
+
+字体族来自主题 `--font-display` / `--font-body` / `--font-mono`，并始终追加 CJK 回退：`Noto Sans SC`、`Noto Sans CJK SC`，在 Windows 追加 `Microsoft YaHei`（macOS 追加 `PingFang SC`）。类型比例、状态视觉与角色参数（Grid cols/gap、Padding 简写、Stack 对齐、Scroll 上限、Progress 百分比、Tag/Badge/Avatar 变体等）与 HTML 预览默认值保持一致。
+
+**角色支持矩阵**（`SUPPORTED_ROLES` / `RenderKind`，共 32 个；其余 62 个角色回退为通用虚线容器并保留角色名、标签与子节点）：
+
+| 分类 | 已原生渲染的 Role |
+|---|---|
+| 页面骨架与布局 | `Window`、`Screen`、`Toolbar`、`Row`、`Stack`、`Grid`、`Wrap`、`Padding`、`Spacer`、`Scroll`、`Separator` |
+| 文本与状态 | `Text`、`Heading`、`Status` |
+| 操作与输入（只读） | `Button`、`IconButton`、`TextInput`、`Textarea`、`Checkbox`、`Radio`、`Switch` |
+| 展示与媒体（占位） | `Tag`、`Avatar`、`Progress`、`Spinner`、`Skeleton`、`Card`、`Badge`、`Icon`、`Image` |
+| 列表 | `List`、`ListItem` |
+
+状态与边界：
+
+- 已映射 hover / pressed / selected / checked / focused / disabled / busy / invalid 等状态的视觉表现；输入控件为只读展示（不包含原生文本编辑、光标/选区、IME 或本地勾选状态），点击只通过 `on_action` 上报声明动作。
+- `Image` 仅渲染带 alt 文本的占位框，不加载 URL/本地文件；`Icon`/`IconButton` 使用单色文本字形，不打包 SVG 资源；`Progress` 的 `circular` 与不确定态仅为静态占位，动画未接入。
+- 只实现纯映射单测与 mock-platform 布局/绘制测试（`gpui::TestAppContext`，含点击触发 `ActionEvent`）；GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`，因此没有 PNG 像素快照黄金测试。语义角色/状态尚未映射为 GPUI/AccessKit 无障碍节点，`IconButton` 的 `Tooltip` 子节点暂不展示；`[css]` / `[component.<key>]` 扩展仍仅用于 HTML 预览。
+- 非核心角色（Table/Dialog/Drawer/Tabs/Combobox/Calendar/Map/WebView/Video 等）走 `RenderKind::Fallback`，不宣称原生支持；`trel_render_gpui::is_supported(role)` / `supported_roles()` 可查询。
+
 ## 工作区结构
 
 | crate | 职责 |
@@ -269,6 +308,7 @@ cd examples/tasks
 | `trel-core` | `Uuid`、`Date`、`Action`、`Node`/`Role`/`NodeState`/`Origin` 语义树、`IntentSpec`、`Effect`、`TransitionOutcome`、`UserError`、94 角色组件 schema/校验与类型化构建器 |
 | `trel-theme` | 设计 token TOML 模型（完整主题 / `extends = "light"` 覆盖与校验、`[dark.*]` 暗色覆盖、`[css]` 变量与 `[component.<key>]` 安全覆盖）、Geist Light/dark token 与 CSS 变量 |
 | `trel-render-html` | 语义树 → 自包含 HTML/CSS 渲染器（含交互脚本、公开结构化 Markdown 模型与组件画廊示例） |
+| `trel-render-gpui` | 实验性 T0 原生 GPUI 渲染器：主题 token 桥接、字体 CJK 回退、32 个核心 Role 与通用回退（只读输入、占位图片/图标；需要 Rust 1.89+） |
 | `trel-spec` | `app.toml` 事实模型、校验诊断（`TREL-SPEC-*`）、`trel explain` 规则表 |
 | `trel-codegen` | 规格 → 可读 Rust 代码、能力清单、默认测试、规格指纹 |
 | `trel-runtime` | 对象安全 `App` trait、确定性 `Session`、虚拟时钟、Timer/Signal 效果、undo/redo、确定性检查点（`SessionCheckpoint`）、事件日志、观察 diff、状态查询 |
@@ -295,7 +335,7 @@ cd examples/tasks
 
 ## 当前状态与边界
 
-- 组件库目前是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动），还不是 GPU 原生渲染器；原生窗口/GPU 渲染层、文本整形/布局引擎与 PNG 黄金截图流水线属于后续独立里程碑，不纳入 0.x HTML 预览层。`preview` 支持 `--theme light|dark|auto`（默认 light；`dark` 启用主题暗色 token；`auto` 用 `prefers-color-scheme` 媒体查询同时输出两套）、`--theme-file <path>`（自定义主题覆盖 `app.theme`，同样只接受项目内相对 `.toml` 路径）、`--rtl` 与 `--lang`；`app.toml` 的 `app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，不可读/非法主题报 `TREL-SPEC-0013`）。主题可用 `[dark.*]` 覆盖暗色 token（未覆盖继承内置 dark），用 `[css]` 声明 `--trel-*` 自定义变量或用 `[component.<key>]` 做白名单组件级覆盖（暗色版本放 `[dark.css]` / `[dark.component.<key>]`）；渲染器内置样式表的颜色/阴影/遮罩/焦点环/间距（`gap`/`padding`/`margin` 走 `--space-*` 标度，含可选 `xxs`/`2xl`/`3xl`）与圆角均来自主题变量，仅保留 `transparent`、`currentColor`、`50%`/`999px` 形状常量、1px 级边框/光学微调与组件尺寸。预览页面默认完全自包含，不输出任何 Google Fonts 外链，字体依赖 `font` token 的系统回退栈。原生后端缺口与推进顺序见 [NATIVE_RENDERER_GAP.md](NATIVE_RENDERER_GAP.md)。
+- 组件库默认仍是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动）；实验性的 `trel-render-gpui` 仅提供 T0 原生窗口/GPU 渲染骨架（GPUI 0.3.0、32 个核心角色、只读输入、占位图片/图标与 mock-platform 测试，独立于 `trel` 门面且需要 Rust 1.89+），完整原生文本编辑/整形布局引擎与 PNG 黄金截图流水线仍属于后续独立里程碑，不纳入 0.x HTML 预览层。`preview` 支持 `--theme light|dark|auto`（默认 light；`dark` 启用主题暗色 token；`auto` 用 `prefers-color-scheme` 媒体查询同时输出两套）、`--theme-file <path>`（自定义主题覆盖 `app.theme`，同样只接受项目内相对 `.toml` 路径）、`--rtl` 与 `--lang`；`app.toml` 的 `app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，不可读/非法主题报 `TREL-SPEC-0013`）。主题可用 `[dark.*]` 覆盖暗色 token（未覆盖继承内置 dark），用 `[css]` 声明 `--trel-*` 自定义变量或用 `[component.<key>]` 做白名单组件级覆盖（暗色版本放 `[dark.css]` / `[dark.component.<key>]`）；渲染器内置样式表的颜色/阴影/遮罩/焦点环/间距（`gap`/`padding`/`margin` 走 `--space-*` 标度，含可选 `xxs`/`2xl`/`3xl`）与圆角均来自主题变量，仅保留 `transparent`、`currentColor`、`50%`/`999px` 形状常量、1px 级边框/光学微调与组件尺寸。预览页面默认完全自包含，不输出任何 Google Fonts 外链，字体依赖 `font` token 的系统回退栈。原生后端缺口与推进顺序见 [NATIVE_RENDERER_GAP.md](NATIVE_RENDERER_GAP.md)。
 - 规格生成器目前支持单个 `table` 屏 + 至多一个 `form` 对话框；数据保存在内存状态中（`app.store` 仅接受 `memory`，其他值会得到 `TREL-SPEC-0014` 诊断），尚未接入 SQLite 持久化；`confirm = "always"` 现已在运行时拦截 `invoke`（未确认返回 `confirm/required`，需 `trel invoke ... --confirm` / RPC `confirmed: true` / `TestApp::invoke_confirmed`），并新增 `confirm_dialog` 语义组件用于确认 UI；generated UI 自动编排确认弹窗与多屏路由栈属于后续平台里程碑。
 - 运行时默认以 `Principal::admin()` 启动（`Session::launch` / `launch_as` 行为不变），可用 `Session::launch_with_principal` / `set_principal` 限制调用方；每个 intent 需要 `IntentSpec::required_capability()`（可选 `capability` 覆盖，否则为 intent 名；`app.toml` 可写可选 `capability`），缺失时返回 `forbidden`（details 含 `capability` / `intent` / `principal`），且权限检查先于确认检查。`confirm = "when_tainted"` 具备真实污点语义：`mark_tainted` 显式来源、`invoke_with_trust` 的不可信输入、或语义树中 `origin.trust` 为 `user_content` / `agent_output` 的节点都会使会话带污点，未确认返回 `confirm/required`（details 含 `confirm: "when_tainted"` 与 `taint_sources`），显式污点随 undo/redo 快照恢复，也随检查点保存/恢复。
 - 运行时新增 **宿主信号**：`Effect::Signal { name, payload }` 让纯转移发出命名信号，运行时在同一命令链内回灌为 `HostEvent::Signal`（每次回灌各自记录 rev、日志与 diff，效果状态为 `dispatched`），单条命令最多 64 跳（`MAX_SIGNAL_HOPS`），超限返回结构化 `runtime/signal-loop` 并整体回滚状态/日志/revision；`OpReport.delta` 合并信号链中每一步（包括最后不再发信号的处理器）的 domain delta：仅 object delta 参与合并（`null`/数组等非 object delta 被忽略），同名数组按跳顺序追加、其他同名值后者覆盖，且领域 delta 永远不会覆盖语义树保留键 `added`/`removed`/`changed`。`wait()` 也是原子的：任何定时器处理器错误、信号回环或超过 1000 步的定时器级联都会完整恢复 `clock_ms`、定时器队列、app 状态、rev、日志与 undo/redo 栈并返回原错误（失败的 `wait()` 不丢定时器，可重试）。宿主也可用 `Session::signal(name, payload)`、RPC `signal` 或 `trel signal <name> '<json>'` 注入外部信号（名称 1..=128 非空白字符，信号转移不可撤销）。**redo** 栈与 undo 栈对称（上限 64 帧，保存 app 快照、timers 与 taint），`Session::redo` / `TestApp::redo` / RPC `redo` / `trel redo` 恢复被撤销的操作并记 `CommandRecord::Redo`，任何新的可撤销操作清空 redo，空栈返回 `redo/empty`。**检查点**：`Session::export_checkpoint`/`export_checkpoint_compact`/`restore_checkpoint`/`from_checkpoint`/`from_checkpoint_as`/`from_checkpoint_with_principal`/`save_checkpoint`/`from_checkpoint_file`（及 `_as`/`_with_principal` 变体）与 `trel_proto` 的 `checkpoint { history? }` / `restore { checkpoint }` / 分块 `restore_begin`/`restore_chunk`/`restore_commit`/`restore_abort`、CLI `trel checkpoint [--out FILE] [--compact]` / `trel restore FILE` 保存并恢复确定性状态（seed、RNG、rev/clock、app 快照、timers、undo/redo、taint、日志、能力、树快照）。**检查点安全语义**：`restore_checkpoint`（RPC/CLI restore 与已有会话）永不采纳检查点声明的 `actor`/`principal`，始终保留接收会话当前身份；已有 taint 与检查点 taint 及恢复的 undo/redo 帧 taint 合并（去重），因此恢复或 undo 都不能清除目标会话已有污点；log/timers/snapshots/undo/redo 帧形状（标签、timer order、连续性、时间戳、effect id/状态、边界上限）都会被校验，且每个 undo/redo 帧快照必须能被当前应用 `restore` 才会原子提交。`from_checkpoint`/`from_checkpoint_file` 默认使用不携带任何能力的安全身份（`Actor::agent()` + 无能力 `checkpoint` principal），忽略文件声明的身份；需要特定身份（如受限会话）时调用方显式用 `from_checkpoint_with_principal`/`from_checkpoint_as`（文件对应 `_file_with_principal`/`_file_as`）；`TestApp::from_checkpoint` 与其 `TestApp::new` 一致使用 `Actor::test()` + admin。校验失败原子返回 `checkpoint/invalid`/`checkpoint/version`/`checkpoint/io`/`checkpoint/too-large`。运行时热路径保持快照共享（`Arc`）、逐字段节点 diff 与流式 hash/令牌估算，信号回滚快照仅在转移确实发出 `Effect::Signal` 时才采集；真实多屏路由、SQLite/自动持久化、异步 I/O、每次 transition 的全量 `App::snapshot`/`view`/`state` 开销与完整自定义 intent 白名单仍属后续边界。

@@ -1,0 +1,25 @@
+[package]
+name = "trel-render-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# GPUI 0.3.0 tracks the latest stable Rust and has no MSRV guarantee; its
+# dependency graph currently requires Rust 1.89, newer than the rest of the
+# workspace (1.85). Keep this crate out of the workspace MSRV job.
+rust-version = "1.89"
+repository.workspace = true
+description = "Render Trel semantic trees in native windows with GPUI."
+keywords = ["ui", "gpui", "renderer", "native", "semantic"]
+categories = ["gui"]
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+trel-core.workspace = true
+trel-theme.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

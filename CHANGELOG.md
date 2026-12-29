@@ -29,6 +29,22 @@ All notable changes to this project are documented in this file.
   limit, 30 s idle/RPC timeouts, per-connection threads, chunked restore limits
   and preview `Host`/`Origin`/`Content-Type`/token checks; `trel stop` falls
   back to `tasklist`/`taskkill` for pid termination on Windows.
+- Native GPU rendering (T0 foundation): new `trel-render-gpui` workspace crate built
+  on GPUI 0.3.0 with `run` / `open_window` / `TrelView` entry points and
+  `RenderOptions` (title, size, theme, light/dark scheme, action callback). The theme
+  bridge maps `trel-theme` color, typography, radius, spacing, shadow and motion
+  tokens into GPUI values (including multi-layer shadows, cubic-bezier easing and
+  CJK font fallbacks such as `Noto Sans SC` and `Microsoft YaHei` on Windows).
+  Dedicated renderers cover 32 roles (Window, Screen, Toolbar, Row, Stack, Grid,
+  Wrap, Padding, Spacer, Scroll, Separator, Text, Heading, Status, Button,
+  IconButton, TextInput, Textarea, Checkbox, Radio, Switch, Tag, Avatar, Progress,
+  Spinner, Skeleton, Card, Badge, Icon, Image, List, ListItem) with common
+  hover/pressed/focus/selected/checked/disabled/busy/invalid states; remaining roles
+  use a documented generic fallback. Inputs are read-only, images render alt-text
+  placeholders, icons use text glyphs, and declared click actions are reported to the
+  host as `ActionEvent`s. Tests cover mapping logic plus GPUI mock-platform
+  layout/draw and click dispatch; GPUI 0.3.0 tracks latest stable Rust (currently
+  requires Rust 1.89) so this crate is excluded from the workspace MSRV job.
 - Deterministic session checkpoints: `Session::export_checkpoint` /
   `export_checkpoint_compact` / `restore_checkpoint` / `from_checkpoint` and
   file helpers `save_checkpoint` / `save_checkpoint_compact` /

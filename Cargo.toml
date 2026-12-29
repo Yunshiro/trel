@@ -25,6 +25,8 @@ clap = { version = "4", features = ["derive"] }
 syn = { version = "2", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
 
 trel = { version = "0.1.0", path = "crates/trel" }
 trel-core = { version = "0.1.0", path = "crates/trel-core" }
