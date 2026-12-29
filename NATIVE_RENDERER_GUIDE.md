@@ -65,8 +65,11 @@ run(tree, options);
 - **嵌入已有 GPUI 应用**：`trel_render_gpui::open_window(cx, tree, options)` 返回
   `Task<gpui::Result<WindowHandle<TrelView>>>`；也可以直接实现/托管 `TrelView`。
   多窗口可用 `WindowManager` / `WindowConfig` / `open_window_with_config`（标题、尺寸、
-  最小尺寸、可缩放/移动/聚焦/显示、激活与关闭）；GPUI 0.3 `WindowOptions` 不支持置顶、
-  跳过任务栏或失焦隐藏，对应配置字段仅记录而不生效。
+  最小尺寸、位置、可缩放/移动/聚焦/显示、激活与关闭）；`WindowManager::save_state(cx, path)` /
+  `load_state(path)` 支持版本化 JSON 窗口状态持久化（≤64 窗口、≤256 KiB、安全路径校验
+  拒绝 `..`/目录/符号链接、同目录原子写入），`SavedWindowState::to_window_config` 可恢复
+  几何/标题。GPUI 0.3 `WindowOptions` 仍不支持置顶、跳过任务栏或失焦隐藏，对应配置字段
+  仅记录而不生效，也不提供 OS 级 z-order 管理。
 - **语义树更新**：渲染器从不修改语义树。`on_action` 收到的 `ActionEvent { node_id, role, action }`
   应交给宿主状态机/运行时处理；宿主生成新的 `SemanticTree` 后调用 `TrelView::set_tree(tree, cx)`；
   需要替换回调时用 `TrelView::set_on_action` / `set_on_text_change` / `set_on_drag_drop` /
@@ -74,16 +77,29 @@ run(tree, options);
 - **宿主回调**：
   - `on_text_change(TextChangeEvent { node_id, text, composing })`：可编辑 `TextInput` /
     `Textarea` / `Search` 与 CommandPalette 搜索框草稿；`composing=true` 表示 IME 预编辑中。
-  - `on_value_change(ValueChangeEvent { node_id, role, value })`：Slider/Pagination/DatePicker
-    值变化；若节点声明 `SetValue`/`Click`，也同时触发对应 `on_action`。`TrelView::control_value`
-    读取本地预览值。
+  - `on_value_change(ValueChangeEvent { node_id, role, value })`：Slider/Pagination/DatePicker/
+    Calendar/Scrollbar/Rating/Carousel/ColorPicker/Combobox 以及 Checkbox/Radio/Switch 本地
+    预览状态变化；若节点声明兼容动作，也同时触发对应 `on_action`。`TrelView::control_value`
+    读取本地预览值，`control_checked` / `control_expanded` 读取勾选/展开本地预览；宿主更新
+    语义树会覆盖并丢弃相应预览（渲染器从不写回树）。
   - `on_drag_drop(DragDropEvent { source_id, source_role, source_parent_id, source_index,
     target_id, target_role, target_parent_id, target_index, payload })`：指针拖拽完成后的
     结构化载荷；宿主负责重排/跨列移动并更新树；`trel-core` 的 `Action::Drag` 仍为单字符串。
   - `on_toast_dismiss(ToastDismissEvent { node_id })`：`timeout=N` / `auto-dismiss=N`（毫秒）
     或 `RenderOptions::toast_auto_dismiss` 触发本地隐藏；队列仍由宿主维护。
   - `on_files_dropped(FilesDroppedEvent { paths })`：外部文件拖入；`files::pick_files` 封装
-    原生文件对话框（`FileDialogOptions`/`FileDialogResult`）。
+    原生文件对话框（`FileDialogOptions`/`FileDialogResult`），`pick_files_with_app` 额外把
+    `&mut App` 传给回调以便更新视图。`Upload` 节点按 `accept=...` 过滤外部落入/选择文件，
+    本地记录可通过 `TrelView::uploaded_files(node_id)` 读取；"Choose files…" 通过
+    `pick_files_with_app` 接线，外部落入仍触发 `on_files_dropped`。
+  - `RenderOptions::hover_card_leave_delay(Duration)` / 节点 `leave-delay=N`：HoverCard
+    离开宽限期（默认 0 保持历史立即隐藏行为）；鼠标进入 HoverCard 本身会保持可见。
+    Toast 悬停暂停自动消失倒计时。`TrelView::chat_fold_open(key)` 读取原生 `RichText`
+    对话折叠块本地状态（`chat_fold_key(node_id, block_index)`）。
+- **快捷键注册表**：`shortcuts` 模块提供纯函数 `Shortcut`/`ShortcutModifiers`/`ShortcutRegistry`
+  （`Ctrl+Shift+P` 等解析、首个绑定生效、重复/冲突检测）。通过
+  `TrelView::set_shortcuts(registry, callback, cx)` / `bind_shortcut` / `set_on_shortcut`
+  安装后在文本编辑/焦点处理之前分发 `ShortcutEvent { action_id, shortcut }` 并停止传播。
 - **主题**：
   - `RenderOptions::theme(theme)` 接受任意 `trel_theme::Theme`，包括 `extends = "light"`
     部分覆盖、自定义 token 与 `[dark.*]` 暗色覆盖。
@@ -94,17 +110,33 @@ run(tree, options);
   - `RenderOptions::reduced_motion(true)` 或 GPUI `App::reduce_motion()` 跳过非必要动画。
 - **字体**：`--font-display`/`--font-body`/`--font-mono` 解析为 GPUI 主字体，并自动追加
   CJK 回退（`Noto Sans SC`，Windows 追加 `Microsoft YaHei`，macOS 追加 `PingFang SC`，
-  另含 `Noto Sans CJK SC`）。
+  另含 `Noto Sans CJK SC`）。渲染器不打包/下载字体文件，依赖 GPUI 从平台字体库解析；
+  自定义 `.ttf`/`.otf` 资源需宿主在创建窗口前注册到 GPUI 文本系统/资产源
+  （`text::font_resource_policy()`）。
 - **虚拟滚动**：`RenderOptions::virtual_scroll(VirtualScrollOptions)` 配置阈值/估算行高/
   overscan/默认视口/粘底；`List`/`Table` 节点可用 `virtual`、`max-h=N`、`item-h=N`、
   `overscan=N`、`stick-bottom` 覆盖。`TrelView::virtual_stats(node_id)` 暴露最近一帧的
   可见/渲染范围，`scroll_node_to` 可编程滚动。变量行高先按估算渲染，再由 GPUI 布局探测
   回填实测高度并保持顶部锚点。
-- **动画**：`animation` 模块提供纯函数缓动/弹簧/减少动态工具（`ease_cubic_bezier`、
-  `transition_progress`、`spring_value`、`MotionSpec` 等）；渲染器把主题动效 token 接入
-  模态/浮层/Toast 入场、按钮 `NodeState.pressed` 反馈、Spinner 与不确定/圆形 Progress。
-  GPUI 0.3 也提供 `AnimationExt::with_spring` 与 `App::reduce_motion()`；没有 CSS 式通用
-  hover/focus 过渡图和自定义滚动惯性。
+- **动画与交互过渡**：`animation` 模块提供纯函数缓动/弹簧/减少动态工具（`ease_cubic_bezier`、
+  `transition_progress`、`spring_value`、`MotionSpec` 等）以及可复用交互过渡图
+  （`InteractionState`/`InteractionTarget`/`InteractionGraph`/`InteractionKind`、
+  `interaction_graph(theme, kind)`）：按 disabled > pressed > hover > focus > normal
+  优先级解析目标并可用主题 fast 动效插值颜色/透明度，遵守减少动态。渲染器把主题动效 token
+  接入模态/浮层/Toast 入场、按钮 `NodeState.pressed` 反馈、Spinner/RefreshIndicator 与
+  不确定/圆形 Progress，并把过渡图目标色接入按钮/图标按钮/卡片/输入悬停、聚焦与按压状态。
+  GPUI 0.3 也提供 `AnimationExt::with_spring` 与 `App::reduce_motion()`；仍没有逐属性可打断
+  的 CSS 式全量动画框架或自定义滚动惯性。
+- **布局约束与文本**：`Positioned` 支持对齐标志与 `left/right/top/bottom`（或 `x`/`y`）
+  像素/百分比偏移；容器、卡片与 `Positioned` 支持 `w/h/min-w/min-h/max-w/max-h` 像素或
+  `%` 约束（显式宽高不参与 flex 收缩）。`Scroll` 使用 GPUI 溢出滚动并绘制轻量滚动条占位
+  （`no-scrollbar`/`hide-scrollbar` 可关闭）。`Text` 支持 `truncate`/`ellipsis`/`ellipsis=N`/
+  `max-chars=N`（字素簇感知省略）以及 `link`/`href`/`url` 的强调色下划线视觉样式（不打开 URL）。
+- **无障碍**：`accessibility::build_tree(&SemanticTree)` / `build_tree_with_bounds` 复用
+  `trel-platform-windows` 的纯语义树→AccessKit 映射（全部 94 角色、状态、动作与可选边界），
+  可跨平台测试；GPUI 0.3 窗口没有 AccessKit 挂载点，Windows 上由宿主通过
+  `trel_platform_windows::UiaBridge::new/update/update_focus/handle_wm_getobject` 接线并
+  注册动作回调；macOS/Linux 原生无障碍桥尚未实现。
 
 ### 主题桥接覆盖的 token
 
@@ -119,23 +151,26 @@ run(tree, options);
 | 阴影 | `--shadow-whisper/dialog/toast/tooltip/float/drawer/drawer-left/sheet/knob`、`--focus-halo` |
 | 动效 | `--motion-duration-fast/base`、`--motion-spring-stiffness/damping`、`--ease`（已接入原生动画） |
 
-`[css]` 自定义变量与 `[component.<key>]` 组件覆盖目前仅在 HTML 预览生效；原生端只读取上述
-类型化 token，并保留自己的状态样式。
+`[css]` 自定义变量与 `[component.<key>]` 组件覆盖目前仅在 HTML 预览生效；原生端读取上述
+类型化 token，并使用交互过渡图（`animation::InteractionGraph`/`interaction_graph`）驱动
+normal/hover/focus/pressed/disabled 状态色；`Positioned` 对齐/偏移、尺寸 min/max/百分比、
+滚动条占位与文本省略/链接样式已接入原生布局。
 
 ## 3. 角色支持矩阵
 
-当前有 **63 个 Role** 专用原生渲染器（`SUPPORTED_ROLES` / `RenderKind::for_role`）；
-其余 31 个 Role 映射到 `RenderKind::Fallback`，渲染保留角色名、标签/值与子节点的通用虚线容器。
-这不是 94 个 Role 的原生对等承诺。
+当前 **全部 94 个 Role** 均有专用原生渲染器（`SUPPORTED_ROLES` / `RenderKind::for_role`）；
+`RenderKind::Fallback` 仅作为未来未知角色的防御性通用虚线容器保留，当前 `fallback_roles()` 为空。
+其中 `Map`、`WebView`、`Video`、`Canvas` 是安全占位/受限展示（不加载网络、不播放媒体），
+其余角色具备原生布局/交互呈现；仍不代表 HTML/原生行为逐像素对等。
 
 | 分类 | 已原生渲染的 Role |
 |---|---|
-| 页面骨架与布局 | `Window`、`Screen`、`Toolbar`、`Row`、`Stack`、`Grid`、`Wrap`、`Padding`、`Spacer`、`Scroll`、`Separator` |
-| 文本与状态 | `Text`、`Heading`、`Status`、`Banner`、`Empty`、`RichText`、`CodeViewer` |
-| 操作与输入 | `Button`、`IconButton`、`TextInput`、`Textarea`、`Search`、`Checkbox`、`Radio`、`Switch`、`Slider` |
-| 选择与导航 | `Combobox`、`MultiSelect`、`SegmentedButton`、`DatePicker`、`TimePicker`、`Pagination`、`TabList`、`Tab`、`TabPanel` |
-| 展示与媒体 | `Tag`、`Avatar`、`Progress`、`Spinner`、`Skeleton`、`Card`、`Badge`、`Icon`、`Image` |
-| 数据 | `List`、`ListItem`、`Table`、`ColumnHeader`、`Cell` |
+| 页面骨架与布局 | `Window`、`Screen`、`Toolbar`、`Row`、`Stack`、`Grid`、`Wrap`、`Padding`、`Spacer`、`Scroll`、`Separator`、`Positioned`、`Scaffold` |
+| 文本与状态 | `Text`、`Heading`、`Status`、`Banner`、`Empty`、`RichText`、`CodeViewer`、`Statistic`、`Timeline`、`Breadcrumb` |
+| 操作与输入 | `Button`、`IconButton`、`TextInput`、`Textarea`、`Search`、`NumberInput`、`MaskedInput`、`OtpInput`、`TagInput`、`Checkbox`、`Radio`、`Switch`、`Slider`、`Rating`、`ColorPicker`、`Chip`、`Upload` |
+| 选择与导航 | `Combobox`、`MultiSelect`、`SegmentedButton`、`DatePicker`、`Calendar`、`TimePicker`、`Pagination`、`Carousel`、`TabList`、`Tab`、`TabPanel`、`AppBar`、`NavigationBar`、`NavigationRail`、`NavigationDrawer`、`TreeView`、`Stepper`、`ExpansionTile` |
+| 展示与媒体 | `Tag`、`Avatar`、`Progress`、`Spinner`、`Skeleton`、`Card`、`Badge`、`Icon`、`Image`、`LoadingOverlay`、`RefreshIndicator`、`Chart`、`Heatmap`、`Map`、`WebView`、`Video`、`Canvas` |
+| 数据 | `List`、`ListItem`、`Table`、`ColumnHeader`、`Cell`、`Scrollbar` |
 | 浮层与表单 | `Dialog`、`Drawer`、`BottomSheet`、`ConfirmDialog`、`CommandPalette`、`Toast`、`Tooltip`、`PopupMenu`、`ContextMenu`、`Popover`、`HoverCard`、`Form`、`FormField` |
 
 权威运行时查询接口（不要仅依赖文档表格）：
@@ -171,18 +206,23 @@ assert!(is_supported(Role::Button));
    驱动会话；原生端通过 `on_action`、`on_text_change`、`on_value_change`、`on_drag_drop`、
    `on_toast_dismiss`、`on_files_dropped` 暴露事件，宿主映射到运行时/业务动作并更新状态。
    声明动作但未启用（`enabled=false`）的节点不会触发回调。
-4. **确认角色覆盖**。用 `is_supported(role)` / `fallback_roles()` 审计你的树。Calendar、
-   Map/WebView/Video、Upload、TreeView、Scrollbar 等其余 31 个角色仍走通用 fallback；
-   若产品界面依赖这些角色，保留 HTML 预览（`--serve`）或等待后续里程碑，不要把 fallback
-   当作原生实现。
-5. **注意原生交互边界**。原生输入支持编辑/选区/IME/剪贴板/撤销重做，但使用 Unicode
-   scalar 导航而非完整 UAX #29/双向文本/多光标；`Image` 默认显示确定性的 alt 文本占位，
-   只有 `allow_local_images(true)` 才加载本地路径，远程 URL/data URI 永不加载；`RichText`
-   消费共享 Markdown 模型且不解析 raw HTML；`CodeViewer` 仅为基础高亮；拖拽为单窗口指针
-   状态机、无 OS 拖出/拖入；Checkbox/Radio/Switch 状态仍由宿主树驱动；`Progress` 圆形/
-   不确定态与 Spinner 使用主题 token 动画并遵守减少动态；`[css]`、`[component.<key>]`、
-   HTML 的 URL allowlist 与 AccessKit/无障碍投影不在原生层。右键 ContextMenu、HoverCard
-   延迟与 Toast 可选自动消失已接入，但 HoverCard 无离开宽限期、Toast 无悬停暂停。
+4. **确认角色覆盖**。用 `is_supported(role)` / `fallback_roles()` 审计你的树：全部 94 角色
+   已有专用原生渲染器，`fallback_roles()` 目前为空。但 `Map`/`WebView`/`Video`/`Canvas`
+   是安全占位（`WebView` 仅显示显式 http(s) URL 且不加载，`Video` 校验媒体源但不播放），
+   如果你的产品需要真实地图/嵌入网页/视频播放，仍应保留 HTML 预览（`--serve`）或由宿主
+   提供原生替代。
+5. **注意原生交互边界**。原生输入支持编辑/选区/IME/剪贴板/撤销重做，光标/选区/删除按
+   UAX #29 扩展字素簇移动（`unicode-segmentation`），但仍无完整换行/双向文本整形与多光标；
+   `Image` 默认显示确定性的 alt 文本占位，只有 `allow_local_images(true)` 才加载本地路径，
+   远程 URL/data URI 永不加载；`RichText` 消费共享 Markdown 模型且不解析 raw HTML，
+   围栏代码与补丁块复用 `trel_render_html::highlight`，reasoning/tool_call/file_patch
+   折叠块支持本地点击展开/收起；拖拽为单窗口指针状态机、无 OS 拖出/OLE 拖入；Checkbox/
+   Radio/Switch/Combobox 与 ExpansionTile/TreeView 有本地预览并通过回调上报，语义树始终
+   由宿主拥有；`Progress` 圆形/不确定态与 Spinner/RefreshIndicator 使用主题 token 动画并
+   遵守减少动态；`[css]`、`[component.<key>]` 与打包字体仍不在原生层，但纯 AccessKit 树
+   构建器（`accessibility::build_tree`）与可选快捷键注册表（`shortcuts`）已提供。右键
+   ContextMenu、级联子菜单、HoverCard 延迟/可配置离开宽限期、Toast 可选自动消失/悬停暂停
+   已接入；掉入/选取的 Upload 文件经 `accept` 过滤后本地记录并通过 `on_files_dropped` 上报。
 6. **验证与回归**：以 HTML 预览作为视觉参考时，运行 `cargo test -p trel-contract-tests --locked`
    校验角色/主题契约；用 `cargo test -p trel-render-gpui --locked` 验证 mock-platform 布局/绘制、
    交互、虚拟滚动、拖拽、动画纯函数与计时器行为（含 `interaction_driver` 交互驱动测试）；用
@@ -199,16 +239,21 @@ assert!(is_supported(Role::Button));
 
 ## 5. 已知限制与后续
 
-- 无完整原生文本整形（UAX #29 字素/换行/双向）、多光标或富文本编辑。
+- 无完整原生文本整形（换行/双向文本）、多光标或富文本编辑；字素簇导航与删除已按
+  UAX #29 实现。IMM/GPUI IME 路径可用，但真实 TSF/候选窗仍由平台/宿主负责。
 - 无异步 effect/后台任务集成；宿主负责异步状态并重建树。
-- 无 GPUI/AccessKit 无障碍节点投影；HTML 预览的 ARIA 语义不会自动出现在原生层。
+- AccessKit 仅提供跨平台纯语义树构建（`accessibility::build_tree` 与可选 bounds）；GPUI
+  0.3 没有窗口无障碍挂载点，Windows UIA 需宿主通过 `trel_platform_windows::UiaBridge`
+  接线，macOS/Linux 无障碍桥尚未实现。
 - 变量行高虚拟列表依赖首帧估算 + 后续布局探测回填；无预测量通道、无自定义滚动惯性；
-  高级 data grid（列拖拽/分组/导出）未实现。
+  高级 data grid（列拖拽/分组/导出）未实现；`Scroll` 仅绘制轻量滚动条占位。
 - 拖拽与外部文件拖入为渲染器本地边界，未接入原生 OLE `IDropTarget`/OS 拖出；多窗口
-  不支持置顶/跳过任务栏/失焦隐藏（GPUI 0.3 `WindowOptions` 无对应字段），无窗口状态持久化。
+  不支持置顶/跳过任务栏/失焦隐藏（GPUI 0.3 `WindowOptions` 无对应字段/OS z-order）；
+  `WindowManager` 已支持 JSON 状态保存/加载与位置配置，但不会自动在关闭时保存。
+- `Map`/`WebView`/`Video`/`Canvas` 是安全占位，不做地图、嵌入网页、媒体播放或网络访问。
 - 无真实 GPU/离屏帧 PNG 截图流水线：GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`；
-  现有的 `tests/snapshots/` golden 来自独立的确定性 CPU 软件回退光栅化器（代表性 Role 子集、
-  固定点阵/占位块文本、无阴影/渐变/SVG/虚拟滚动/动画），只用于主题 token 与布局/绘制意图的
-  软件回归，不等同于真实窗口或 GPU 像素验证；真实原生测试仍以纯逻辑与 mock-platform 布局/
-  绘制/交互为主。
+  现有 `tests/snapshots/` golden 来自独立的确定性 CPU 软件回退光栅化器（`snapshot` 模块 +
+  `examples/snapshots.rs`，代表性 Role 子集、固定 5x7 点阵/7x7 CJK 占位块、无阴影/渐变/SVG/
+  虚拟滚动/动画），只用于主题 token 与布局/绘制意图的软件回归，不等同于真实窗口或 GPU 像素验证；
+  真实原生测试仍以纯逻辑与 mock-platform 布局/绘制/交互为主。
 - 其他缺口与推进顺序见 [NATIVE_RENDERER_GAP.md](NATIVE_RENDERER_GAP.md)。

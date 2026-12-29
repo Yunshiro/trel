@@ -5442,11 +5442,16 @@ dependencies = [
 name = "trel-render-gpui"
 version = "0.1.0"
 dependencies = [
+ "accesskit",
  "gpui",
  "gpui_platform",
+ "serde",
+ "serde_json",
  "trel-core",
+ "trel-platform-windows",
  "trel-render-html",
  "trel-theme",
+ "unicode-segmentation",
 ]
 
 [[package]]

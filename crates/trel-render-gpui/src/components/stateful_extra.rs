@@ -1231,15 +1231,14 @@ pub(crate) fn render_empty_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> Any
 
 pub(crate) fn render_rich_text_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let source = node.value.clone().unwrap_or_else(|| node.label.clone());
-    probeable(
-        div()
-            .relative()
-            .w_full()
-            .child(crate::rich::render_markdown_blocks(&source, ctx.theme)),
-        ctx,
-        &node.id,
-    )
-    .into_any_element()
+    let controller = crate::rich::FoldController {
+        node_id: &node.id,
+        view: ctx.view.clone(),
+        folds: &ctx.state.chat_folds,
+        anchor_bounds: ctx.state.anchor_bounds.clone(),
+    };
+    let rendered = crate::rich::render_markdown_blocks_interactive(&source, ctx.theme, &controller);
+    probeable(div().relative().w_full().child(rendered), ctx, &node.id).into_any_element()
 }
 
 pub(crate) fn render_code_viewer_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {

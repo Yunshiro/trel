@@ -44,6 +44,10 @@ pub fn is_focusable_role(role: Role) -> bool {
             | Role::TextInput
             | Role::Textarea
             | Role::Search
+            | Role::NumberInput
+            | Role::MaskedInput
+            | Role::OtpInput
+            | Role::TagInput
             | Role::Slider
             | Role::Combobox
             | Role::Checkbox
@@ -57,6 +61,11 @@ pub fn is_focusable_role(role: Role) -> bool {
             | Role::SegmentedButton
             | Role::Pagination
             | Role::ColumnHeader
+            | Role::Chip
+            | Role::Upload
+            | Role::Rating
+            | Role::ExpansionTile
+            | Role::Scrollbar
     )
 }
 
@@ -76,8 +85,16 @@ pub fn is_hidden(node: &Node, dismissed: &HashSet<String>) -> bool {
 
 /// Whether a node is an editable text field (enabled and not read-only).
 pub fn is_editable(node: &Node) -> bool {
-    matches!(node.role, Role::TextInput | Role::Textarea | Role::Search)
-        && node.state.enabled
+    matches!(
+        node.role,
+        Role::TextInput
+            | Role::Textarea
+            | Role::Search
+            | Role::NumberInput
+            | Role::MaskedInput
+            | Role::OtpInput
+            | Role::TagInput
+    ) && node.state.enabled
         && !node.state.read_only
 }
 
@@ -119,6 +136,11 @@ fn collect_focusables_into<'a>(
     }
     if is_focusable(node, dismissed) {
         out.push(node);
+    }
+    if matches!(node.role, Role::ExpansionTile | Role::ListItem)
+        && node.state.expanded == Some(false)
+    {
+        return;
     }
     for child in &node.children {
         collect_focusables_into(child, dismissed, out);

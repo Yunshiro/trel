@@ -4,7 +4,11 @@
 //! previews consume the exact same block/inline model. Rendering maps the
 //! structured blocks to GPUI elements; no HTML is ever emitted or interpreted.
 
-use gpui::{div, prelude::*, px, AnyElement, SharedString};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{div, prelude::*, px, AnyElement, Bounds, Entity, Pixels, SharedString};
 use trel_render_html::markdown::{
     Block, ChatBlock, ChatStatus, Inline, ListItem as MdListItem, ListKind, TableAlignment,
 };
@@ -12,6 +16,23 @@ use trel_render_html::markdown::{
 use crate::components::render::styled_text;
 use crate::text::TypeScale;
 use crate::theme::{Color, ResolvedTheme};
+use crate::view::TrelView;
+
+/// Stable local fold-state key for a top-level chat block in a RichText node.
+pub fn chat_fold_key(node_id: &str, block_index: usize) -> String {
+    format!("{node_id}::chat::{block_index}")
+}
+
+/// Stateful fold wiring passed by the stateful RichText renderer. Static
+/// previews pass `None` and render chat blocks non-interactively.
+pub(crate) struct FoldController<'a> {
+    pub node_id: &'a str,
+    pub view: Entity<TrelView>,
+    pub folds: &'a HashMap<String, bool>,
+    pub anchor_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+}
+
+type FoldRef<'a> = Option<(&'a FoldController<'a>, usize)>;
 
 fn inline_color(theme: &ResolvedTheme) -> Color {
     theme.colors.accent_dot
@@ -123,7 +144,7 @@ fn render_inlines(inlines: &[Inline], theme: &ResolvedTheme) -> Vec<AnyElement> 
                     .into_any_element(),
                 );
                 out.push(
-                    styled_text(row, theme, TypeScale::Body, inline_color(theme))
+                    styled_text(row.underline(), theme, TypeScale::Body, inline_color(theme))
                         .into_any_element(),
                 );
             }
@@ -172,7 +193,7 @@ fn render_list_item(
         let nested: Vec<AnyElement> = item
             .blocks
             .iter()
-            .map(|block| render_block(block, theme, depth + 1))
+            .map(|block| render_block(block, theme, depth + 1, None))
             .collect();
         row = row.child(
             div()
@@ -186,7 +207,12 @@ fn render_list_item(
     row.into_any_element()
 }
 
-fn render_block(block: &Block, theme: &ResolvedTheme, depth: usize) -> AnyElement {
+fn render_block(
+    block: &Block,
+    theme: &ResolvedTheme,
+    depth: usize,
+    fold: FoldRef<'_>,
+) -> AnyElement {
     match block {
         Block::Heading { level, content } => {
             let scale = match level {
@@ -229,7 +255,11 @@ fn render_block(block: &Block, theme: &ResolvedTheme, depth: usize) -> AnyElemen
             .pl(px(theme.spacing.md))
             .border_l_2()
             .border_color(theme.colors.hairline.to_hsla())
-            .children(blocks.iter().map(|block| render_block(block, theme, depth)))
+            .children(
+                blocks
+                    .iter()
+                    .map(|block| render_block(block, theme, depth, None)),
+            )
             .into_any_element(),
         Block::CodeBlock { language, code } => {
             let mut panel = div()
@@ -250,11 +280,7 @@ fn render_block(block: &Block, theme: &ResolvedTheme, depth: usize) -> AnyElemen
                     theme.colors.ink_muted,
                 ));
             }
-            let lines: Vec<AnyElement> =
-                crate::syntax::highlight_code(code, language.as_deref().unwrap_or(""))
-                    .into_iter()
-                    .map(|line| crate::syntax::render_code_line(&line, theme))
-                    .collect();
+            let lines = crate::syntax::render_shared_code_lines(language.as_deref(), code, theme);
             panel
                 .child(div().flex().flex_col().children(lines))
                 .into_any_element()
@@ -324,7 +350,7 @@ fn render_block(block: &Block, theme: &ResolvedTheme, depth: usize) -> AnyElemen
             .h(px(1.0))
             .bg(theme.colors.hairline.to_gpui())
             .into_any_element(),
-        Block::Chat(chat) => render_chat_block(chat, theme),
+        Block::Chat(chat) => render_chat_block(chat, theme, fold),
     }
 }
 
@@ -332,8 +358,8 @@ fn status_label(status: Option<ChatStatus>) -> Option<&'static str> {
     status.map(ChatStatus::label)
 }
 
-fn render_chat_block(chat: &ChatBlock, theme: &ResolvedTheme) -> AnyElement {
-    let (kind, title, status, body, is_patch) = match chat {
+fn render_chat_block(chat: &ChatBlock, theme: &ResolvedTheme, fold: FoldRef<'_>) -> AnyElement {
+    let (kind, title, status, body, is_patch, open_default) = match chat {
         ChatBlock::Reasoning(block) => (
             "Reasoning",
             block
@@ -344,6 +370,7 @@ fn render_chat_block(chat: &ChatBlock, theme: &ResolvedTheme) -> AnyElement {
             block.status,
             block.content.clone(),
             false,
+            block.open,
         ),
         ChatBlock::ToolCall(block) => {
             let title = match (block.name.as_deref(), block.id.as_deref()) {
@@ -358,6 +385,7 @@ fn render_chat_block(chat: &ChatBlock, theme: &ResolvedTheme) -> AnyElement {
                 block.status,
                 block.content.clone(),
                 false,
+                block.open,
             )
         }
         ChatBlock::FilePatch(block) => {
@@ -366,14 +394,35 @@ fn render_chat_block(chat: &ChatBlock, theme: &ResolvedTheme) -> AnyElement {
                 .clone()
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "File patch".to_string());
-            ("File patch", path, block.status, block.patch.clone(), true)
+            (
+                "File patch",
+                path,
+                block.status,
+                block.patch.clone(),
+                true,
+                block.open,
+            )
         }
     };
+    let key = fold.map(|(controller, index)| chat_fold_key(controller.node_id, index));
+    let open = match (fold, key.as_deref()) {
+        (Some((controller, _)), Some(key)) => {
+            controller.folds.get(key).copied().unwrap_or(open_default)
+        }
+        _ => open_default,
+    };
+    let chevron = if open { "▾" } else { "▸" };
     let mut header = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(theme.spacing.xs))
+        .child(styled_text(
+            div().child(SharedString::from(chevron)),
+            theme,
+            TypeScale::Caption,
+            theme.colors.ink_muted,
+        ))
         .child(styled_text(
             div().child(SharedString::from(format!("{kind}: {title}"))),
             theme,
@@ -393,22 +442,51 @@ fn render_chat_block(chat: &ChatBlock, theme: &ResolvedTheme) -> AnyElement {
             tone,
         ));
     }
-    let body: AnyElement = if is_patch {
-        let lines: Vec<AnyElement> = crate::syntax::highlight_code(&body, "diff")
-            .into_iter()
-            .map(|line| crate::syntax::render_code_line(&line, theme))
-            .collect();
-        div().flex().flex_col().children(lines).into_any_element()
-    } else {
-        styled_text(
-            div().child(SharedString::from(body)),
-            theme,
-            TypeScale::Small,
-            theme.colors.ink_secondary,
+    let mut header: AnyElement = header.into_any_element();
+    if let (Some((controller, _)), Some(key)) = (fold, key.as_deref()) {
+        let view = controller.view.clone();
+        let toggle_key = key.to_string();
+        let probe_key = format!("{key}::summary");
+        let bounds_map = controller.anchor_bounds.clone();
+        let view_id = view.entity_id();
+        let probe = gpui::canvas(
+            move |bounds, _window, cx| {
+                let changed = {
+                    let mut map = bounds_map.borrow_mut();
+                    match map.get(&probe_key) {
+                        Some(previous) if *previous == bounds => false,
+                        _ => {
+                            map.insert(probe_key.clone(), bounds);
+                            true
+                        }
+                    }
+                };
+                if changed {
+                    cx.notify(view_id);
+                }
+            },
+            |_, _, _, _| {},
         )
-        .into_any_element()
-    };
-    div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .size_full();
+        header = div()
+            .relative()
+            .w_full()
+            .id(format!("{key}::summary"))
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                let key = toggle_key.clone();
+                view.update(cx, |view, cx| {
+                    view.toggle_chat_fold(&key, open_default, cx);
+                });
+            })
+            .child(header)
+            .child(probe)
+            .into_any_element();
+    }
+    let mut card = div()
         .flex()
         .flex_col()
         .gap(px(theme.spacing.xs))
@@ -418,9 +496,23 @@ fn render_chat_block(chat: &ChatBlock, theme: &ResolvedTheme) -> AnyElement {
         .border_color(theme.colors.hairline.to_hsla())
         .bg(theme.colors.subtle.to_gpui())
         .p(px(theme.spacing.sm))
-        .child(header)
-        .child(body)
-        .into_any_element()
+        .child(header);
+    if open {
+        let body: AnyElement = if is_patch {
+            let lines = crate::syntax::render_shared_code_lines(Some("diff"), &body, theme);
+            div().flex().flex_col().children(lines).into_any_element()
+        } else {
+            styled_text(
+                div().child(SharedString::from(body)),
+                theme,
+                TypeScale::Small,
+                theme.colors.ink_secondary,
+            )
+            .into_any_element()
+        };
+        card = card.child(body);
+    }
+    card.into_any_element()
 }
 
 fn table_cell(
@@ -475,7 +567,41 @@ pub fn render_markdown_blocks(source: &str, theme: &ResolvedTheme) -> AnyElement
         .flex_col()
         .gap(px(theme.spacing.sm))
         .w_full()
-        .children(doc.blocks.iter().map(|block| render_block(block, theme, 0)))
+        .children(
+            doc.blocks
+                .iter()
+                .map(|block| render_block(block, theme, 0, None)),
+        )
+        .into_any_element()
+}
+
+/// Renders structured Markdown blocks with locally interactive chat folds.
+pub(crate) fn render_markdown_blocks_interactive(
+    source: &str,
+    theme: &ResolvedTheme,
+    controller: &FoldController<'_>,
+) -> AnyElement {
+    let doc = trel_render_html::markdown::MarkdownDocument::parse(source);
+    if doc.blocks.is_empty() {
+        return styled_text(
+            div().child(SharedString::from("")),
+            theme,
+            TypeScale::Body,
+            theme.colors.ink,
+        )
+        .into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme.spacing.sm))
+        .w_full()
+        .children(
+            doc.blocks
+                .iter()
+                .enumerate()
+                .map(|(index, block)| render_block(block, theme, 0, Some((controller, index)))),
+        )
         .into_any_element()
 }
 

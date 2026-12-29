@@ -268,6 +268,165 @@ fn full_tree() -> SemanticTree {
                 ),
         ]),
     );
+    screen = screen.child(
+        Node::new("screen/new/scrollbar", Role::Scrollbar, "Scroll")
+            .value("0.25")
+            .description("vertical")
+            .child(Node::new(
+                "screen/new/scrollbar/content",
+                Role::Text,
+                "Content",
+            )),
+    );
+    screen = screen.child(
+        Node::new("screen/new/positioned", Role::Positioned, "Aligned")
+            .description("bottom-right x=4 y=50%")
+            .child(Node::new(
+                "screen/new/positioned/text",
+                Role::Text,
+                "Positioned text",
+            )),
+    );
+    screen = screen.child(
+        Node::new("screen/new/number", Role::NumberInput, "Amount")
+            .value("12")
+            .description("min=0 max=100 step=1 prefix=$ suffix=USD"),
+    );
+    screen = screen.child(
+        Node::new("screen/new/loading", Role::LoadingOverlay, "Loading").description("Please wait"),
+    );
+    screen = screen.child(
+        Node::new("screen/new/expansion", Role::ExpansionTile, "Advanced")
+            .description("More settings")
+            .expanded(true)
+            .child(Node::new("screen/new/expansion/body", Role::Text, "Body")),
+    );
+    screen = screen.child(
+        Node::new("screen/new/breadcrumb", Role::Breadcrumb, "").children(vec![
+            Node::new("screen/new/breadcrumb/a", Role::Button, "Home").action(Action::Click),
+            Node::new("screen/new/breadcrumb/b", Role::Text, "Docs"),
+        ]),
+    );
+    screen = screen.child(
+        Node::new("screen/new/tree", Role::TreeView, "Tree").child(
+            Node::new("screen/new/tree/item", Role::ListItem, "Folder")
+                .selected(true)
+                .child(Node::new("screen/new/tree/leaf", Role::ListItem, "File")),
+        ),
+    );
+    screen = screen.child(
+        Node::new("screen/new/stepper", Role::Stepper, "Steps").children(vec![
+            Node::new("screen/new/stepper/one", Role::Text, "One").selected(true),
+            Node::new("screen/new/stepper/two", Role::Text, "Two"),
+        ]),
+    );
+    screen = screen.child(
+        Node::new("screen/new/chip", Role::Chip, "Filter").description("filter dismissible"),
+    );
+    screen = screen.child(
+        Node::new("screen/new/upload", Role::Upload, "Upload files")
+            .description("Drop files here accept=.png,.txt")
+            .child(Node::new("screen/new/upload/help", Role::Text, "Max 10 MB")),
+    );
+    screen =
+        screen.child(Node::new("screen/new/color", Role::ColorPicker, "Accent").value("#0070F3"));
+    screen = screen.child(
+        Node::new("screen/new/rating", Role::Rating, "Score")
+            .value("3")
+            .description("max=5"),
+    );
+    screen = screen.child(
+        Node::new("screen/new/tag-input", Role::TagInput, "Tags")
+            .value("rust, ui")
+            .description("Add tags"),
+    );
+    screen = screen.child(
+        Node::new("screen/new/masked", Role::MaskedInput, "Phone")
+            .value("555-1234")
+            .description("XXX-XXXX"),
+    );
+    screen = screen.child(
+        Node::new("screen/new/otp", Role::OtpInput, "Code")
+            .value("123456")
+            .description("length=6"),
+    );
+    screen = screen.child(
+        Node::new("screen/new/timeline", Role::Timeline, "History").children(vec![
+            Node::new("screen/new/timeline/a", Role::Text, "Created").selected(true),
+            Node::new("screen/new/timeline/b", Role::Text, "Updated"),
+        ]),
+    );
+    screen = screen.child(
+        Node::new("screen/new/carousel", Role::Carousel, "Slides")
+            .value("0")
+            .children(vec![
+                Node::new("screen/new/carousel/a", Role::Text, "Slide A"),
+                Node::new("screen/new/carousel/b", Role::Text, "Slide B"),
+            ]),
+    );
+    screen = screen
+        .child(Node::new("screen/new/calendar", Role::Calendar, "Calendar").value("2026-12-25"));
+    screen = screen.child(
+        Node::new("screen/new/statistic", Role::Statistic, "Users")
+            .value("1,234")
+            .description("+12%"),
+    );
+    screen = screen.child(Node::new("screen/new/chart", Role::Chart, "Sales").value("1, 3, 2, 5"));
+    screen = screen.child(
+        Node::new("screen/new/chart-line", Role::Chart, "Trend")
+            .description("line")
+            .value("1, 3, 2"),
+    );
+    screen = screen.child(
+        Node::new("screen/new/heatmap", Role::Heatmap, "Activity")
+            .description("cols=4")
+            .value("0,1,2,3,4,2,1,0"),
+    );
+    screen = screen.child(Node::new(
+        "screen/new/refresh",
+        Role::RefreshIndicator,
+        "Syncing",
+    ));
+    screen = screen.child(
+        Node::new("screen/new/appbar", Role::AppBar, "App")
+            .child(Node::new("screen/new/appbar/action", Role::IconButton, "Menu").value("menu")),
+    );
+    screen = screen.child(
+        Node::new("screen/new/navbar", Role::NavigationBar, "").child(
+            Node::new("screen/new/navbar/home", Role::Button, "Home")
+                .selected(true)
+                .action(Action::Click),
+        ),
+    );
+    screen = screen.child(
+        Node::new("screen/new/navrail", Role::NavigationRail, "").child(
+            Node::new("screen/new/navrail/home", Role::Button, "Home").action(Action::Click),
+        ),
+    );
+    screen = screen.child(
+        Node::new("screen/new/navdrawer", Role::NavigationDrawer, "Navigation").child(
+            Node::new("screen/new/navdrawer/home", Role::Button, "Home").action(Action::Click),
+        ),
+    );
+    screen = screen.child(
+        Node::new("screen/new/scaffold", Role::Scaffold, "Scaffold").child(Node::new(
+            "screen/new/scaffold/body",
+            Role::Text,
+            "Body",
+        )),
+    );
+    screen = screen
+        .child(Node::new("screen/new/map", Role::Map, "Map").description("37.7749, -122.4194"));
+    screen = screen
+        .child(Node::new("screen/new/webview", Role::WebView, "Web").value("https://example.com/"));
+    screen = screen.child(
+        Node::new("screen/new/webview-blocked", Role::WebView, "Blocked")
+            .value("javascript:alert(1)"),
+    );
+    screen =
+        screen.child(Node::new("screen/new/video", Role::Video, "Video").value("assets/demo.mp4"));
+    screen = screen
+        .child(Node::new("screen/new/canvas", Role::Canvas, "Canvas").description("w=200 h=100"));
     root = root.child(screen);
     SemanticTree::new(root)
 }

@@ -5,10 +5,12 @@
 
 pub mod dispatch;
 pub(crate) mod extra;
+pub(crate) mod more;
 pub(crate) mod render;
 pub(crate) mod stateful;
 pub(crate) mod stateful_editor;
 pub(crate) mod stateful_extra;
+pub(crate) mod stateful_more;
 
 use std::path::PathBuf;
 use std::rc::Rc;

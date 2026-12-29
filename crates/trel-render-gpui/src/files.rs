@@ -84,12 +84,26 @@ pub fn pick_files(
     options: FileDialogOptions,
     callback: impl FnOnce(FileDialogResult) + 'static,
 ) -> Task<()> {
+    pick_files_with_app(cx, options, move |_, result| callback(result))
+}
+
+/// Like [`pick_files`], but the callback also receives the application
+/// context so views can update local state (for example Upload dropzones)
+/// without extra channels. The callback runs once per prompt.
+pub fn pick_files_with_app(
+    cx: &App,
+    options: FileDialogOptions,
+    callback: impl FnOnce(&mut App, FileDialogResult) + 'static,
+) -> Task<()> {
     let request = cx.prompt_for_paths(options.to_gpui());
-    cx.spawn(async move |_| match request.await {
-        Ok(Ok(Some(paths))) if !paths.is_empty() => callback(FileDialogResult::Selected(paths)),
-        Ok(Ok(_)) => callback(FileDialogResult::Cancelled),
-        Ok(Err(error)) => callback(FileDialogResult::Failed(error.to_string())),
-        Err(_) => callback(FileDialogResult::Cancelled),
+    cx.spawn(async move |cx| {
+        let result = match request.await {
+            Ok(Ok(Some(paths))) if !paths.is_empty() => FileDialogResult::Selected(paths),
+            Ok(Ok(_)) => FileDialogResult::Cancelled,
+            Ok(Err(error)) => FileDialogResult::Failed(error.to_string()),
+            Err(_) => FileDialogResult::Cancelled,
+        };
+        cx.update(|cx| callback(cx, result));
     })
 }
 

@@ -61,6 +61,51 @@ All notable changes to this project are documented in this file.
   incremental view generation; docs explain wrapping/hand-written `view_shared`/
   `view_patch`), undoable transitions still snapshot for undo, and the runtime remains a
   synchronous deterministic state machine with host-provided async I/O.
+- Final GPUI native-renderer coverage (`trel-render-gpui`, GPUI 0.3.0): added dedicated
+  native renderers for the remaining 31 roles so `SUPPORTED_ROLES` covers all 94 roles
+  (`Scrollbar`, `Positioned`, `NumberInput`, `LoadingOverlay`, `ExpansionTile`,
+  `Breadcrumb`, `TreeView`, `Stepper`, `Chip`, `Upload`, `ColorPicker`, `Rating`,
+  `TagInput`, `MaskedInput`, `OtpInput`, `Timeline`, `Carousel`, `Calendar`, `Statistic`,
+  `Chart` bars/`line` SVG proxy, `Heatmap`, `RefreshIndicator`, `AppBar`,
+  `NavigationBar`, `NavigationRail`, `NavigationDrawer`, `Scaffold`, plus safe non-network
+  placeholders for `Map`, `WebView`, `Video` and `Canvas`; `RenderKind::Fallback` remains
+  only as a defensive future-role container). Added layout min/max/percentage constraints,
+  `Positioned` alignment and pixel/percent offsets, `Scroll` clipping with lightweight
+  scrollbar placeholders, grapheme-aware text ellipsis and visual link styling
+  (`link`/`href`/`url`), and a reusable interaction transition graph
+  (`InteractionState`/`InteractionTarget`/`InteractionColors`/`InteractionGraph`/
+  `interaction_graph`) wired into button/icon-button/card/input state palettes. Improved
+  text editing to UAX #29 extended grapheme-cluster caret movement/deletion via
+  `unicode-segmentation` and shared the native editor path with `NumberInput` (prefix/
+  suffix), `MaskedInput` (mask capacity max length), `OtpInput` (`length`) and `TagInput`
+  (chips above input). Added local interaction previews without mutating the semantic tree:
+  Checkbox/Radio/Switch toggles and Combobox option cycling/selection report
+  `on_value_change` plus declared actions, ExpansionTile/TreeView expand/collapse
+  previews, Rating/ColorPicker/Carousel/Scrollbar interactions, and host tree updates
+  replace previews; HoverCard leave grace period (`leave-delay=N` /
+  `RenderOptions::hover_card_leave_delay`, default 0), Toast hover pause/resume of
+  auto-dismiss countdown, PopupMenu/ContextMenu cascading submenus (hover/click, up to 3
+  levels, Escape closes submenu first), Upload `accept=...` filtering with
+  `files::pick_files_with_app` picker + external-drop routing (`TrelView::uploaded_files`,
+  still emitting `on_files_dropped`), interactive native RichText chat-block folds
+  (`chat_fold_key`/`TrelView::chat_fold_open`) consuming shared
+  `trel_render_html::highlight` tokens for fenced code and patches. Added
+  `WindowManager::save_state`/`load_state` versioned JSON persistence (≤64 windows,
+  ≤256 KiB, clamped geometry, duplicate cleanup, atomic write, safe path validation
+  rejecting `..`/directories/symlinks), `WindowConfig::position` and
+  `SavedWindowState::to_window_config`; cross-platform pure AccessKit builder
+  `accessibility::build_tree`/`build_tree_with_bounds` reusing
+  `trel-platform-windows::accessibility` with documented host-owned Windows UIA wiring
+  (`UiaBridge`; no macOS/Linux bridge); optional pure shortcut registry
+  (`Shortcut`/`ShortcutModifiers`/`ShortcutRegistry`) installable on `TrelView` with
+  `set_shortcuts`/`bind_shortcut`/`set_on_shortcut`. Documented remaining boundaries
+  (GPU/PNG frame capture unavailable on Windows GPUI 0.3, no full shaping/bidi or
+  multi-cursor editing, no real map/webview/video backend, no OS z-order/auto-save,
+  OS drag-out/OLE drag-in still host/platform-wired, `[css]`/component overrides and
+  bundled font loading HTML/host-only). Added unit tests and
+  `tests/roles_and_interactions.rs` mock-platform coverage for the new roles,
+  interactions, timers, submenu, chat folds, upload filtering, shortcuts, native input
+  length limits, layout constraints and window state persistence.
 - Persistent storage (`NATIVE_RENDERER_GAP.md` 4.4): `app.store` now accepts `memory`
   (default, unchanged) and `sqlite` with an optional project-relative `app.store_path`
   (`.sqlite3`/`.sqlite`/`.db`, default `.trel/store.sqlite3`; absolute paths, drive/scheme

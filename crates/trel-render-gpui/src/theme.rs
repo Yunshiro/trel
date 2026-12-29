@@ -92,6 +92,21 @@ impl Color {
         }
     }
 
+    /// Linear interpolation between two colors (`t` clamped to `0.0..=1.0`).
+    pub fn lerp(self, other: Color, t: f32) -> Color {
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Color::new(
+            self.r + (other.r - self.r) * t,
+            self.g + (other.g - self.g) * t,
+            self.b + (other.b - self.b) * t,
+            self.a + (other.a - self.a) * t,
+        )
+    }
+
     /// Converts to a GPUI RGBA color.
     pub fn to_gpui(self) -> Rgba {
         Rgba {

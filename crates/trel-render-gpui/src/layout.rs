@@ -240,6 +240,154 @@ pub fn extent(node: &Node, key: &str, min: f32, max: f32) -> Option<f32> {
         .map(|value| (value as f32).clamp(min, max))
 }
 
+/// A resolved length: either logical pixels or a fraction of the parent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dimension {
+    Pixels(f32),
+    /// Fraction in `0.0..=1.0` (parsed from `50%`).
+    Percent(f32),
+}
+
+impl Dimension {
+    pub const fn pixels(px: f32) -> Self {
+        Dimension::Pixels(px)
+    }
+
+    pub const fn percent(fraction: f32) -> Self {
+        Dimension::Percent(fraction)
+    }
+
+    /// Resolves the dimension against an available parent extent.
+    pub fn resolve(self, available: f32) -> f32 {
+        match self {
+            Dimension::Pixels(px) => px,
+            Dimension::Percent(fraction) => available * fraction,
+        }
+    }
+
+    /// Parses `120`, `120px` or `50%` (percent values are clamped to `0..=100`).
+    /// Pixel values are clamped to `min..=max`.
+    pub fn parse(raw: &str, min: f32, max: f32) -> Option<Self> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if let Some(percent) = raw.strip_suffix('%') {
+            let value = percent.trim().parse::<f32>().ok()?;
+            if !value.is_finite() {
+                return None;
+            }
+            return Some(Dimension::Percent((value / 100.0).clamp(0.0, 1.0)));
+        }
+        let raw = raw
+            .strip_suffix("px")
+            .or_else(|| raw.strip_suffix("PX"))
+            .unwrap_or(raw)
+            .trim();
+        let value = raw.parse::<f32>().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        Some(Dimension::Pixels(value.clamp(min, max)))
+    }
+}
+
+/// Size constraints parsed from `w/h/min-w/min-h/max-w/max-h` tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BoxSpec {
+    pub width: Option<Dimension>,
+    pub height: Option<Dimension>,
+    pub min_width: Option<Dimension>,
+    pub min_height: Option<Dimension>,
+    pub max_width: Option<Dimension>,
+    pub max_height: Option<Dimension>,
+}
+
+impl BoxSpec {
+    pub fn is_empty(&self) -> bool {
+        self.width.is_none()
+            && self.height.is_none()
+            && self.min_width.is_none()
+            && self.min_height.is_none()
+            && self.max_width.is_none()
+            && self.max_height.is_none()
+    }
+}
+
+fn dimension_token(node: &Node, key: &str, min: f32, max: f32) -> Option<Dimension> {
+    node.parse_props()
+        .get(key)
+        .and_then(|raw| Dimension::parse(raw, min, max))
+}
+
+/// Parses box size constraints. Pixel tokens clamp to `0..=8192`; `%`
+/// tokens resolve relative to the parent container in GPUI.
+pub fn box_spec(node: &Node) -> BoxSpec {
+    BoxSpec {
+        width: dimension_token(node, "w", 0.0, 8192.0),
+        height: dimension_token(node, "h", 0.0, 8192.0),
+        min_width: dimension_token(node, "min-w", 0.0, 8192.0),
+        min_height: dimension_token(node, "min-h", 0.0, 8192.0),
+        max_width: dimension_token(node, "max-w", 0.0, 8192.0),
+        max_height: dimension_token(node, "max-h", 0.0, 8192.0),
+    }
+}
+
+/// Parsed `Positioned` specification: alignment plus optional offsets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PositionedSpec {
+    pub align: AlignPair,
+    pub top: Option<Dimension>,
+    pub right: Option<Dimension>,
+    pub bottom: Option<Dimension>,
+    pub left: Option<Dimension>,
+}
+
+impl PositionedSpec {
+    /// Whether explicit absolute offsets (or `x`/`y` shorthands) were given.
+    pub fn has_offsets(&self) -> bool {
+        self.top.is_some() || self.right.is_some() || self.bottom.is_some() || self.left.is_some()
+    }
+}
+
+/// Parses alignment flags and optional `top/right/bottom/left` (or `x`/`y`)
+/// offsets for `Positioned`. Offsets may be pixels or percentages.
+pub fn positioned_spec(node: &Node) -> PositionedSpec {
+    let tokens = node.parse_props();
+    let align = AlignPair::from_flags(&tokens.flags).unwrap_or(AlignPair::START);
+    let offset = |keys: &[&str]| -> Option<Dimension> {
+        keys.iter().find_map(|key| {
+            tokens
+                .get(key)
+                .and_then(|raw| Dimension::parse(raw, -8192.0, 8192.0))
+        })
+    };
+    PositionedSpec {
+        align,
+        top: offset(&["top", "y", "offset-y"]),
+        right: offset(&["right", "right-offset"]),
+        bottom: offset(&["bottom"]),
+        left: offset(&["left", "x", "offset-x"]),
+    }
+}
+
+/// Whether a `Scroll` node should reserve space / paint a scrollbar track.
+/// `no-scrollbar` or `hide-scrollbar` opts out; `scrollbar` forces it on.
+pub fn scrollbar_visible(node: &Node) -> bool {
+    let tokens = node.parse_props();
+    !(tokens.has_flag("no-scrollbar") || tokens.has_flag("hide-scrollbar"))
+}
+
+/// Parses a custom scrollbar thumb ratio from `node.value` (clamped to `0..=1`).
+pub fn scrollbar_ratio(node: &Node) -> f32 {
+    node.value
+        .as_deref()
+        .and_then(|raw| raw.trim().parse::<f32>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,5 +584,71 @@ mod tests {
             Some(16.0)
         );
         assert_eq!(extent(&node(Role::Image, ""), "w", 16.0, 1024.0), None);
+    }
+
+    #[test]
+    fn dimensions_parse_pixels_percent_and_clamp() {
+        assert_eq!(
+            Dimension::parse("120", 0.0, 1000.0),
+            Some(Dimension::Pixels(120.0))
+        );
+        assert_eq!(
+            Dimension::parse("120px", 0.0, 1000.0),
+            Some(Dimension::Pixels(120.0))
+        );
+        assert_eq!(
+            Dimension::parse("50%", 0.0, 1000.0),
+            Some(Dimension::Percent(0.5))
+        );
+        assert_eq!(
+            Dimension::parse("200%", 0.0, 1000.0),
+            Some(Dimension::Percent(1.0))
+        );
+        assert_eq!(Dimension::Percent(0.5).resolve(400.0), 200.0);
+        assert_eq!(Dimension::parse("NaN", 0.0, 10.0), None);
+        assert_eq!(Dimension::parse("", 0.0, 10.0), None);
+    }
+
+    #[test]
+    fn box_spec_reads_size_constraints() {
+        let spec = box_spec(&node(
+            Role::Card,
+            "w=240 h=50% min-w=80 max-w=90% min-h=40 max-h=600",
+        ));
+        assert_eq!(spec.width, Some(Dimension::Pixels(240.0)));
+        assert_eq!(spec.height, Some(Dimension::Percent(0.5)));
+        assert_eq!(spec.min_width, Some(Dimension::Pixels(80.0)));
+        assert_eq!(spec.max_width, Some(Dimension::Percent(0.9)));
+        assert_eq!(spec.min_height, Some(Dimension::Pixels(40.0)));
+        assert_eq!(spec.max_height, Some(Dimension::Pixels(600.0)));
+        assert!(box_spec(&node(Role::Card, "")).is_empty());
+    }
+
+    #[test]
+    fn positioned_parses_alignment_and_offsets() {
+        let spec = positioned_spec(&node(Role::Positioned, "bottom-right x=12 y=50%"));
+        assert_eq!(spec.align.items, Align::End);
+        assert_eq!(spec.align.justify, Align::End);
+        assert_eq!(spec.left, Some(Dimension::Pixels(12.0)));
+        assert_eq!(spec.top, Some(Dimension::Percent(0.5)));
+        assert!(spec.has_offsets());
+        let aligned = positioned_spec(&node(Role::Positioned, "center"));
+        assert_eq!(aligned.align.items, Align::Center);
+        assert!(!aligned.has_offsets());
+        let edge = positioned_spec(&node(Role::Positioned, "top=8 right=10%"));
+        assert_eq!(edge.top, Some(Dimension::Pixels(8.0)));
+        assert_eq!(edge.right, Some(Dimension::Percent(0.1)));
+    }
+
+    #[test]
+    fn scrollbar_ratio_and_visibility() {
+        let mut custom = node(Role::Scrollbar, "horizontal");
+        custom.value = Some("0.25".into());
+        assert_eq!(scrollbar_ratio(&custom), 0.25);
+        assert!(scrollbar_visible(&node(Role::Scroll, "")));
+        assert!(!scrollbar_visible(&node(Role::Scroll, "no-scrollbar")));
+        let mut bad = node(Role::Scrollbar, "");
+        bad.value = Some("9".into());
+        assert_eq!(scrollbar_ratio(&bad), 1.0);
     }
 }

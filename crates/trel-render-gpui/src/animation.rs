@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use crate::theme::{Easing, Motion};
+use crate::theme::{Color, Easing, Motion, ResolvedTheme};
 
 /// Motion token group used by the renderer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -240,6 +240,308 @@ pub fn gpui_looping_animation(spec: MotionSpec) -> gpui::Animation {
     gpui_animation(spec).repeat_synced()
 }
 
+/// Semantic interaction state input for the reusable transition graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InteractionState {
+    pub hovered: bool,
+    pub focused: bool,
+    pub pressed: bool,
+    pub disabled: bool,
+}
+
+impl InteractionState {
+    /// Combines semantic mirrors with local pointer state. Semantic `hovered`/
+    /// `pressed` flags are OR-ed with local renderer state; `focused` is the
+    /// caller's resolved focus state and `disabled` inverts `enabled`.
+    pub fn from_node(
+        node: &trel_core::Node,
+        local_hovered: bool,
+        local_pressed: bool,
+        focused: bool,
+    ) -> Self {
+        Self {
+            hovered: node.state.hovered || local_hovered,
+            focused,
+            pressed: node.state.pressed || local_pressed,
+            disabled: !node.state.enabled,
+        }
+    }
+}
+
+/// Priority-resolved visual target of the interaction state graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InteractionTarget {
+    Normal,
+    Hover,
+    Focus,
+    Press,
+    Disabled,
+}
+
+impl InteractionTarget {
+    pub fn index(self) -> usize {
+        match self {
+            InteractionTarget::Normal => 0,
+            InteractionTarget::Hover => 1,
+            InteractionTarget::Focus => 2,
+            InteractionTarget::Press => 3,
+            InteractionTarget::Disabled => 4,
+        }
+    }
+}
+
+/// Colors/opacity for one interaction target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InteractionColors {
+    pub background: Color,
+    pub foreground: Color,
+    pub border: Color,
+    pub opacity: f32,
+}
+
+impl InteractionColors {
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        Self {
+            background: self.background.lerp(other.background, t),
+            foreground: self.foreground.lerp(other.foreground, t),
+            border: self.border.lerp(other.border, t),
+            opacity: lerp(self.opacity, other.opacity, t),
+        }
+    }
+}
+
+/// Reusable state transition graph for buttons, cards and inputs.
+///
+/// The graph resolves semantic/local interaction flags to a visual target and
+/// interpolates between target palettes with the theme's fast motion token
+/// (or jumps immediately when reduced motion is active).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InteractionGraph {
+    pub states: [InteractionColors; 5],
+}
+
+impl InteractionGraph {
+    pub fn new(
+        normal: InteractionColors,
+        hover: InteractionColors,
+        focus: InteractionColors,
+        press: InteractionColors,
+        disabled: InteractionColors,
+    ) -> Self {
+        Self {
+            states: [normal, hover, focus, press, disabled],
+        }
+    }
+
+    /// Resolves a state to its highest-priority target: disabled, pressed,
+    /// hovered, focused, or normal (matches CSS `:disabled`, `:active`,
+    /// `:hover`, `:focus-visible` precedence closely enough for flat themes).
+    pub fn target(state: InteractionState) -> InteractionTarget {
+        if state.disabled {
+            InteractionTarget::Disabled
+        } else if state.pressed {
+            InteractionTarget::Press
+        } else if state.hovered {
+            InteractionTarget::Hover
+        } else if state.focused {
+            InteractionTarget::Focus
+        } else {
+            InteractionTarget::Normal
+        }
+    }
+
+    pub fn colors(&self, target: InteractionTarget) -> InteractionColors {
+        self.states[target.index()]
+    }
+
+    /// Resolves the visual for `state`, optionally transitioning from `from`
+    /// with eased progress at `elapsed`. With reduced motion the target colors
+    /// are returned immediately.
+    pub fn resolve(
+        &self,
+        state: InteractionState,
+        from: Option<InteractionTarget>,
+        elapsed: Duration,
+        motion: &Motion,
+        reduced_motion: bool,
+    ) -> InteractionColors {
+        let target = Self::target(state);
+        let to = self.colors(target);
+        let Some(from) = from else {
+            return to;
+        };
+        if from == target {
+            return to;
+        }
+        let spec = MotionSpec::from_tokens(motion, MotionSpeed::Fast);
+        let t = spec.progress(elapsed, reduced_motion);
+        self.colors(from).lerp(to, t)
+    }
+}
+
+/// Flat palette kind used by the built-in component wiring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InteractionKind {
+    /// Primary or selected button/tag.
+    Primary,
+    /// Secondary/default button.
+    Secondary,
+    /// Ghost/transparent button.
+    Ghost,
+    /// Input/combobox surface.
+    Input,
+    /// Card/list item surface.
+    Card,
+}
+
+/// Builds the standard interaction graph from theme tokens.
+pub fn interaction_graph(theme: &ResolvedTheme, kind: InteractionKind) -> InteractionGraph {
+    let c = &theme.colors;
+    let colors = InteractionColors {
+        background: Color::TRANSPARENT,
+        foreground: c.ink,
+        border: c.hairline,
+        opacity: 1.0,
+    };
+    let disabled = InteractionColors {
+        opacity: 0.55,
+        ..colors
+    };
+    match kind {
+        InteractionKind::Primary => InteractionGraph::new(
+            InteractionColors {
+                background: c.btn_bg,
+                foreground: c.btn_ink,
+                border: c.btn_bg,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.btn_hover,
+                foreground: c.btn_ink,
+                border: c.btn_bg,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.btn_bg,
+                foreground: c.btn_ink,
+                border: c.focus_ring,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.btn_hover,
+                foreground: c.btn_ink,
+                border: c.focus_ring,
+                opacity: 0.86,
+            },
+            InteractionColors {
+                background: c.btn_bg,
+                foreground: c.btn_ink,
+                border: c.btn_bg,
+                opacity: 0.55,
+            },
+        ),
+        InteractionKind::Secondary => InteractionGraph::new(
+            colors,
+            InteractionColors {
+                background: c.hover,
+                foreground: c.ink,
+                border: c.strong,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.canvas,
+                foreground: c.ink,
+                border: c.focus_ring,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.hover,
+                foreground: c.ink,
+                border: c.strong,
+                opacity: 0.88,
+            },
+            disabled,
+        ),
+        InteractionKind::Ghost => InteractionGraph::new(
+            colors,
+            InteractionColors {
+                background: c.hover,
+                foreground: c.ink,
+                border: Color::TRANSPARENT,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: Color::TRANSPARENT,
+                foreground: c.ink,
+                border: c.focus_ring,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.hover,
+                foreground: c.ink,
+                border: c.focus_ring,
+                opacity: 0.86,
+            },
+            InteractionColors {
+                foreground: c.ink_muted,
+                opacity: 0.55,
+                ..colors
+            },
+        ),
+        InteractionKind::Input => InteractionGraph::new(
+            colors,
+            InteractionColors {
+                background: c.canvas,
+                foreground: c.ink,
+                border: c.strong,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.canvas,
+                foreground: c.ink,
+                border: c.ink,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.canvas,
+                foreground: c.ink,
+                border: c.strong,
+                opacity: 0.88,
+            },
+            disabled,
+        ),
+        InteractionKind::Card => InteractionGraph::new(
+            colors,
+            InteractionColors {
+                background: c.subtle,
+                foreground: c.ink,
+                border: c.hairline,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.canvas,
+                foreground: c.ink,
+                border: c.focus_ring,
+                opacity: 1.0,
+            },
+            InteractionColors {
+                background: c.hover,
+                foreground: c.ink,
+                border: c.strong,
+                opacity: 1.0,
+            },
+            disabled,
+        ),
+    }
+}
+
+impl InteractionGraph {
+    /// Convenience accessor returning the normal-state colors.
+    pub fn normal(&self) -> InteractionColors {
+        self.colors(InteractionTarget::Normal)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +646,70 @@ mod tests {
         assert!(
             spring_value(f32::NAN, -1.0, Duration::from_millis(100), 0.0, 1.0, 0.0).is_finite()
         );
+    }
+
+    #[test]
+    fn interaction_graph_resolves_precedence_and_interpolates() {
+        let theme = crate::theme::ResolvedTheme::light();
+        let graph = interaction_graph(&theme, InteractionKind::Secondary);
+        let state = InteractionState {
+            hovered: true,
+            focused: true,
+            pressed: false,
+            disabled: false,
+        };
+        assert_eq!(
+            InteractionGraph::target(state),
+            InteractionTarget::Hover,
+            "hover takes precedence over focus"
+        );
+        let pressed = InteractionState {
+            pressed: true,
+            ..state
+        };
+        assert_eq!(InteractionGraph::target(pressed), InteractionTarget::Press);
+        let disabled = InteractionState {
+            disabled: true,
+            ..pressed
+        };
+        assert_eq!(
+            InteractionGraph::target(disabled),
+            InteractionTarget::Disabled
+        );
+
+        let normal = graph.colors(InteractionTarget::Normal);
+        let hover = graph.colors(InteractionTarget::Hover);
+        let spec = MotionSpec::from_tokens(&theme.motion, MotionSpeed::Fast);
+        let mid = graph.resolve(
+            state,
+            Some(InteractionTarget::Normal),
+            spec.duration / 2,
+            &theme.motion,
+            false,
+        );
+        let expected_t = ease(spec.easing, 0.5);
+        assert_eq!(
+            mid.background,
+            normal.background.lerp(hover.background, expected_t)
+        );
+        let reduced = graph.resolve(
+            state,
+            Some(InteractionTarget::Normal),
+            Duration::ZERO,
+            &theme.motion,
+            true,
+        );
+        assert_eq!(reduced, hover, "reduced motion jumps to target");
+
+        let node = trel_core::Node::new("n", trel_core::Role::Button, "B").with_state(
+            trel_core::NodeState {
+                hovered: true,
+                ..Default::default()
+            },
+        );
+        let from_node = InteractionState::from_node(&node, false, false, true);
+        assert!(from_node.hovered && from_node.focused && !from_node.disabled);
+        let disabled_node = trel_core::Node::new("d", trel_core::Role::Button, "D").enabled(false);
+        assert!(InteractionState::from_node(&disabled_node, false, false, false).disabled);
     }
 }

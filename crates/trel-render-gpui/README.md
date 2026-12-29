@@ -6,9 +6,10 @@ The crate started as the T0 foundation (typed theme bridge + core role renderers
 now includes the T1 interactivity layer plus the T2/T3 groundwork: native text editing
 with IME composition, focus traversal/traps/restoration, keyboard navigation, overlays,
 virtualized lists/tables, a pointer drag-and-drop state machine, theme-driven motion,
-multi-window helpers, and dedicated native renderers for 63 of the 94 roles. It is an
-experimental workspace member and does not change the default HTML preview path or the
-`trel` facade crate.
+multi-window helpers, and dedicated native renderers for all 94 roles (including explicit
+safe placeholders for `Map`, `WebView`, `Video` and `Canvas`). It is an experimental
+workspace member and does not change the default HTML preview path or the `trel` facade
+crate.
 
 ## Usage
 
@@ -55,9 +56,12 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   exposes the current local draft, `TrelView::focused_node_id` reports native focus,
   and `TrelView::tree` returns the host-owned semantic tree.
 - `RenderOptions::on_value_change` receives `ValueChangeEvent { node_id, role, value }`
-  for value-bearing controls (`Slider`, `Pagination`, `DatePicker`); a matching
-  `ActionEvent` (`SetValue`/`Click`) is also emitted when the node declares it.
-  `TrelView::control_value(node_id)` returns the local preview value.
+  for value-bearing controls (`Slider`, `Pagination`, `DatePicker`, `Calendar`,
+  `Scrollbar`, `Rating`, `Carousel`, `ColorPicker`, `Combobox`, and local
+  Checkbox/Radio/Switch toggles); a matching `ActionEvent` is also emitted when the node
+  declares a compatible action. `TrelView::control_value(node_id)` returns the local
+  preview value; `control_checked` and `control_expanded` expose local toggle/expansion
+  previews. Host updates to the tree win and discard matching local previews.
 - `RenderOptions::on_drag_drop` receives a structured `DragDropEvent` (source/target
   ids/roles, parent ids, sibling indices and single-string payload derived from the
   source `value` or `label`) when a pointer drag completes over a valid target. The
@@ -66,7 +70,19 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   locally timed toast expires; the toast is hidden locally until the host removes or
   re-adds it. The host still owns the canonical toast queue.
 - `RenderOptions::on_files_dropped` receives `FilesDroppedEvent { paths }` for OS file
-  drops translated through GPUI's `ExternalPaths` drag boundary.
+  drops translated through GPUI's `ExternalPaths` drag boundary. Dropped files are also
+  routed into local `Upload` dropzones (honoring their `accept=...` token) and exposed
+  through `TrelView::uploaded_files(node_id)`; the `Upload` "Choose files…" control uses
+  `files::pick_files_with_app` (built on `pick_files`/GPUI `prompt_for_paths`) and reports
+  selected paths through the same boundary.
+- `TrelView::set_shortcuts` / `bind_shortcut` install an optional `ShortcutRegistry`
+  (`shortcuts` module; `Shortcut::parse("Ctrl+Shift+P")`, deterministic first-match
+  dispatch, conflict/duplicate helpers). Bound shortcuts dispatch before built-in key
+  handling through `ShortcutCallback`/`ShortcutEvent`; text editing keys remain available
+  when unbound.
+- `TrelView::chat_fold_open(key)` reports local `RichText` chat-block fold state;
+  `chat_fold_key(node_id, block_index)` builds the stable key. Fenced code blocks and
+  chat patch blocks consume the shared `trel_render_html::highlight` tokenizer.
 - `TrelView::virtual_stats(node_id)` returns `VirtualRenderStats` (total items,
   scroll offset, visible and rendered ranges) for the last frame; `node_bounds(node_id)`
   returns last painted bounds; `scroll_node_to(node_id, offset, cx)` scrolls a
@@ -80,8 +96,11 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   windowing (`threshold`, `estimated_row_height`, `overscan`,
   `default_viewport_height`, `stick_to_bottom`). Node tokens `virtual`, `max-h=N`,
   `item-h=N`, `overscan=N` and `stick-bottom` override per node.
-- `RenderOptions::hover_card_delay(Duration)`, `drag_threshold(f32)` and
-  `toast_auto_dismiss(Option<Duration>)` configure interaction timing.
+- `RenderOptions::hover_card_delay(Duration)`, `hover_card_leave_delay(Duration)`,
+  `drag_threshold(f32)` and `toast_auto_dismiss(Option<Duration>)` configure interaction
+  timing. `leave-delay=N` on a `HoverCard` overrides the leave grace period (default
+  `0` for backwards-compatible immediate hide); hovering a toast card pauses its
+  auto-dismiss countdown.
 
 ## Text input and IME
 
@@ -89,13 +108,17 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
 `read_only` (`Role::CommandPalette` also uses the same native editor for its search box):
 
 - Focus/caret/selection with mouse click, shift-click, drag selection, double-click word
-  selection and triple-click line selection. Caret movement supports Left/Right,
-  Shift+arrow selection, Ctrl/Alt/Platform+arrow word movement, Home/End, and
-  Up/Down across explicit newlines in multiline fields.
+  selection and triple-click line selection. Caret movement and Backspace/Delete are
+  extended-grapheme-cluster aware (UAX #29 via `unicode-segmentation`) so combining
+  marks, ZWJ emoji and flags stay intact. Left/Right, Shift+arrow selection,
+  Ctrl/Alt/Platform+arrow word movement, Home/End, and Up/Down across explicit newlines
+  in multiline fields are supported.
 - Editing supports character input, Backspace/Delete, Enter (newline in `Textarea`,
-  blur on single-line `TextInput`), `max-length` from field props, password masking,
-  undo/redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y) and clipboard
-  copy/cut/paste (Ctrl/Cmd+C/X/V).
+  blur on single-line `TextInput`), `max-length` from field props (plus `MaskedInput`
+  mask capacity and `OtpInput` `length`), password masking, undo/redo (Ctrl/Cmd+Z,
+  Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y) and clipboard copy/cut/paste (Ctrl/Cmd+C/X/V).
+  `NumberInput`, `MaskedInput`, `OtpInput` and `TagInput` share the same native editor
+  path; `TagInput` renders comma-separated values as chips above its input.
 - IME composition goes through GPUI's `EntityInputHandler`: preedit text is marked with
   an underline, UTF-16 ranges are converted to UTF-8 byte offsets (including surrogate
   pairs), composition updates replace the marked range, `unmark_text` commits/cancels,
@@ -125,12 +148,13 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
 |---|---|
 | `Dialog`, `ConfirmDialog`, `Drawer`, `BottomSheet` | Scrim layer with a focused panel, Escape/scrim-click/cancel-control dismissal, focus trap and focus restore. Drawer honors the `left` token; `BottomSheet`/`ConfirmDialog`/`PopupMenu`/`ContextMenu` hide when `expanded = false`. Dialog/Drawer/BottomSheet/ConfirmDialog cancellation emits the click action of the first enabled close/cancel button if present. |
 | `CommandPalette` | Modal palette with native search input, case-insensitive command filtering, Up/Down/Home/End selection, Enter to invoke the selected command, Escape to clear a non-empty query first and close when empty. Closing or removing the node clears the local query and selection. |
-| `Toast` | Bottom-right toast stack showing the newest five enabled toasts with a `+N more` overflow counter; toast cards report click actions. Host owns queue timing/removal; optional per-node `timeout=N`/`auto-dismiss=N` (ms) or `RenderOptions::toast_auto_dismiss` hides the toast locally and fires `on_toast_dismiss`. |
-| `PopupMenu`, `ContextMenu` | Anchored panels with click-outside and Escape dismissal; items support roving navigation and keyboard activation. Right-clicking a node with an attached `ContextMenu` (direct child, or direct child of an ancestor container) opens it locally at the pointer even when `expanded = false`; the host tree is not mutated. |
-| `Popover`, `HoverCard` | Anchored panels with click-outside/Escape dismissal and focus ring support. A `HoverCard` attached to a hoverable parent/previous sibling appears after a delay (`delay=N` ms on the card or `RenderOptions::hover_card_delay`) and hides when the pointer leaves; unanchored standalone specimens stay host-visible. |
+| `Toast` | Bottom-right toast stack showing the newest five enabled toasts with a `+N more` overflow counter; toast cards report click actions. Host owns queue timing/removal; optional per-node `timeout=N`/`auto-dismiss=N` (ms) or `RenderOptions::toast_auto_dismiss` hides the toast locally and fires `on_toast_dismiss`. Hovering a toast pauses its remaining auto-dismiss countdown until the pointer leaves. |
+| `PopupMenu`, `ContextMenu` | Anchored panels with click-outside and Escape dismissal; items support roving navigation and keyboard activation. Right-clicking a node with an attached `ContextMenu` (direct child, or direct child of an ancestor container) opens it locally at the pointer even when `expanded = false`; the host tree is not mutated. Menu buttons/list-items with children act as cascading submenu parents (hover/click opens a nested panel; Escape closes the submenu first; up to 3 levels) and their nested items report normal actions. |
+| `Popover`, `HoverCard` | Anchored panels with click-outside/Escape dismissal and focus ring support. A `HoverCard` attached to a hoverable parent/previous sibling appears after a delay (`delay=N` ms on the card or `RenderOptions::hover_card_delay`), honors a leave grace period (`leave-delay=N` or `RenderOptions::hover_card_leave_delay`, default immediate for compatibility), and keeps visible while the pointer is over the card; unanchored standalone specimens stay host-visible. |
 | `Tooltip` | Tooltip children of `Button`/`IconButton`/`Card`/`ListItem` appear on hover/focus using GPUI's anchored positioning (flip/clamp with an 8px window margin) and the `top/bottom/left/right` tokens. A top-level `Tooltip` renders as a static bubble. |
 | `TabList`, `Tab`, `TabPanel` | Roving horizontal tab navigation, focus ring, keyboard/click Select action, and panel visibility driven by `selected`. |
-| `Combobox` | Focusable trigger with option list parsed from `Options: ...` description text or children; click/Enter report `SetValue`/`Select`/`Click` to the host (selection state stays in the tree). |
+| `Combobox` | Focusable trigger with option list parsed from `Options: ...` description text or children; clicking the trigger cycles the local preview, clicking an option selects it, and both report `on_value_change` plus `SetValue`/`Select`/`Click`. Host updates replace the preview. |
+| `Checkbox`, `Radio`, `Switch` | Local preview toggles report `on_value_change` (`true`/`false`) and the declared `Click`/`Select` action without mutating the tree; radio selection clears sibling previews. Host state updates win. |
 | `Form`, `FormField` | Label/required marker, description and invalid error rendering around field children. |
 
 Overlay layers are painted in ascending z-order: popups/tooltips (100), toasts (200),
@@ -176,40 +200,67 @@ structured `DragDropEvent`) wired to the renderer:
 - Dragging is single-window pointer state (no OS drag-out/`IDropTarget`); external file
   drops are handled separately through `on_files_dropped`.
 
-## Motion and animation
+## Motion, interaction transitions and layout constraints
 
 `animation` exposes pure timing helpers: CSS cubic-bezier solving
 (`ease_cubic_bezier`), eased transition progress with reduced-motion short-circuit,
-linear interpolation, and closed-form spring evaluation/settling. The renderer wires
-`trel-theme` motion tokens into:
+linear interpolation, and closed-form spring evaluation/settling. It also exports a
+reusable interaction transition graph (`InteractionState`, `InteractionTarget`,
+`InteractionColors`, `InteractionGraph`, `InteractionKind`, `interaction_graph`) with
+priority resolution (disabled > pressed > hover > focus > normal), theme-driven color
+and opacity interpolation via the fast motion token, and reduced-motion short-circuit.
+Buttons, icon buttons, cards and inputs use the graph for normal/hover/focus/pressed
+palettes; one-shot modal/popup/toast entry, pressed feedback, Spinner and indeterminate
+Progress animations remain wired through GPUI `AnimationExt`.
+
+The renderer wires `trel-theme` motion tokens into:
 
 - modal/popup/toast one-shot entry animations (`with_animation`);
 - pressed-state feedback on buttons/icon buttons driven by `NodeState.pressed`;
-- looping pulse/highlight/ring animations for `Spinner` and indeterminate/circular
-  `Progress`.
+- looping pulse/highlight/ring animations for `Spinner`, `RefreshIndicator` and
+  indeterminate/circular `Progress`.
 
-GPUI 0.3's `AnimationExt` also supports `with_spring` and automatically honors
-`App::reduce_motion()`. There is no CSS-style transition graph for arbitrary
-hover/focus color interpolation; semantic `pressed`/`hovered` mirrors can drive
-stateful animations, and `with_spring` retargeting can be used by hosts needing
-interrupted physics on custom elements.
+Layout maps `row/stack/grid/wrap/padding/spacer/scroll`, `Positioned` alignment flags
+plus `left/right/top/bottom` (or `x`/`y`) pixel/percent offsets, and `w/h/min-w/min-h/
+max-w/max-h` pixel or percentage constraints on containers, cards and `Positioned`
+children. `Scroll` clips/scrolled content with GPUI overflow scrolling, renders a thin
+scrollbar placeholder (opt out with `no-scrollbar`/`hide-scrollbar`) and keeps native
+overscroll behavior.
+
+`Text` supports `truncate`/`ellipsis` (GPUI truncation), `ellipsis=N`/`max-chars=N`
+(grapheme-aware ellipsis) and visual link styling via `link`/`href`/`url` tokens
+(accent color + underline; the renderer never opens URLs). Fonts are resolved from the
+platform via GPUI and the theme stacks plus CJK fallbacks (`Noto Sans SC`, Windows
+`Microsoft YaHei`, macOS `PingFang SC`); no font files are bundled or downloaded
+(`text::font_resource_policy()`). Hosts shipping custom font assets register them with
+GPUI's text system/font database before creating a Trel window.
 
 ## Additional native roles
 
-`SUPPORTED_ROLES` now contains 63 roles. In addition to the T0/T1 sets:
+`SUPPORTED_ROLES` contains all 94 roles. New in the final coverage pass:
 
-- `Banner`, `Empty`, `RichText` (consumes the shared `trel_render_html::markdown`
-  structured model; no raw HTML), `CodeViewer` (line numbers, diff `+`/`-` styling,
-  lightweight keyword/string/comment/number highlighting from `syntax`),
-  `Table`/`ColumnHeader`/`Cell` (windowed rows, widths, sorting arrows, striped rows,
-  pagination slicing, selection/drag states), `Slider` (pointer drag preview, step
-  clamping, suffix, `ValueChangeEvent`), `Search` (native editable input path),
-  `MultiSelect` (summary trigger plus expanded checkbox children), `SegmentedButton`,
-  `DatePicker` (month grid with clickable days and `ValueChangeEvent`), `TimePicker`,
-  `Pagination` (page window with ellipses and `ValueChangeEvent`), and circular/linear
-  `Progress` (SVG arc ring with theme tokens).
+- `Scrollbar` (vertical/horizontal custom track, pointer drag/click value preview plus
+  optional wrapped scroll content), `Positioned` (alignment/offset wrapper),
+  `NumberInput`, `MaskedInput` (mask placeholder + mask-derived max length), `OtpInput`
+  (`length=N` boxes/native editor limit) and `TagInput` (comma-separated chips + native
+  editor) — the input roles share the native editing/IME path.
+- `LoadingOverlay`, `ExpansionTile` (local expand/collapse preview + click action),
+  `Breadcrumb`, `TreeView` (indented expandable rows with local fold previews),
+  `Stepper`, `Chip`, `Timeline`, `Carousel` (prev/next value preview + active slide),
+  `Statistic`, `Rating` (star click value preview), `ColorPicker` (swatch, hex input
+  display, preset cycling), `Calendar` (same month grid as `DatePicker`).
+- `Chart` (bar series heights + `line` SVG polyline proxy), `Heatmap` (CSV levels and
+  `cols=N`), `RefreshIndicator`, `Upload` (dropzone with `accept=...` filtering,
+  `pick_files_with_app` chooser and external-drop wiring), `AppBar`, `NavigationBar`,
+  `NavigationRail`, `NavigationDrawer`, `Scaffold`.
+- Safe placeholders: `Map` (stylized pin/coordinates), `WebView` (only explicit
+  `http(s)` URLs are shown as a sandboxed placeholder; other values show a blocked
+  notice; no network loading), `Video` (media URL allowlist placeholder with no
+  playback/network loading) and `Canvas` (explicit `w`/`h` placeholder). `RichText`
+  chat blocks (`reasoning`/`tool_call`/`file_patch`) render interactive local fold
+  summaries; fenced code and patch blocks reuse `trel_render_html::highlight`.
 
-## Icons, images and files
+## Icons, images, files and uploads
 
 - `Icon` / `IconButton` / checkbox marks / combobox chevrons use inline vector SVG
   source rendered through GPUI's `svg()` element (tinted with the current text color;
@@ -219,18 +270,42 @@ interrupted physics on custom elements.
   loaded by GPUI's image loader only with `RenderOptions::allow_local_images(true)` and
   fall back to the placeholder on load failure; remote URLs and data URIs never load.
 - `files::pick_files` wraps GPUI's native `prompt_for_paths` in a callback-style helper
-  (`FileDialogOptions`, `FileDialogResult`), and `on_files_dropped` exposes the external
-  file-drop boundary. No file I/O is performed by the renderer itself.
+  (`FileDialogOptions`, `FileDialogResult`); `pick_files_with_app` additionally passes
+  `&mut App` to its callback for renderer state updates. `Upload` uses this for its
+  chooser and records accepted paths locally (`uploaded_files`), while
+  `on_files_dropped` exposes the external file-drop boundary. Dropped/picked paths are
+  also routed to enabled `Upload` nodes under the window (filtered by `accept=...`). No
+  file I/O is performed by the renderer itself.
 
-## Multi-window helpers
+## Multi-window helpers and state persistence
 
 `WindowConfig`, `open_window_with_config`/`open_window_configured` and `WindowManager`
 wrap GPUI 0.3 window creation and lifecycle: title, width/height, minimum size,
-resizable/movable/focus/show flags, opening/tracking labeled windows, setting title,
-activating, querying active state and closing. GPUI 0.3 `WindowOptions` has no
-always-on-top, skip-taskbar or hide-on-blur fields, so `WindowConfig` records those
-flags but they are not applied by the current backend; there is no OS-level z-order
-management or window-state persistence beyond `WindowConfig`.
+position (`position(x, y)` or saved geometry), resizable/movable/focus/show flags,
+opening/tracking labeled windows, setting title, activating, querying active state and
+closing. `WindowManager::save_state(cx, path)` captures live bounds/titles/behavior
+into a versioned JSON `WindowManagerState` (≤256 KiB, ≤64 windows, clamped finite
+geometry, duplicate-label cleanup) via an atomic same-directory write;
+`WindowManager::load_state(path)` validates and restores it (`SavedWindowState::
+to_window_config`). `validate_state_path` rejects empty paths, `..`, directories and
+symlinks. GPUI 0.3 `WindowOptions` has no always-on-top, skip-taskbar or hide-on-blur
+fields, so `WindowConfig` records those flags but they are not applied by the current
+backend; there is no OS-level z-order management.
+
+## Accessibility and keyboard shortcuts
+
+`accessibility::build_tree(&SemanticTree)` / `build_tree_with_bounds` reuse the
+cross-platform pure semantic-tree → AccessKit mapping from
+`trel_platform_windows::accessibility` (all 94 roles, states, actions, optional bounds).
+GPUI 0.3 has no window AccessKit hook, so hosts wire Windows UIA themselves with
+`trel_platform_windows::UiaBridge::new(window, focused, tree, handler)`,
+`update(tree)`, `update_focus(bool)` and `handle_wm_getobject(...)`; macOS/Linux
+accessibility is not bridged yet.
+
+`shortcuts` provides a pure optional shortcut registry (`Shortcut`/`ShortcutModifiers`
+parsing, deterministic first-match dispatch, conflict/duplicate helpers) installed on
+`TrelView` with `set_shortcuts`/`bind_shortcut`/`set_on_shortcut`; callbacks receive
+`ShortcutEvent { action_id, shortcut }` before built-in key handling.
 
 ## Theme bridge
 
@@ -252,22 +327,23 @@ values fall back to the built-in default and are recorded in `ResolvedTheme::war
 
 ## Role support matrix
 
-63 roles have dedicated native renderers (`SUPPORTED_ROLES` / `RenderKind::for_role`):
+All 94 roles have dedicated native renderers (`SUPPORTED_ROLES` / `RenderKind::for_role`):
 
 | Area | Roles |
 |---|---|
-| Page skeleton & layout | `Window`, `Screen`, `Toolbar`, `Row`, `Stack`, `Grid`, `Wrap`, `Padding`, `Spacer`, `Scroll`, `Separator` |
-| Text & status | `Text`, `Heading`, `Status`, `Banner`, `Empty`, `RichText`, `CodeViewer` |
-| Actions & inputs | `Button`, `IconButton`, `TextInput`, `Textarea`, `Search`, `Checkbox`, `Radio`, `Switch`, `Slider` |
-| Selection & navigation | `Combobox`, `MultiSelect`, `SegmentedButton`, `DatePicker`, `TimePicker`, `Pagination`, `TabList`, `Tab`, `TabPanel` |
-| Display & media | `Tag`, `Avatar`, `Progress`, `Spinner`, `Skeleton`, `Card`, `Badge`, `Icon`, `Image` |
-| Data | `List`, `ListItem`, `Table`, `ColumnHeader`, `Cell` |
+| Page skeleton & layout | `Window`, `Screen`, `Toolbar`, `Row`, `Stack`, `Grid`, `Wrap`, `Padding`, `Spacer`, `Scroll`, `Separator`, `Positioned`, `Scaffold` |
+| Text & status | `Text`, `Heading`, `Status`, `Banner`, `Empty`, `RichText`, `CodeViewer`, `Statistic`, `Timeline`, `Breadcrumb` |
+| Actions & inputs | `Button`, `IconButton`, `TextInput`, `Textarea`, `Search`, `NumberInput`, `MaskedInput`, `OtpInput`, `TagInput`, `Checkbox`, `Radio`, `Switch`, `Slider`, `Rating`, `ColorPicker`, `Chip`, `Upload` |
+| Selection & navigation | `Combobox`, `MultiSelect`, `SegmentedButton`, `DatePicker`, `Calendar`, `TimePicker`, `Pagination`, `Carousel`, `TabList`, `Tab`, `TabPanel`, `AppBar`, `NavigationBar`, `NavigationRail`, `NavigationDrawer`, `TreeView`, `Stepper`, `ExpansionTile` |
+| Display & media | `Tag`, `Avatar`, `Progress`, `Spinner`, `Skeleton`, `Card`, `Badge`, `Icon`, `Image`, `LoadingOverlay`, `RefreshIndicator`, `Chart`, `Heatmap`, `Map`, `WebView`, `Video`, `Canvas` |
+| Data | `List`, `ListItem`, `Table`, `ColumnHeader`, `Cell`, `Scrollbar` |
 | Overlays | `Dialog`, `Drawer`, `BottomSheet`, `ConfirmDialog`, `CommandPalette`, `Toast`, `Tooltip`, `PopupMenu`, `ContextMenu`, `Popover`, `HoverCard` |
 | Forms | `Form`, `FormField` |
 
-All other 31 roles map to `RenderKind::Fallback` and render a generic dashed container
-that keeps the role name, label/value text and children. Use `is_supported(role)`,
-`supported_roles()` and `fallback_roles()` to inspect coverage.
+`RenderKind::Fallback` remains as a defensive generic dashed container for future
+unknown/future roles, but no current `Role` maps to it; `fallback_roles()` is empty.
+Use `is_supported(role)`, `supported_roles()` and `fallback_roles()` to inspect
+coverage.
 
 ## Software fallback snapshots and interaction driver
 
@@ -309,36 +385,56 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
 ## Known limits
 
 - GPUI 0.3.0 does not provide `PlatformHeadlessRenderer` on Windows, so there is no
-  real GPU/offscreen frame PNG capture here. Tests cover pure mapping/editing/overlay/
-  scroll/drag/animation logic plus GPUI mock-platform layout/draw, clicks, keyboard
-  dispatch, clipboard, focus traps, IME handler calls, wheel events, drag/drop,
-  right-click context menus, hover/toast timers, external file drops and file-dialog
-  callbacks (`TestAppContext` / `VisualTestContext`) and the CPU software snapshot
-  goldens described above. Real OS IME candidate-window placement, real GPU frame
-  pixels and real OS drag/drop are not exercised by mock tests.
-- Text editing uses Unicode scalar/value navigation rather than full UAX #29 grapheme
-  cluster, line-break or bidi shaping logic; spellcheck/suggestions are disabled via
-  `TextInputConfiguration`; there is no multi-cursor or rich-text editing.
-- Checkbox/Radio/Switch toggle state stays host-owned: interaction reports
-  `ActionEvent`s and the host applies tree updates. Checkbox/radio/switch do not
-  silently toggle local state. Slider/DatePicker/Pagination keep a local preview value
-  for responsiveness while still reporting changes to the host.
+  GPU/PNG pixel-snapshot test in this crate. Tests cover pure mapping/editing/overlay/
+  scroll/drag/animation/shortcut/layout logic plus GPUI mock-platform layout/draw,
+  clicks, keyboard dispatch, clipboard, focus traps, IME handler calls, wheel events,
+  drag/drop, right-click context menus, hover/toast timers, submenus, chat folds,
+  external file drops and persisted window state (`TestAppContext` /
+  `VisualTestContext`) and the deterministic CPU software snapshot goldens (`snapshot`
+  module, `examples/snapshots.rs`, `tests/snapshots/`) described above. Real OS IME
+  candidate-window placement, real GPU pixels and real OS drag/drop are not exercised
+  by mock tests.
+- Text editing uses extended grapheme clusters (UAX #29 via `unicode-segmentation`) for
+  caret/selection movement and deletion, but still lacks full line-break/bidi shaping,
+  spellcheck/suggestions (disabled via `TextInputConfiguration`), multi-cursor and
+  rich-text editing; IME composition uses GPUI's handler and real TSF/candidate UI
+  remains host/platform-owned.
+- Checkbox/Radio/Switch maintain local preview state for responsiveness and report
+  `on_value_change` plus the declared action; `Combobox` cycles/selects a local option
+  preview with value/action callbacks. The semantic tree is never mutated and a host
+  tree update replaces local previews. `ExpansionTile`/`TreeView` local fold previews
+  behave the same way.
 - Virtualization uses estimated heights refined by layout probes after each frame;
   there is no pre-measurement pass and variable rows can shift slightly on first paint.
   Scroll inertia is left to GPUI/platform trackpad momentum; virtual lists handle
   wheel deltas directly without custom kinetic decay. Regular `Scroll` relies on GPUI's
-  native overflow scrolling.
+  native overflow scrolling and shows a lightweight placeholder thumb rather than a
+  full scrollbar geometry bridge.
 - Drag-and-drop is pointer based within one window; `Action::Drag` still carries a
   single string payload in `trel-core`. Structured payloads live in the renderer's
-  `DragDropEvent` callback; no OS drag-out, file drag-in via `IDropTarget`, or
-  multi-select drag is implemented.
-- There is no native accessibility/AccessKit projection; semantic roles/states are
-  only consumed by GPUI rendering.
-- HoverCard delay and toast auto-dismiss use GPUI background timers; hover cards do not
-  implement grace-period hide delays or rich focus-trigger semantics beyond the
-  attached trigger, and toast pause-on-hover is not implemented.
-- `[css]` custom variables and `[component.<key>]` overrides are HTML-only; only the
-  typed theme tokens are mapped natively.
+  `DragDropEvent` callback; no OS drag-out, OLE `IDropTarget` file drag-in, or
+  multi-select drag is implemented. Upload's OS file picker uses GPUI prompts and the
+  external-drop callback; the renderer itself performs no file I/O.
+- `Map`, `WebView`, `Video` and `Canvas` are honest safe placeholders: `WebView` and
+  `Video` validate/display allowlisted URLs without loading frames/media/network, and
+  `Map`/`Canvas` draw static frames. They are not real embedded/map/video backends.
+- Accessibility is available as a cross-platform pure AccessKit tree builder
+  (`accessibility::build_tree`), but GPUI 0.3 exposes no window accessibility hook;
+  hosts wire Windows UIA (`trel_platform_windows::UiaBridge`), and macOS/Linux
+  accessibility is not bridged.
+- HoverCard delay/leave grace and toast auto-dismiss use GPUI background timers; the
+  leave grace default is zero unless `RenderOptions::hover_card_leave_delay` or
+  `leave-delay=N` is set. Focus-driven HoverCard triggers remain limited to the
+  attached/adjacent trigger; toast hover pauses the timed countdown. Cascading menus
+  support nested hover/click submenus (up to 3 levels) but keyboard roving into an
+  unopened submenu and full menu-typeahead are not implemented.
+- `WindowConfig` records `always_on_top`/`skip_taskbar` but GPUI 0.3 does not expose
+  those options or OS z-order control. Window state JSON persistence exists, but the
+  renderer does not auto-save on close. `position` is top-left logical pixels and may
+  need host clamping to visible monitor bounds.
+- `[css]` custom variables and `[component.<key>]` overrides, plus font asset loading,
+  remain HTML-only; only the typed theme tokens and platform font resolution are used
+  natively. No font files are bundled or downloaded.
 - GPUI 0.3.0 tracks the latest stable Rust; its dependency graph currently requires
   Rust 1.89, newer than the workspace's 1.85 MSRV, so this crate is excluded from the
   workspace MSRV job.

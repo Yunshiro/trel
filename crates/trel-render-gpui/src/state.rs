@@ -6,13 +6,31 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{Bounds, FocusHandle, Pixels, Point};
+use trel_core::Node;
 
 use crate::drag::DragState;
 use crate::interaction::EditBuffer;
 use crate::virtual_scroll::VirtualListState;
+
+/// Local preview of a boolean control state with the semantic-tree baseline it
+/// was derived from. If the host updates the tree, the preview is discarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TogglePreview {
+    pub value: bool,
+    pub base: bool,
+}
+
+/// Local preview of an expandable/collapsible region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExpandPreview {
+    pub value: bool,
+    pub base: Option<bool>,
+}
 
 /// Cached geometry of the focused input's last paint, used for IME candidate
 /// positioning and mouse hit testing.
@@ -51,10 +69,29 @@ pub(crate) struct ViewState {
     pub hover_anchor: Option<String>,
     /// Toast ids for which an auto-dismiss timer has been scheduled.
     pub toast_scheduled: HashSet<String>,
-    /// Local preview values for sliders/pagination/date pickers until host sync.
+    /// Local preview values for sliders/pagination/date pickers/comboboxes
+    /// until host sync.
     pub value_previews: HashMap<String, String>,
     /// Slider node currently receiving pointer drag updates.
     pub slider_drag: Option<String>,
+    /// Local checkbox/radio/switch preview state.
+    pub toggle_previews: HashMap<String, TogglePreview>,
+    /// Local expansion preview state (ExpansionTile/TreeView rows).
+    pub expanded_previews: HashMap<String, ExpandPreview>,
+    /// HoverCard currently hovered (keeps it visible across leave grace).
+    pub hover_card_entered: Option<String>,
+    /// Generation counter used to cancel stale HoverCard hide timers.
+    pub hover_serial: u64,
+    /// Toasts currently hovered by the pointer (auto-dismiss paused).
+    pub hovered_toasts: HashSet<String>,
+    /// Remaining auto-dismiss durations for active timed toasts.
+    pub toast_remaining: HashMap<String, Duration>,
+    /// Locally opened cascading submenu item id.
+    pub submenu_open: Option<String>,
+    /// Local chat fold open/closed overrides keyed by `node::chat::index`.
+    pub chat_folds: HashMap<String, bool>,
+    /// Files accepted locally for Upload nodes (external drops / picker).
+    pub upload_files: HashMap<String, Vec<PathBuf>>,
 }
 
 impl ViewState {
@@ -80,7 +117,57 @@ impl ViewState {
             toast_scheduled: HashSet::new(),
             value_previews: HashMap::new(),
             slider_drag: None,
+            toggle_previews: HashMap::new(),
+            expanded_previews: HashMap::new(),
+            hover_card_entered: None,
+            hover_serial: 0,
+            hovered_toasts: HashSet::new(),
+            toast_remaining: HashMap::new(),
+            submenu_open: None,
+            chat_folds: HashMap::new(),
+            upload_files: HashMap::new(),
         }
+    }
+
+    /// Effective checked state for checkbox/radio/switch controls, honoring a
+    /// local preview only while the semantic tree baseline has not changed.
+    pub fn effective_checked(&self, node: &Node) -> bool {
+        let base = node.state.checked.unwrap_or(false);
+        self.toggle_previews
+            .get(&node.id)
+            .filter(|preview| preview.base == base)
+            .map(|preview| preview.value)
+            .unwrap_or(base)
+    }
+
+    /// Effective expanded state for expansion tiles/tree rows.
+    pub fn effective_expanded(&self, node: &Node, default: bool) -> bool {
+        self.expanded_previews
+            .get(&node.id)
+            .filter(|preview| preview.base == node.state.expanded)
+            .map(|preview| preview.value)
+            .unwrap_or_else(|| node.state.expanded.unwrap_or(default))
+    }
+
+    /// Drops local previews whose nodes disappeared or whose tree baseline
+    /// changed (host wins after applying an update).
+    pub fn prune_previews(&mut self, nodes: &HashMap<String, Node>) {
+        self.toggle_previews.retain(|id, preview| {
+            nodes.get(id).is_some_and(|node| {
+                node.state.checked.unwrap_or(false) == preview.base
+                    && matches!(
+                        node.role,
+                        trel_core::Role::Checkbox
+                            | trel_core::Role::Radio
+                            | trel_core::Role::Switch
+                    )
+            })
+        });
+        self.expanded_previews.retain(|id, preview| {
+            nodes
+                .get(id)
+                .is_some_and(|node| node.state.expanded == preview.base)
+        });
     }
 
     /// Returns an existing focus handle or creates one through the view

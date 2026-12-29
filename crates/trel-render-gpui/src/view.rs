@@ -53,9 +53,12 @@ pub struct RenderOptions {
     pub virtual_scroll: VirtualScrollOptions,
     /// Pointer travel before a press becomes a drag, in logical pixels.
     pub drag_threshold: f32,
-    /// Default delay before a HoverCard shows, in milliseconds (`delay=N` on
-    /// the node overrides it).
+    /// Default delay before a HoverCard shows (`delay=N` on the node overrides it).
     pub hover_card_delay: Duration,
+    /// Grace period before a hovered HoverCard hides after the pointer leaves
+    /// its trigger (`leave-delay=N` on the card overrides it). Zero keeps the
+    /// historical immediate-hide behavior.
+    pub hover_card_leave_delay: Duration,
     /// Default toast auto-dismiss timeout; `None` leaves toast timing fully to
     /// the host unless a toast carries `timeout=N` (milliseconds).
     pub toast_auto_dismiss: Option<Duration>,
@@ -80,6 +83,7 @@ impl Default for RenderOptions {
             virtual_scroll: VirtualScrollOptions::default(),
             drag_threshold: DEFAULT_DRAG_THRESHOLD,
             hover_card_delay: Duration::from_millis(300),
+            hover_card_leave_delay: Duration::ZERO,
             toast_auto_dismiss: None,
         }
     }
@@ -191,6 +195,12 @@ impl RenderOptions {
         self
     }
 
+    /// Configures the default HoverCard hide grace period after leaving.
+    pub fn hover_card_leave_delay(mut self, delay: Duration) -> Self {
+        self.hover_card_leave_delay = delay;
+        self
+    }
+
     /// Configures a default toast auto-dismiss timeout.
     pub fn toast_auto_dismiss(mut self, timeout: Option<Duration>) -> Self {
         self.toast_auto_dismiss = timeout;
@@ -218,7 +228,10 @@ pub struct TrelView {
     pub(crate) virtual_scroll: VirtualScrollOptions,
     pub(crate) drag_threshold: f32,
     pub(crate) hover_card_delay: Duration,
+    pub(crate) hover_card_leave_delay: Duration,
     pub(crate) toast_auto_dismiss: Option<Duration>,
+    pub(crate) shortcut_registry: crate::shortcuts::ShortcutRegistry,
+    pub(crate) on_shortcut: Option<crate::shortcuts::ShortcutCallback>,
     pub(crate) state: ViewState,
 }
 
@@ -261,7 +274,10 @@ impl TrelView {
             virtual_scroll: options.virtual_scroll,
             drag_threshold: options.drag_threshold,
             hover_card_delay: options.hover_card_delay,
+            hover_card_leave_delay: options.hover_card_leave_delay,
             toast_auto_dismiss: options.toast_auto_dismiss,
+            shortcut_registry: crate::shortcuts::ShortcutRegistry::new(),
+            on_shortcut: None,
             state: ViewState::new(),
         }
     }
@@ -290,7 +306,10 @@ impl TrelView {
             virtual_scroll: VirtualScrollOptions::default(),
             drag_threshold: DEFAULT_DRAG_THRESHOLD,
             hover_card_delay: Duration::from_millis(300),
+            hover_card_leave_delay: Duration::ZERO,
             toast_auto_dismiss: None,
+            shortcut_registry: crate::shortcuts::ShortcutRegistry::new(),
+            on_shortcut: None,
             state: ViewState::new(),
         }
     }
@@ -321,9 +340,75 @@ impl TrelView {
     }
 
     /// Returns the latest local preview value of a slider/pagination/date
-    /// picker control, if it has changed since the host tree was synced.
+    /// picker/combobox/rating/color control, if it has changed since the host
+    /// tree was synced.
     pub fn control_value(&self, node_id: &str) -> Option<&str> {
         self.state.value_previews.get(node_id).map(String::as_str)
+    }
+
+    /// Returns the effective local preview checked state for a checkbox,
+    /// radio or switch node (tree state or local toggle preview).
+    pub fn control_checked(&self, node_id: &str) -> Option<bool> {
+        let node = self.tree.find(node_id)?;
+        match node.role {
+            trel_core::Role::Checkbox | trel_core::Role::Radio | trel_core::Role::Switch => {
+                Some(self.state.effective_checked(node))
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the effective local expanded state for an ExpansionTile or
+    /// TreeView row (defaulting to the semantic `expanded` flag).
+    pub fn control_expanded(&self, node_id: &str) -> Option<bool> {
+        let node = self.tree.find(node_id)?;
+        let default = node.role != trel_core::Role::ExpansionTile;
+        Some(self.state.effective_expanded(node, default))
+    }
+
+    /// Files accepted locally for an Upload node via picker or external drop.
+    pub fn uploaded_files(&self, node_id: &str) -> Option<&[std::path::PathBuf]> {
+        self.state.upload_files.get(node_id).map(Vec::as_slice)
+    }
+
+    /// Whether a chat fold key (`<node_id>::chat::<index>`) is currently open.
+    pub fn chat_fold_open(&self, key: &str) -> Option<bool> {
+        self.state.chat_folds.get(key).copied()
+    }
+
+    /// Installs an optional shortcut registry and callback. Registered
+    /// shortcuts dispatch before built-in key handling and stop propagation.
+    pub fn set_shortcuts(
+        &mut self,
+        registry: crate::shortcuts::ShortcutRegistry,
+        callback: Option<crate::shortcuts::ShortcutCallback>,
+        cx: &mut Context<Self>,
+    ) {
+        self.shortcut_registry = registry;
+        self.on_shortcut = callback;
+        cx.notify();
+    }
+
+    /// Replaces the shortcut callback while keeping the current registry.
+    pub fn set_on_shortcut(
+        &mut self,
+        callback: Option<crate::shortcuts::ShortcutCallback>,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_shortcut = callback;
+        cx.notify();
+    }
+
+    /// Registers one host shortcut (returns `false` on conflict/empty id).
+    pub fn bind_shortcut(
+        &mut self,
+        shortcut: crate::shortcuts::Shortcut,
+        action_id: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let bound = self.shortcut_registry.bind(shortcut, action_id);
+        cx.notify();
+        bound
     }
 
     /// Returns render statistics for a virtualized list/table (visible and

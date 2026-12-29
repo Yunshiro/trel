@@ -229,6 +229,118 @@ pub fn highlight_code(code: &str, language: &str) -> Vec<Vec<CodeToken>> {
         .collect()
 }
 
+/// Splits the shared `trel-render-html::highlight` token stream into lines,
+/// preserving the canonical HTML token categories (used by RichText fenced
+/// code blocks and chat patches).
+pub fn shared_highlight_lines(
+    language: Option<&str>,
+    code: &str,
+) -> Vec<Vec<(trel_render_html::highlight::CodeTokenKind, String)>> {
+    use trel_render_html::highlight::{highlight_code, CodeTokenKind};
+    if code.is_empty() {
+        return Vec::new();
+    }
+    let tokens = highlight_code(language, code);
+    let mut lines: Vec<Vec<(CodeTokenKind, String)>> = vec![Vec::new()];
+    for token in tokens {
+        let mut rest = token.text;
+        loop {
+            match rest.split_once('\n') {
+                Some((before, after)) => {
+                    if !before.is_empty() {
+                        if let Some(last) = lines.last_mut() {
+                            last.push((token.kind, before.to_string()));
+                        }
+                    }
+                    lines.push(Vec::new());
+                    rest = after;
+                    if rest.is_empty() {
+                        break;
+                    }
+                }
+                None => {
+                    if !rest.is_empty() {
+                        if let Some(last) = lines.last_mut() {
+                            last.push((token.kind, rest.to_string()));
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    lines
+}
+
+/// Renders shared `trel-render-html::highlight` tokens as GPUI lines.
+pub fn render_shared_code_lines(
+    language: Option<&str>,
+    code: &str,
+    theme: &crate::theme::ResolvedTheme,
+) -> Vec<gpui::AnyElement> {
+    use gpui::prelude::*;
+    use gpui::{div, px, SharedString};
+    use trel_render_html::highlight::CodeTokenKind;
+
+    use crate::components::render::styled_text;
+    use crate::text::TypeScale;
+    use crate::theme::Color;
+
+    let lines = shared_highlight_lines(language, code);
+    if lines.is_empty() {
+        return vec![div().h(px(17.0)).into_any_element()];
+    }
+    lines
+        .into_iter()
+        .map(|line| {
+            if line.is_empty() {
+                return div().h(px(17.0)).into_any_element();
+            }
+            let mut row = div().flex().flex_row().items_start().min_h(px(17.0));
+            for (kind, text) in line {
+                let color = match kind {
+                    CodeTokenKind::Keyword
+                    | CodeTokenKind::Type
+                    | CodeTokenKind::Tag
+                    | CodeTokenKind::Function
+                    | CodeTokenKind::DiffAdd
+                    | CodeTokenKind::DiffHunk => theme.colors.accent_dot,
+                    CodeTokenKind::String => theme.colors.ink,
+                    CodeTokenKind::Number
+                    | CodeTokenKind::Attribute
+                    | CodeTokenKind::Property
+                    | CodeTokenKind::Operator
+                    | CodeTokenKind::Punctuation => theme.colors.ink_secondary,
+                    CodeTokenKind::Comment | CodeTokenKind::Meta | CodeTokenKind::DiffDel => {
+                        theme.colors.ink_muted
+                    }
+                    CodeTokenKind::Variable => Color::new(
+                        theme.colors.ink.r,
+                        theme.colors.ink.g,
+                        theme.colors.ink.b,
+                        theme.colors.ink.a,
+                    ),
+                    CodeTokenKind::Plain => Color::new(
+                        theme.colors.ink.r,
+                        theme.colors.ink.g,
+                        theme.colors.ink.b,
+                        theme.colors.ink.a,
+                    ),
+                };
+                let mut element = div().child(SharedString::from(text));
+                if kind == CodeTokenKind::Comment {
+                    element = element.italic();
+                }
+                if kind == CodeTokenKind::DiffDel {
+                    element = element.line_through();
+                }
+                row = row.child(styled_text(element, theme, TypeScale::Mono, color));
+            }
+            row.into_any_element()
+        })
+        .collect()
+}
+
 /// Renders one highlighted code line as a GPUI text row.
 pub fn render_code_line(
     line: &[CodeToken],
@@ -308,6 +420,23 @@ mod tests {
         let lines = highlight_code("let x = 1;\nlet y = 2;", "rust");
         assert_eq!(lines.len(), 2);
         assert!(highlight_code("", "rust").is_empty());
+    }
+
+    #[test]
+    fn shared_highlight_reuses_html_tokenizer_and_splits_lines() {
+        let lines = shared_highlight_lines(Some("rust"), "fn main() {\n    let x = 1;\n}");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].iter().any(|(kind, text)| {
+            *kind == trel_render_html::highlight::CodeTokenKind::Keyword && text == "fn"
+        }));
+        assert!(lines[1].iter().any(|(kind, text)| *kind
+            == trel_render_html::highlight::CodeTokenKind::Number
+            && text == "1"));
+        // Unknown language falls back to plain tokens without losing text.
+        let plain = shared_highlight_lines(Some("made-up"), "hello world");
+        let joined: String = plain[0].iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(joined, "hello world");
+        assert!(shared_highlight_lines(None, "").is_empty());
     }
 
     #[test]

@@ -278,6 +278,41 @@ pub fn text_color(theme: &ResolvedTheme, scale: TypeScale) -> Color {
     }
 }
 
+/// Truncates `text` to at most `max_chars` grapheme clusters, appending `…`
+/// when truncation happens. Uses Unicode extended grapheme clusters so
+/// combining marks and emoji sequences are never split.
+pub fn ellipsize(text: &str, max_chars: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (count, grapheme) in text.graphemes(true).enumerate() {
+        if count == max_chars {
+            if max_chars == 1 {
+                return "…".to_string();
+            }
+            let mut chars: Vec<&str> = out.graphemes(true).collect();
+            chars.truncate(max_chars.saturating_sub(1));
+            let mut truncated = chars.concat();
+            truncated.push('…');
+            return truncated;
+        }
+        out.push_str(grapheme);
+    }
+    out
+}
+
+/// Font/resource policy note surfaced to hosts: the renderer never bundles or
+/// downloads font files; GPUI resolves the theme families from the platform's
+/// installed font database (plus the CJK fallbacks above). Hosts that ship
+/// custom `.ttf`/`.otf` assets register them with GPUI's text system or asset
+/// source before creating a Trel window.
+pub fn font_resource_policy() -> &'static str {
+    "GPUI platform fonts + CJK fallbacks; no bundled or network font assets"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,6 +444,19 @@ mod tests {
         let mono = theme.typography.font(TypeScale::Mono);
         assert_eq!(mono.family.as_ref(), "Geist Mono");
         assert!(theme.typography.font(TypeScale::Body).fallbacks.is_some());
+    }
+
+    #[test]
+    fn ellipsize_keeps_grapheme_clusters_intact() {
+        assert_eq!(ellipsize("hello", 10), "hello");
+        assert_eq!(ellipsize("hello world", 8), "hello w…");
+        assert_eq!(ellipsize("abcdef", 1), "…");
+        assert_eq!(ellipsize("abcdef", 0), "");
+        // Family emoji is one grapheme cluster and should not be split.
+        let family = "👨‍👩‍👧‍👦";
+        assert_eq!(ellipsize(family, 1), family);
+        assert_eq!(ellipsize(&format!("{family}abc"), 2), format!("{family}…"));
+        assert!(!font_resource_policy().is_empty());
     }
 
     #[test]

@@ -18,12 +18,14 @@ use gpui::{
 };
 use trel_core::{Action, Node, Role};
 
-use crate::animation::{gpui_animation, MotionSpec, MotionSpeed};
+use crate::animation::{
+    gpui_animation, interaction_graph, InteractionKind, InteractionTarget, MotionSpec, MotionSpeed,
+};
 use crate::components::dispatch::RenderKind;
+use crate::components::more::apply_box_constraints;
 use crate::components::render::{
     button_label, field_error, field_header, field_options, hoverable, is_primary_heuristic,
-    join_label_value, preferred_action, pressable, styled_text, ActionCallback, ActionEvent,
-    RenderContext,
+    join_label_value, preferred_action, styled_text, ActionCallback, ActionEvent, RenderContext,
 };
 use crate::components::stateful_editor::{
     build_input_runs, caret_offset, char_index_to_byte, display_text_for, hit_test_text_index,
@@ -190,6 +192,31 @@ pub(crate) fn render_view(
         .virtual_lists
         .borrow_mut()
         .retain(|id, _| all_ids.contains(id));
+    view.state.hovered_toasts.retain(|id| all_ids.contains(id));
+    view.state
+        .toast_remaining
+        .retain(|id, _| all_ids.contains(id));
+    view.state.upload_files.retain(|id, _| all_ids.contains(id));
+    // Prune local toggle/expand previews whose node vanished or whose tree
+    // baseline changed (host wins on update).
+    let nodes_by_id: std::collections::HashMap<String, Node> = view
+        .tree
+        .root
+        .flatten()
+        .into_iter()
+        .map(|(node, _)| (node.id.clone(), node.clone()))
+        .collect();
+    view.state.prune_previews(&nodes_by_id);
+    if let Some(entered) = view.state.hover_card_entered.clone() {
+        if !all_ids.contains(&entered) {
+            view.state.hover_card_entered = None;
+        }
+    }
+    if let Some(open) = view.state.submenu_open.clone() {
+        if !all_ids.contains(&open) {
+            view.state.submenu_open = None;
+        }
+    }
     if let Some(anchor) = view.state.hover_anchor.clone() {
         if !all_ids.contains(&anchor) {
             view.state.hover_anchor = None;
@@ -213,10 +240,7 @@ pub(crate) fn render_view(
     // editable, so re-adding a node starts from its semantic-tree value.
     let mut editable_ids: HashSet<&str> = HashSet::new();
     for (node, _) in view.tree.root.flatten() {
-        if matches!(node.role, Role::TextInput | Role::Textarea | Role::Search)
-            && focus::is_editable(node)
-            || node.role == Role::CommandPalette
-        {
+        if focus::is_editable(node) || node.role == Role::CommandPalette {
             editable_ids.insert(node.id.as_str());
         }
     }
@@ -229,9 +253,7 @@ pub(crate) fn render_view(
 
     // Initialize/sync text drafts with the semantic tree values.
     for (node, _) in view.tree.root.flatten() {
-        if matches!(node.role, Role::TextInput | Role::Textarea | Role::Search)
-            && focus::is_editable(node)
-        {
+        if focus::is_editable(node) {
             let value = node.value.clone().unwrap_or_default();
             let entry = view
                 .state
@@ -493,7 +515,7 @@ impl TrelView {
                 changed = true;
             }
         }
-        let attached: Vec<(String, Duration)> =
+        let attached: Vec<(String, Duration, Duration)> =
             if !hovered && self.state.hover_anchor.as_deref() != Some(id) {
                 Vec::new()
             } else {
@@ -507,31 +529,40 @@ impl TrelView {
                                 == Some(id)
                     })
                     .map(|(node, _)| {
-                        let delay = node
-                            .parse_props()
+                        let tokens = node.parse_props();
+                        let delay = tokens
                             .u32("delay")
                             .map(|ms| Duration::from_millis(u64::from(ms)))
                             .unwrap_or(self.hover_card_delay);
-                        (node.id.clone(), delay)
+                        let leave = tokens
+                            .u32("leave-delay")
+                            .map(|ms| Duration::from_millis(u64::from(ms)))
+                            .unwrap_or(self.hover_card_leave_delay);
+                        (node.id.clone(), delay, leave)
                     })
                     .collect()
             };
         if hovered {
+            self.state.hover_serial = self.state.hover_serial.wrapping_add(1);
             self.state.hover_anchor = Some(id.to_string());
-            for (card_id, delay) in attached {
+            for (card_id, delay, _) in attached {
                 if self.state.hover_cards.contains(&card_id) {
                     continue;
                 }
                 if delay.is_zero() {
-                    self.state.hover_cards.insert(card_id);
+                    self.state.hover_cards.insert(card_id.clone());
+                    self.state.dismissed.remove(&card_id);
+                    self.state.forced_open.insert(card_id);
                     changed = true;
                     continue;
                 }
                 let anchor = id.to_string();
+                let serial = self.state.hover_serial;
                 cx.spawn_in(window, async move |weak, cx| {
                     cx.background_executor().timer(delay).await;
                     let _ = weak.update(cx, |view, cx| {
-                        if view.state.hover_anchor.as_deref() == Some(anchor.as_str())
+                        if view.state.hover_serial == serial
+                            && view.state.hover_anchor.as_deref() == Some(anchor.as_str())
                             && view.tree.find(&card_id).is_some()
                             && view.state.hover_cards.insert(card_id.clone())
                         {
@@ -545,11 +576,38 @@ impl TrelView {
             }
         } else if self.state.hover_anchor.as_deref() == Some(id) {
             self.state.hover_anchor = None;
-            for (card_id, _) in attached {
-                if self.state.hover_cards.remove(&card_id) {
-                    changed = true;
+            self.state.hover_serial = self.state.hover_serial.wrapping_add(1);
+            let serial = self.state.hover_serial;
+            for (card_id, _, leave_delay) in attached {
+                if self.state.hover_card_entered.as_deref() == Some(card_id.as_str()) {
+                    continue;
                 }
-                self.state.forced_open.remove(&card_id);
+                if leave_delay.is_zero() {
+                    if self.state.hover_cards.remove(&card_id) {
+                        changed = true;
+                    }
+                    self.state.forced_open.remove(&card_id);
+                } else {
+                    let id_for_trigger = id.to_string();
+                    cx.spawn_in(window, async move |weak, cx| {
+                        cx.background_executor().timer(leave_delay).await;
+                        let _ = weak.update(cx, |view, cx| {
+                            if view.state.hover_serial == serial
+                                && view.state.hover_anchor.as_deref()
+                                    != Some(id_for_trigger.as_str())
+                                && view.state.hover_card_entered.as_deref()
+                                    != Some(card_id.as_str())
+                            {
+                                let removed = view.state.hover_cards.remove(&card_id);
+                                let forced = view.state.forced_open.remove(&card_id);
+                                if removed || forced {
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }
         }
         if changed {
@@ -735,14 +793,347 @@ impl TrelView {
         }
     }
 
-    pub(crate) fn handle_files_dropped(&mut self, paths: Vec<std::path::PathBuf>) {
+    pub(crate) fn handle_files_dropped(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        // Route dropped paths to locally rendered Upload drop zones, honoring
+        // their `accept` filter, and keep the global host callback boundary.
+        let uploads: Vec<(String, String)> = self
+            .tree
+            .root
+            .flatten()
+            .into_iter()
+            .filter(|(node, _)| node.role == Role::Upload && node.state.enabled)
+            .map(|(node, _)| {
+                (
+                    node.id.clone(),
+                    crate::components::more::upload_accept(node),
+                )
+            })
+            .collect();
+        let mut changed = false;
+        for (id, accept) in uploads {
+            let accepted: Vec<std::path::PathBuf> = paths
+                .iter()
+                .filter(|path| crate::components::more::upload_accepts(path, &accept))
+                .cloned()
+                .collect();
+            if !accepted.is_empty() {
+                let entry = self.state.upload_files.entry(id).or_default();
+                entry.extend(accepted);
+                if entry.len() > 256 {
+                    let drain = entry.len() - 256;
+                    entry.drain(0..drain);
+                }
+                changed = true;
+            }
+        }
         if let Some(callback) = &self.on_files_dropped {
             callback(crate::components::FilesDroppedEvent { paths });
         }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Stores picked/dropped files for one Upload node and optionally reports
+    /// them through the host `on_files_dropped` callback.
+    pub(crate) fn accept_upload_files(
+        &mut self,
+        node_id: &str,
+        paths: Vec<std::path::PathBuf>,
+        report_host: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let accept = self
+            .tree
+            .find(node_id)
+            .filter(|node| node.role == Role::Upload && node.state.enabled)
+            .map(crate::components::more::upload_accept)
+            .unwrap_or_default();
+        let accepted: Vec<std::path::PathBuf> = paths
+            .iter()
+            .filter(|path| crate::components::more::upload_accepts(path, &accept))
+            .cloned()
+            .collect();
+        if accepted.is_empty() {
+            return;
+        }
+        let entry = self
+            .state
+            .upload_files
+            .entry(node_id.to_string())
+            .or_default();
+        entry.extend(accepted.clone());
+        if entry.len() > 256 {
+            let drain = entry.len() - 256;
+            entry.drain(0..drain);
+        }
+        if report_host {
+            if let Some(callback) = &self.on_files_dropped {
+                callback(crate::components::FilesDroppedEvent { paths: accepted });
+            }
+        }
+        cx.notify();
+    }
+
+    /// Toggles local preview state for Checkbox/Radio/Switch and reports the
+    /// change via `on_value_change` plus the declared action callback.
+    pub(crate) fn toggle_control(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        let Some(node) = self.tree.find(node_id).cloned() else {
+            return;
+        };
+        if !node.state.enabled {
+            return;
+        }
+        match node.role {
+            Role::Checkbox | Role::Radio | Role::Switch => {
+                let base = node.state.checked.unwrap_or(false);
+                let current = self.state.effective_checked(&node);
+                let next = if node.role == Role::Radio {
+                    true
+                } else {
+                    !current
+                };
+                if node.role == Role::Radio {
+                    for (other, _) in self.tree.root.flatten() {
+                        if other.role == Role::Radio && other.id != node.id {
+                            let other_base = other.state.checked.unwrap_or(false);
+                            let preview_checked = self
+                                .state
+                                .toggle_previews
+                                .get(&other.id)
+                                .is_some_and(|preview| preview.value);
+                            if other_base || preview_checked {
+                                self.state.toggle_previews.insert(
+                                    other.id.clone(),
+                                    crate::state::TogglePreview {
+                                        value: false,
+                                        base: other_base,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                self.state.toggle_previews.insert(
+                    node.id.clone(),
+                    crate::state::TogglePreview { value: next, base },
+                );
+                if let Some(callback) = &self.on_value_change {
+                    callback(crate::components::ValueChangeEvent {
+                        node_id: node.id.clone(),
+                        role: node.role,
+                        value: next.to_string(),
+                    });
+                }
+                if let Some(action) = preferred_action(&node, &[Action::Click, Action::Select]) {
+                    self.emit_action_event(ActionEvent {
+                        node_id: node.id.clone(),
+                        role: node.role,
+                        action,
+                    });
+                }
+                cx.notify();
+            }
+            Role::ExpansionTile | Role::TreeView => self.toggle_expansion(node_id, cx),
+            Role::Combobox => self.cycle_combobox(node_id, cx),
+            _ => {
+                if let Some(event) = focus::activation_event(&node) {
+                    self.emit_action_event(event);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn cycle_combobox(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        let Some(node) = self.tree.find(node_id).cloned() else {
+            return;
+        };
+        if node.role != Role::Combobox || !node.state.enabled {
+            return;
+        }
+        let options = crate::components::more::combobox_options(&node);
+        if options.is_empty() {
+            if let Some(event) = focus::activation_event(&node) {
+                self.emit_action_event(event);
+                cx.notify();
+            }
+            return;
+        }
+        let current = self
+            .state
+            .value_previews
+            .get(node_id)
+            .cloned()
+            .or_else(|| node.value.clone())
+            .unwrap_or_default();
+        let index = options.iter().position(|option| *option == current);
+        let next = match index {
+            Some(index) => (index + 1) % options.len(),
+            None => 0,
+        };
+        self.set_control_value(node_id, options[next].clone(), cx);
+    }
+
+    pub(crate) fn select_combobox_option(
+        &mut self,
+        node_id: &str,
+        option: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.tree.find(node_id) else {
+            return;
+        };
+        if node.role != Role::Combobox || !node.state.enabled {
+            return;
+        }
+        self.set_control_value(node_id, option, cx);
+    }
+
+    /// Toggles a local expansion preview (ExpansionTile/TreeView rows).
+    pub(crate) fn toggle_expansion(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        let Some(node) = self.tree.find(node_id).cloned() else {
+            return;
+        };
+        if !node.state.enabled {
+            return;
+        }
+        let default = node.role != Role::ExpansionTile;
+        let base = node.state.expanded;
+        let current = self.state.effective_expanded(&node, default);
+        let next = !current;
+        self.state.expanded_previews.insert(
+            node.id.clone(),
+            crate::state::ExpandPreview { value: next, base },
+        );
+        if let Some(action) = preferred_action(&node, &[Action::Click, Action::Key]) {
+            self.emit_action_event(ActionEvent {
+                node_id: node.id.clone(),
+                role: node.role,
+                action,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_chat_fold(
+        &mut self,
+        key: &str,
+        default_open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .state
+            .chat_folds
+            .get(key)
+            .copied()
+            .unwrap_or(default_open);
+        self.state.chat_folds.insert(key.to_string(), !current);
+        cx.notify();
+    }
+
+    pub(crate) fn set_submenu_open(&mut self, item_id: Option<String>, cx: &mut Context<Self>) {
+        if self.state.submenu_open != item_id {
+            self.state.submenu_open = item_id;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toast_hover(&mut self, toast_id: &str, hovered: bool, cx: &mut Context<Self>) {
+        let changed = if hovered {
+            self.state.hovered_toasts.insert(toast_id.to_string())
+        } else {
+            self.state.hovered_toasts.remove(toast_id)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn hover_card_hover(
+        &mut self,
+        card_id: &str,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.hover_serial = self.state.hover_serial.wrapping_add(1);
+        if hovered {
+            self.state.hover_card_entered = Some(card_id.to_string());
+            if self.state.hover_cards.insert(card_id.to_string()) {
+                self.state.dismissed.remove(card_id);
+                self.state.forced_open.insert(card_id.to_string());
+            }
+            cx.notify();
+        } else {
+            if self.state.hover_card_entered.as_deref() == Some(card_id) {
+                self.state.hover_card_entered = None;
+            }
+            let Some(card) = self.tree.find(card_id).cloned() else {
+                return;
+            };
+            let trigger = focus::hover_card_trigger(&self.tree.root, card_id);
+            if trigger.as_deref().is_some()
+                && self.state.hover_anchor.as_deref() != trigger.as_deref()
+            {
+                let delay = card
+                    .parse_props()
+                    .u32("leave-delay")
+                    .map(|ms| Duration::from_millis(u64::from(ms)))
+                    .unwrap_or(self.hover_card_leave_delay);
+                self.schedule_hover_card_hide(card_id.to_string(), delay, window, cx);
+            }
+        }
+    }
+
+    fn schedule_hover_card_hide(
+        &mut self,
+        card_id: String,
+        delay: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if delay.is_zero() {
+            if self.state.hover_cards.remove(&card_id) {
+                self.state.forced_open.remove(&card_id);
+                cx.notify();
+            }
+            return;
+        }
+        let serial = self.state.hover_serial;
+        cx.spawn_in(window, async move |weak, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.state.hover_serial == serial
+                    && view.state.hover_card_entered.as_deref() != Some(card_id.as_str())
+                {
+                    let trigger_still_hovered =
+                        focus::hover_card_trigger(&view.tree.root, &card_id)
+                            .map(|anchor| {
+                                view.state.hover_anchor.as_deref() == Some(anchor.as_str())
+                            })
+                            .unwrap_or(false);
+                    if !trigger_still_hovered {
+                        let removed = view.state.hover_cards.remove(&card_id);
+                        let forced = view.state.forced_open.remove(&card_id);
+                        if removed || forced {
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn expire_toast(&mut self, node_id: &str, cx: &mut Context<Self>) {
         self.state.toast_scheduled.remove(node_id);
+        self.state.toast_remaining.remove(node_id);
+        self.state.hovered_toasts.remove(node_id);
         let Some(node) = self.tree.find(node_id) else {
             return;
         };
@@ -789,9 +1180,49 @@ impl TrelView {
                 self.expire_toast(&id, cx);
                 continue;
             }
+            self.state.toast_remaining.insert(id.clone(), delay);
+            // Timed toasts tick in small slices so hovering pauses the
+            // remaining duration instead of restarting or expiring it.
             cx.spawn_in(window, async move |weak, cx| {
-                cx.background_executor().timer(delay).await;
-                let _ = weak.update(cx, |view, cx| view.expire_toast(&id, cx));
+                const TICK: Duration = Duration::from_millis(10);
+                loop {
+                    let remaining = match weak
+                        .update(cx, |view, _| view.state.toast_remaining.get(&id).copied())
+                    {
+                        Ok(Some(remaining)) if !remaining.is_zero() => remaining,
+                        _ => break,
+                    };
+                    let step = remaining.min(TICK);
+                    cx.background_executor().timer(step).await;
+                    let keep = weak
+                        .update(cx, |view, cx| {
+                            if view.state.dismissed.contains(&id)
+                                || view.tree.find(&id).map(|node| node.role) != Some(Role::Toast)
+                            {
+                                view.state.toast_remaining.remove(&id);
+                                view.state.toast_scheduled.remove(&id);
+                                return false;
+                            }
+                            if view.state.hovered_toasts.contains(&id) {
+                                return true;
+                            }
+                            let Some(remaining) = view.state.toast_remaining.get_mut(&id) else {
+                                return false;
+                            };
+                            *remaining = remaining.saturating_sub(step);
+                            let expired = remaining.is_zero();
+                            if expired {
+                                view.expire_toast(&id, cx);
+                                false
+                            } else {
+                                true
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !keep {
+                        break;
+                    }
+                }
             })
             .detach();
         }
@@ -822,7 +1253,13 @@ impl TrelView {
         if !node.state.enabled || (!palette && !focus::is_editable(&node)) {
             return false;
         }
-        let max_chars = field_options(&node).max_length;
+        let max_chars = field_options(&node).max_length.or(match node.role {
+            Role::MaskedInput => Some(crate::components::more::masked_capacity(
+                &crate::components::more::masked_mask(&node),
+            )),
+            Role::OtpInput => Some(crate::components::more::otp_length(&node) as u32),
+            _ => None,
+        });
         let key = event.keystroke.key.to_ascii_lowercase();
         let mods = event.keystroke.modifiers;
         let secondary = mods.secondary(cx);
@@ -972,6 +1409,22 @@ impl TrelView {
         let key = event.keystroke.key.to_ascii_lowercase();
         let shift = event.keystroke.modifiers.shift;
 
+        if !self.shortcut_registry.is_empty() {
+            let modifiers = crate::shortcuts::ShortcutModifiers {
+                control: event.keystroke.modifiers.control,
+                shift: event.keystroke.modifiers.shift,
+                alt: event.keystroke.modifiers.alt,
+                platform: event.keystroke.modifiers.platform,
+            };
+            if let Some(shortcut_event) = self.shortcut_registry.dispatch(&key, modifiers) {
+                if let Some(callback) = &self.on_shortcut {
+                    callback(shortcut_event);
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+        }
+
         if key == "tab" {
             let target = focus::next_focus_target(
                 &self.tree.root,
@@ -1004,6 +1457,11 @@ impl TrelView {
                     edit.unmark();
                 }
                 self.state.palette_selection.remove(&id);
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if self.state.submenu_open.take().is_some() {
                 cx.notify();
                 cx.stop_propagation();
                 return;
@@ -1093,6 +1551,21 @@ impl TrelView {
         if activates {
             if node.role == Role::CommandPalette {
                 return;
+            }
+            match node.role {
+                Role::Checkbox | Role::Radio | Role::Switch | Role::Combobox => {
+                    let id = node.id.clone();
+                    self.toggle_control(&id, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                Role::ExpansionTile | Role::TreeView => {
+                    let id = node.id.clone();
+                    self.toggle_expansion(&id, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
             }
             if let Some(event) = focus::activation_event(&node) {
                 self.emit_action_event(event);
@@ -1315,8 +1788,8 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         })
         .on_drop(move |paths: &gpui::ExternalPaths, _, cx| {
             let paths = paths.paths().to_vec();
-            drop_view.update(cx, |view, _| {
-                view.handle_files_dropped(paths);
+            drop_view.update(cx, |view, cx| {
+                view.handle_files_dropped(paths, cx);
             });
         })
         .on_key_down(move |event, window, cx| {
@@ -1394,9 +1867,53 @@ pub(crate) fn render_node_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyE
         RenderKind::SegmentedButton => {
             super::stateful_extra::render_segmented_button_stateful(node, ctx)
         }
-        RenderKind::DatePicker => super::stateful_extra::render_date_picker_stateful(node, ctx),
+        RenderKind::DatePicker | RenderKind::Calendar => {
+            super::stateful_extra::render_date_picker_stateful(node, ctx)
+        }
         RenderKind::TimePicker => super::stateful_extra::render_time_picker_stateful(node, ctx),
         RenderKind::Pagination => super::stateful_extra::render_pagination_stateful(node, ctx),
+        RenderKind::Scrollbar => super::stateful_more::render_scrollbar_stateful(node, ctx),
+        RenderKind::Positioned => super::stateful_more::render_positioned_stateful(node, ctx),
+        RenderKind::NumberInput | RenderKind::MaskedInput | RenderKind::OtpInput => {
+            render_text_input_stateful(node, ctx)
+        }
+        RenderKind::LoadingOverlay => {
+            super::stateful_more::render_loading_overlay_stateful(node, ctx)
+        }
+        RenderKind::ExpansionTile => {
+            super::stateful_more::render_expansion_tile_stateful(node, ctx)
+        }
+        RenderKind::Breadcrumb => super::stateful_more::render_breadcrumb_stateful(node, ctx),
+        RenderKind::TreeView => super::stateful_more::render_tree_view_stateful(node, ctx),
+        RenderKind::Stepper => super::stateful_more::render_stepper_stateful(node, ctx),
+        RenderKind::Chip => super::stateful_more::render_chip_stateful(node, ctx),
+        RenderKind::Upload => super::stateful_more::render_upload_stateful(node, ctx),
+        RenderKind::ColorPicker => super::stateful_more::render_color_picker_stateful(node, ctx),
+        RenderKind::Rating => super::stateful_more::render_rating_stateful(node, ctx),
+        RenderKind::TagInput => super::stateful_more::render_tag_input_stateful(node, ctx),
+        RenderKind::Timeline => super::stateful_more::render_timeline_stateful(node, ctx),
+        RenderKind::Carousel => super::stateful_more::render_carousel_stateful(node, ctx),
+        RenderKind::Statistic => super::stateful_more::render_statistic_stateful(node, ctx),
+        RenderKind::Chart => super::stateful_more::render_chart_stateful(node, ctx),
+        RenderKind::Heatmap => super::stateful_more::render_heatmap_stateful(node, ctx),
+        RenderKind::RefreshIndicator => {
+            super::stateful_more::render_refresh_indicator_stateful(node, ctx)
+        }
+        RenderKind::AppBar => super::stateful_more::render_app_bar_stateful(node, ctx),
+        RenderKind::NavigationBar => {
+            super::stateful_more::render_navigation_bar_stateful(node, ctx)
+        }
+        RenderKind::NavigationRail => {
+            super::stateful_more::render_navigation_rail_stateful(node, ctx)
+        }
+        RenderKind::NavigationDrawer => {
+            super::stateful_more::render_navigation_drawer_stateful(node, ctx)
+        }
+        RenderKind::Scaffold => super::stateful_more::render_scaffold_stateful(node, ctx),
+        RenderKind::Map => super::stateful_more::render_map_stateful(node, ctx),
+        RenderKind::WebView => super::stateful_more::render_webview_stateful(node, ctx),
+        RenderKind::Video => super::stateful_more::render_video_stateful(node, ctx),
+        RenderKind::Canvas => super::stateful_more::render_canvas_stateful(node, ctx),
         RenderKind::Fallback => render_fallback_stateful(node, ctx),
     }
 }
@@ -1425,7 +1942,7 @@ fn render_screen(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .gap(px(theme.spacing.lg))
         .p(px(theme.spacing.xl))
         .children(children);
-    probeable(element, ctx, &node.id).into_any_element()
+    probeable(apply_box_constraints(element, node), ctx, &node.id).into_any_element()
 }
 
 fn render_toolbar(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -1448,7 +1965,7 @@ fn render_toolbar(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .border_b_1()
         .border_color(theme.colors.hairline.to_hsla())
         .children(children);
-    probeable(element, ctx, &node.id).into_any_element()
+    probeable(apply_box_constraints(element, node), ctx, &node.id).into_any_element()
 }
 
 fn render_row(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -1486,7 +2003,7 @@ fn render_row(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     if source_active {
         element = element.opacity(0.6);
     }
-    let element = element.children(children);
+    let element = apply_box_constraints(element.children(children), node);
     let mut stateful = element.id(node.id.clone());
     if crate::drag::is_drag_source(node) {
         let view = ctx.view.clone();
@@ -1521,7 +2038,7 @@ fn render_stack(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .iter()
         .map(|child| render_node_stateful(child, ctx))
         .collect();
-    let element = element.children(children);
+    let element = apply_box_constraints(element.children(children), node);
     probeable(element, ctx, &node.id).into_any_element()
 }
 
@@ -1548,7 +2065,7 @@ fn render_grid(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
             .border_color(theme.colors.accent_dot.to_hsla())
             .bg(theme.colors.accent_soft.to_gpui());
     }
-    let element = element.children(children);
+    let element = apply_box_constraints(element.children(children), node);
     probeable(element, ctx, &node.id).into_any_element()
 }
 
@@ -1571,7 +2088,7 @@ fn render_wrap(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .iter()
         .map(|child| render_node_stateful(child, ctx))
         .collect();
-    let element = element.children(children);
+    let element = apply_box_constraints(element.children(children), node);
     probeable(element, ctx, &node.id).into_any_element()
 }
 
@@ -1592,7 +2109,7 @@ fn render_padding(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .pb(px(spec.bottom))
         .pl(px(spec.left))
         .children(children);
-    probeable(element, ctx, &node.id).into_any_element()
+    probeable(apply_box_constraints(element, node), ctx, &node.id).into_any_element()
 }
 
 fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -1619,7 +2136,17 @@ fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
             .flex_row()
             .gap(px(theme.spacing.sm))
             .children(children);
-        probeable(outer.child(inner), ctx, &node.id).into_any_element()
+        let mut outer = outer.child(inner);
+        if layout::scrollbar_visible(node) {
+            outer = outer.child(
+                div()
+                    .h(px(4.0))
+                    .w(relative(0.35))
+                    .rounded_full()
+                    .bg(theme.colors.strong.to_gpui()),
+            );
+        }
+        probeable(apply_box_constraints(outer, node), ctx, &node.id).into_any_element()
     } else {
         let mut outer = div()
             .relative()
@@ -1631,7 +2158,20 @@ fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         if let Some(max_height) = spec.max_height {
             outer = outer.max_h(px(max_height));
         }
-        probeable(outer.children(children), ctx, &node.id).into_any_element()
+        let mut outer = outer.children(children);
+        if layout::scrollbar_visible(node) {
+            outer = outer.child(
+                div()
+                    .absolute()
+                    .right(px(1.0))
+                    .top(relative(0.1))
+                    .w(px(4.0))
+                    .h(relative(0.3))
+                    .rounded_full()
+                    .bg(theme.colors.strong.to_gpui()),
+            );
+        }
+        probeable(apply_box_constraints(outer, node), ctx, &node.id).into_any_element()
     }
 }
 
@@ -1648,6 +2188,10 @@ fn render_card_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     } else {
         theme.colors.hairline
     };
+    let card_graph = interaction_graph(theme, InteractionKind::Card);
+    let card_normal = card_graph.normal();
+    let card_hover = card_graph.colors(InteractionTarget::Hover);
+    let card_press = card_graph.colors(InteractionTarget::Press);
     let mut card = div()
         .relative()
         .flex()
@@ -1656,7 +2200,16 @@ fn render_card_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .rounded(px(theme.radii.lg))
         .border_1()
         .border_color(border.to_hsla())
-        .bg(theme.colors.canvas.to_gpui())
+        .bg(if node.state.pressed {
+            card_press.background.to_gpui()
+        } else {
+            card_normal.background.to_gpui()
+        })
+        .hover(move |style| {
+            style
+                .bg(card_hover.background.to_gpui())
+                .border_color(card_hover.border.to_hsla())
+        })
         .p(px(theme.spacing.lg))
         .shadow(theme.shadows.whisper.to_gpui());
     if wide {
@@ -1718,7 +2271,7 @@ fn render_card_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
             view.hover_node(&hover_id, *hovered, window, cx);
         });
     });
-    probeable(stateful, ctx, &node.id).into_any_element()
+    probeable(apply_box_constraints(stateful, node), ctx, &node.id).into_any_element()
 }
 
 fn render_fallback_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -1778,20 +2331,24 @@ fn render_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let busy = node.state.busy;
     let selected = node.state.selected;
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
-    let (bg, fg, border, hover) = if primary || selected {
-        (
-            theme.colors.btn_bg,
-            theme.colors.btn_ink,
-            theme.colors.btn_bg,
-            theme.colors.btn_hover,
-        )
+    let graph = interaction_graph(
+        theme,
+        if primary || selected {
+            InteractionKind::Primary
+        } else {
+            InteractionKind::Secondary
+        },
+    );
+    let normal = graph.normal();
+    let hover = graph.colors(InteractionTarget::Hover);
+    let press = graph.colors(InteractionTarget::Press);
+    let disabled = graph.colors(InteractionTarget::Disabled);
+    let (bg, fg, border) = if !enabled {
+        (disabled.background, disabled.foreground, disabled.border)
+    } else if node.state.pressed {
+        (press.background, press.foreground, press.border)
     } else {
-        (
-            theme.colors.canvas,
-            theme.colors.ink,
-            theme.colors.hairline,
-            theme.colors.hover,
-        )
+        (normal.background, normal.foreground, normal.border)
     };
     let (pad_x, pad_y, scale) = if small {
         (theme.spacing.sm, 4.0, TypeScale::Small)
@@ -1849,8 +2406,16 @@ fn render_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         stateful = focus_mouse_binding(stateful, view.clone(), node.id.clone(), handle);
     }
     if enabled && !busy {
-        stateful = hoverable(stateful, true, hover);
-        stateful = pressable(stateful, true, hover);
+        let hover_bg = hover.background;
+        let hover_border = hover.border;
+        let press_bg = press.background;
+        stateful = stateful
+            .hover(move |style| {
+                style
+                    .bg(hover_bg.to_gpui())
+                    .border_color(hover_border.to_hsla())
+            })
+            .active(move |style| style.bg(press_bg.to_gpui()));
         stateful = emit_click_listener(stateful, ctx, node, &[Action::Click, Action::Press]);
         let hover_view = view.clone();
         let hover_id = node.id.clone();
@@ -1959,6 +2524,20 @@ fn render_icon_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyEleme
     let busy = node.state.busy;
     let selected = node.state.selected;
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
+    let graph = interaction_graph(
+        theme,
+        if primary || selected {
+            InteractionKind::Primary
+        } else if ghost {
+            InteractionKind::Ghost
+        } else {
+            InteractionKind::Secondary
+        },
+    );
+    let normal = graph.normal();
+    let hover = graph.colors(InteractionTarget::Hover);
+    let press = graph.colors(InteractionTarget::Press);
+    let disabled = graph.colors(InteractionTarget::Disabled);
     let size = if tokens.has_flag("sm") {
         28.0
     } else if tokens.has_flag("lg") {
@@ -1973,27 +2552,12 @@ fn render_icon_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyEleme
     } else {
         16.0
     };
-    let (bg, fg, border, hover) = if primary || selected {
-        (
-            theme.colors.btn_bg,
-            theme.colors.btn_ink,
-            theme.colors.btn_bg,
-            theme.colors.btn_hover,
-        )
-    } else if ghost {
-        (
-            Color::TRANSPARENT,
-            theme.colors.ink_secondary,
-            Color::TRANSPARENT,
-            theme.colors.hover,
-        )
+    let (bg, fg, border) = if !enabled {
+        (disabled.background, disabled.foreground, disabled.border)
+    } else if node.state.pressed {
+        (press.background, press.foreground, press.border)
     } else {
-        (
-            theme.colors.canvas,
-            theme.colors.ink,
-            theme.colors.hairline,
-            theme.colors.hover,
-        )
+        (normal.background, normal.foreground, normal.border)
     };
     let mut element = div()
         .relative()
@@ -2028,8 +2592,11 @@ fn render_icon_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyEleme
         stateful = focus_mouse_binding(stateful, view.clone(), node.id.clone(), handle);
     }
     if enabled && !busy {
-        stateful = hoverable(stateful, true, hover);
-        stateful = pressable(stateful, true, hover);
+        let hover_bg = hover.background;
+        let press_bg = press.background;
+        stateful = stateful
+            .hover(move |style| style.bg(hover_bg.to_gpui()))
+            .active(move |style| style.bg(press_bg.to_gpui()));
         stateful = emit_click_listener(stateful, ctx, node, &[Action::Click, Action::Press]);
         let hover_view = view.clone();
         let hover_id = node.id.clone();
@@ -2060,7 +2627,7 @@ fn render_icon_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyEleme
 fn render_checkbox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
     let enabled = node.state.enabled;
-    let checked = node.state.checked.unwrap_or(false);
+    let checked = ctx.state.effective_checked(node);
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
     let box_color = if checked {
         theme.colors.btn_bg
@@ -2115,7 +2682,12 @@ fn render_checkbox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
         stateful = stateful.track_focus(&handle);
         stateful = focus_mouse_binding(stateful, ctx.view.clone(), node.id.clone(), handle);
         stateful = hoverable(stateful, true, theme.colors.hover);
-        stateful = emit_click_listener(stateful, ctx, node, &[Action::Click, Action::Select]);
+        let click_view = ctx.view.clone();
+        let click_id = node.id.clone();
+        stateful = stateful.cursor_pointer().on_click(move |_, _, cx| {
+            let id = click_id.clone();
+            click_view.update(cx, |view, cx| view.toggle_control(&id, cx));
+        });
     } else {
         stateful = stateful.opacity(0.55);
     }
@@ -2126,7 +2698,7 @@ fn render_checkbox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
 fn render_radio_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
     let enabled = node.state.enabled;
-    let checked = node.state.checked.unwrap_or(false);
+    let checked = ctx.state.effective_checked(node);
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
     let mut circle = div()
         .flex()
@@ -2173,7 +2745,12 @@ fn render_radio_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         stateful = stateful.track_focus(&handle);
         stateful = focus_mouse_binding(stateful, ctx.view.clone(), node.id.clone(), handle);
         stateful = hoverable(stateful, true, theme.colors.hover);
-        stateful = emit_click_listener(stateful, ctx, node, &[Action::Click, Action::Select]);
+        let click_view = ctx.view.clone();
+        let click_id = node.id.clone();
+        stateful = stateful.cursor_pointer().on_click(move |_, _, cx| {
+            let id = click_id.clone();
+            click_view.update(cx, |view, cx| view.toggle_control(&id, cx));
+        });
     } else {
         stateful = stateful.opacity(0.55);
     }
@@ -2184,7 +2761,7 @@ fn render_radio_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 fn render_switch_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
     let enabled = node.state.enabled;
-    let checked = node.state.checked.unwrap_or(false);
+    let checked = ctx.state.effective_checked(node);
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
     let track_color = if checked {
         theme.colors.btn_bg
@@ -2232,7 +2809,12 @@ fn render_switch_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         stateful = stateful.track_focus(&handle);
         stateful = focus_mouse_binding(stateful, ctx.view.clone(), node.id.clone(), handle);
         stateful = hoverable(stateful, true, theme.colors.hover);
-        stateful = emit_click_listener(stateful, ctx, node, &[Action::Click, Action::Select]);
+        let click_view = ctx.view.clone();
+        let click_id = node.id.clone();
+        stateful = stateful.cursor_pointer().on_click(move |_, _, cx| {
+            let id = click_id.clone();
+            click_view.update(cx, |view, cx| view.toggle_control(&id, cx));
+        });
     } else {
         stateful = stateful.opacity(0.55);
     }
@@ -2494,7 +3076,14 @@ fn render_combobox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
     let enabled = node.state.enabled;
     let invalid = node.state.invalid.is_some();
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
-    let value = node.value.clone().unwrap_or_default();
+    let value = ctx
+        .state
+        .value_previews
+        .get(&node.id)
+        .cloned()
+        .or_else(|| node.value.clone())
+        .unwrap_or_default();
+    let combo_options = super::more::combobox_options(node);
     let mut column = div().flex().flex_col().gap(px(theme.spacing.xs)).w_full();
     if let Some(header) = field_header(node, theme, &options) {
         column = column.child(header);
@@ -2519,7 +3108,10 @@ fn render_combobox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
         .border_color(border.to_hsla())
         .bg(theme.colors.canvas.to_gpui())
         .child(styled_text(
-            div().flex_1().truncate().child(SharedString::from(value)),
+            div()
+                .flex_1()
+                .truncate()
+                .child(SharedString::from(value.clone())),
             theme,
             TypeScale::Body,
             theme.colors.ink,
@@ -2536,12 +3128,12 @@ fn render_combobox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
         stateful = focus_mouse_binding(stateful, ctx.view.clone(), node.id.clone(), handle);
         let strong = theme.colors.strong;
         stateful = stateful.hover(move |style| style.border_color(strong.to_hsla()));
-        stateful = emit_click_listener(
-            stateful,
-            ctx,
-            node,
-            &[Action::SetValue, Action::Select, Action::Click],
-        );
+        let click_view = ctx.view.clone();
+        let click_id = node.id.clone();
+        stateful = stateful.cursor_pointer().on_click(move |_, _, cx| {
+            let id = click_id.clone();
+            click_view.update(cx, |view, cx| view.cycle_combobox(&id, cx));
+        });
     } else {
         stateful = stateful.opacity(0.55);
     }
@@ -2550,39 +3142,60 @@ fn render_combobox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
     }
     let stateful = probeable(stateful, ctx, &node.id);
     column = column.child(stateful);
-    // Options parsed from `Options: a, b, c` or children list.
-    let mut rendered_options = false;
-    if let Some(raw) = node.description.as_deref() {
-        if let Some(list) = raw.strip_prefix("Options:") {
-            let mut opts = div().flex().flex_col().gap(px(2.0)).w_full();
-            let mut any = false;
-            for option in list
-                .split(',')
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-            {
-                any = true;
-                opts = opts.child(
-                    div()
-                        .px(px(theme.spacing.sm))
-                        .py(px(4.0))
-                        .rounded(px(theme.radii.sm))
-                        .hover(|style| style.bg(theme.colors.hover.to_gpui()))
-                        .child(styled_text(
-                            div().child(SharedString::from(option.to_string())),
-                            theme,
-                            TypeScale::Small,
-                            theme.colors.ink_secondary,
-                        )),
-                );
+    // Options parsed from `Options: a, b, c` or children labels; selecting an
+    // option stores a local preview and reports value/action callbacks.
+    if !combo_options.is_empty() {
+        let mut opts = div().flex().flex_col().gap(px(2.0)).w_full();
+        for option in &combo_options {
+            let selected = *option == value;
+            let mut row = div()
+                .id(format!("{}::option::{option}", node.id))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(theme.spacing.sm))
+                .py(px(4.0))
+                .rounded(px(theme.radii.sm))
+                .bg(if selected {
+                    theme.colors.accent_soft.to_gpui()
+                } else {
+                    Color::TRANSPARENT.to_gpui()
+                })
+                .hover(|style| style.bg(theme.colors.hover.to_gpui()))
+                .child(styled_text(
+                    div().child(SharedString::from(option.clone())),
+                    theme,
+                    TypeScale::Small,
+                    if selected {
+                        theme.colors.ink
+                    } else {
+                        theme.colors.ink_secondary
+                    },
+                ));
+            if selected {
+                row = row.child(icons::icon_element(
+                    "check",
+                    12.0,
+                    theme.colors.accent_dot.to_hsla(),
+                ));
             }
-            if any {
-                column = column.child(opts);
-                rendered_options = true;
+            if enabled {
+                let option_view = ctx.view.clone();
+                let option_node = node.id.clone();
+                let option_text = option.clone();
+                row = row.cursor_pointer().on_click(move |_, _, cx| {
+                    let node_id = option_node.clone();
+                    let value = option_text.clone();
+                    option_view.update(cx, |view, cx| {
+                        view.select_combobox_option(&node_id, value, cx);
+                    });
+                });
             }
+            opts = opts.child(row);
         }
-    }
-    if !node.children.is_empty() && !rendered_options {
+        column = column.child(opts);
+    } else if !node.children.is_empty() {
         let children: Vec<AnyElement> = node
             .children
             .iter()
@@ -2820,7 +3433,7 @@ fn render_tab_panel_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement
 
 // ---- Editable inputs --------------------------------------------------------
 
-fn render_text_input_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
+pub(crate) fn render_text_input_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
     let options = field_options(node);
     if !focus::is_editable(node) {
@@ -3035,7 +3648,7 @@ fn render_textarea_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
     probeable(column, ctx, &node.id).into_any_element()
 }
 
-fn editor_surface(
+pub(crate) fn editor_surface(
     node: &Node,
     ctx: &mut RenderCtx<'_>,
     options: &crate::components::render::FieldOptions,
@@ -3818,6 +4431,16 @@ fn render_popup_layer(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .into_any_element()
 }
 
+fn submenu_items(node: &Node) -> Vec<&Node> {
+    if !matches!(node.role, Role::Button | Role::ListItem) {
+        return Vec::new();
+    }
+    node.children
+        .iter()
+        .filter(|child| child.role != Role::Tooltip)
+        .collect()
+}
+
 fn render_menu_panel(node: &Node, ctx: &mut RenderCtx<'_>, context: bool) -> Div {
     let theme = ctx.theme;
     let mut menu = div()
@@ -3838,18 +4461,150 @@ fn render_menu_panel(node: &Node, ctx: &mut RenderCtx<'_>, context: bool) -> Div
             theme.shadows.float.to_gpui()
         });
     if !node.children.is_empty() {
-        let children: Vec<AnyElement> = node
-            .children
-            .iter()
-            .map(|child| match child.role {
-                Role::Button => render_menu_item_stateful(child, ctx, false, false),
-                Role::ListItem => render_menu_static_item(child, ctx),
-                _ => render_node_stateful(child, ctx),
-            })
-            .collect();
+        let child_refs: Vec<&Node> = node.children.iter().collect();
+        let children = render_menu_children(&child_refs, ctx, context, 0);
         menu = menu.child(div().flex().flex_col().gap(px(2.0)).children(children));
     }
     menu
+}
+
+fn render_menu_children(
+    nodes: &[&Node],
+    ctx: &mut RenderCtx<'_>,
+    context: bool,
+    depth: usize,
+) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    for child in nodes {
+        let submenu = if depth < 3 {
+            submenu_items(child)
+        } else {
+            Vec::new()
+        };
+        if submenu.is_empty() {
+            out.push(match child.role {
+                Role::Button => render_menu_item_stateful(child, ctx, false, false),
+                Role::ListItem => render_menu_static_item(child, ctx),
+                _ => render_node_stateful(child, ctx),
+            });
+        } else {
+            out.push(render_submenu_entry(child, &submenu, ctx, context, depth));
+        }
+    }
+    out
+}
+
+fn render_submenu_entry(
+    node: &Node,
+    submenu: &[&Node],
+    ctx: &mut RenderCtx<'_>,
+    context: bool,
+    depth: usize,
+) -> AnyElement {
+    let theme = ctx.theme;
+    let enabled = node.state.enabled;
+    let open = ctx.state.submenu_open.as_deref() == Some(node.id.as_str())
+        || node.state.expanded == Some(true);
+    let meta = node.parse_props().free_text;
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(theme.spacing.md))
+        .px(px(theme.spacing.sm))
+        .py(px(6.0))
+        .rounded(px(theme.radii.sm))
+        .bg(if open {
+            theme.colors.accent_soft.to_gpui()
+        } else {
+            Color::TRANSPARENT.to_gpui()
+        })
+        .child(styled_text(
+            div().child(SharedString::from(node.label.clone())),
+            theme,
+            TypeScale::Small,
+            if enabled {
+                theme.colors.ink
+            } else {
+                theme.colors.ink_muted
+            },
+        ));
+    if !meta.is_empty() {
+        row = row.child(styled_text(
+            div().child(SharedString::from(meta)),
+            theme,
+            TypeScale::Caption,
+            theme.colors.ink_muted,
+        ));
+    }
+    row = row.child(styled_text(
+        div().child(SharedString::from("›")),
+        theme,
+        TypeScale::Caption,
+        theme.colors.ink_muted,
+    ));
+    let mut stateful = row.id(node.id.clone());
+    if enabled {
+        let hover = theme.colors.hover;
+        stateful = stateful
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover.to_gpui()));
+        let hover_view = ctx.view.clone();
+        let hover_id = node.id.clone();
+        stateful = stateful.on_hover(move |hovered, _, cx| {
+            if *hovered {
+                let id = hover_id.clone();
+                hover_view.update(cx, |view, cx| {
+                    view.set_submenu_open(Some(id), cx);
+                });
+            }
+        });
+        let click_view = ctx.view.clone();
+        let click_id = node.id.clone();
+        let is_open = open;
+        stateful = stateful.on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            let id = click_id.clone();
+            click_view.update(cx, |view, cx| {
+                if is_open {
+                    view.set_submenu_open(None, cx);
+                } else {
+                    view.set_submenu_open(Some(id), cx);
+                }
+            });
+        });
+    } else {
+        stateful = stateful.opacity(0.55);
+    }
+    let row_el = probeable(stateful, ctx, &node.id).into_any_element();
+    let mut wrapper = div().relative().w_full().child(row_el);
+    if open && enabled {
+        let nested = render_menu_children(submenu, ctx, context, depth + 1);
+        let panel = div()
+            .absolute()
+            .left(px(186.0))
+            .top(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .min_w(px(180.0))
+            .max_w(px(300.0))
+            .rounded(px(theme.radii.md))
+            .border_1()
+            .border_color(theme.colors.hairline.to_hsla())
+            .bg(theme.colors.canvas.to_gpui())
+            .p(px(4.0))
+            .shadow(if context {
+                theme.shadows.dialog.to_gpui()
+            } else {
+                theme.shadows.float.to_gpui()
+            })
+            .occlude()
+            .children(nested);
+        wrapper = wrapper.child(panel);
+    }
+    wrapper.into_any_element()
 }
 
 fn render_menu_static_item(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -4000,6 +4755,17 @@ fn render_popover_panel(node: &Node, ctx: &mut RenderCtx<'_>, hover: bool) -> An
                 .children(children),
         );
     }
+    if hover {
+        let hover_view = ctx.view.clone();
+        let hover_id = node.id.clone();
+        panel = panel.on_hover(move |hovered, window, cx| {
+            let hovered = *hovered;
+            let id = hover_id.clone();
+            hover_view.update(cx, |view, cx| {
+                view.hover_card_hover(&id, hovered, window, cx);
+            });
+        });
+    }
     let panel = with_focus_ring(panel, focused, theme);
     probeable(panel, ctx, &node.id).into_any_element()
 }
@@ -4083,6 +4849,13 @@ fn render_toast_card(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     } else {
         stateful = emit_click_listener(stateful, ctx, node, &[Action::Click]);
     }
+    let hover_view = ctx.view.clone();
+    let hover_id = node.id.clone();
+    stateful = stateful.on_hover(move |hovered, _, cx| {
+        let hovered = *hovered;
+        let id = hover_id.clone();
+        hover_view.update(cx, |view, cx| view.toast_hover(&id, hovered, cx));
+    });
     let probe = probeable(stateful, ctx, &node.id);
     let spec = MotionSpec::from_tokens(&theme.motion, MotionSpeed::Fast);
     probe

@@ -7,15 +7,21 @@
 //! applied by the current GPUI backend.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path};
 use std::rc::Rc;
 
 use gpui::{App, AppContext, Bounds, Size, Task, WindowBounds, WindowHandle, WindowOptions};
+use serde::{Deserialize, Serialize};
 use trel_core::SemanticTree;
 
 use crate::view::{RenderOptions, TrelView};
 
 /// Options for a Trel-managed window.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WindowConfig {
     pub title: Option<String>,
     pub width: f32,
@@ -30,6 +36,9 @@ pub struct WindowConfig {
     pub always_on_top: bool,
     /// Not supported by GPUI 0.3 `WindowOptions`; stored for forwards compatibility.
     pub skip_taskbar: bool,
+    /// Optional top-left position in logical pixels; `None` centers the window.
+    /// Note: OS-level z-order (always-on-top etc.) remains unsupported by GPUI 0.3.
+    pub position: Option<(f32, f32)>,
 }
 
 impl Default for WindowConfig {
@@ -46,6 +55,7 @@ impl Default for WindowConfig {
             show: true,
             always_on_top: false,
             skip_taskbar: false,
+            position: None,
         }
     }
 }
@@ -102,11 +112,25 @@ impl WindowConfig {
         self
     }
 
+    /// Sets an explicit top-left window position in logical pixels.
+    pub fn position(mut self, x: f32, y: f32) -> Self {
+        if x.is_finite() && y.is_finite() {
+            self.position = Some((x, y));
+        }
+        self
+    }
+
     /// Converts to GPUI window options (minimum size, bounds and behavior flags).
     pub fn to_gpui(&self, cx: &App) -> WindowOptions {
         let width = clamp_dimension(self.width, 960.0);
         let height = clamp_dimension(self.height, 640.0);
-        let bounds = Bounds::centered(None, Size::new(gpui::px(width), gpui::px(height)), cx);
+        let bounds = match self.position {
+            Some((x, y)) if x.is_finite() && y.is_finite() => Bounds::new(
+                gpui::point(gpui::px(x), gpui::px(y)),
+                Size::new(gpui::px(width), gpui::px(height)),
+            ),
+            _ => Bounds::centered(None, Size::new(gpui::px(width), gpui::px(height)), cx),
+        };
         let min_size = match (self.min_width, self.min_height) {
             (Some(min_w), Some(min_h)) => Some(Size::new(
                 gpui::px(clamp_dimension(min_w, 120.0)),
@@ -188,10 +212,279 @@ pub struct ManagedWindow {
     pub handle: WindowHandle<TrelView>,
 }
 
+/// Serializable state of one managed window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindowState {
+    pub label: String,
+    pub title: Option<String>,
+    pub config: WindowConfig,
+    /// Last observed top-left window position in logical pixels.
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl SavedWindowState {
+    /// Rebuilds a [`WindowConfig`] from persisted geometry, preserving the
+    /// original behavior flags and title.
+    pub fn to_window_config(&self) -> WindowConfig {
+        let mut config = self.config.clone();
+        if let Some(title) = self.title.clone().filter(|title| !title.is_empty()) {
+            config.title = Some(title);
+        }
+        config.width = clamp_dimension(self.width, 960.0);
+        config.height = clamp_dimension(self.height, 640.0);
+        if let (Some(x), Some(y)) = (self.x, self.y) {
+            if x.is_finite() && y.is_finite() {
+                config.position = Some((x, y));
+            }
+        }
+        config
+    }
+}
+
+/// Versioned JSON document persisted by [`WindowManager::save_state`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowManagerState {
+    pub version: u32,
+    pub windows: Vec<SavedWindowState>,
+}
+
+impl Default for WindowManagerState {
+    fn default() -> Self {
+        Self {
+            version: Self::CURRENT_VERSION,
+            windows: Vec::new(),
+        }
+    }
+}
+
+impl WindowManagerState {
+    pub const CURRENT_VERSION: u32 = 1;
+    /// Maximum number of persisted windows accepted on load.
+    pub const MAX_WINDOWS: usize = 64;
+    /// Maximum JSON document size accepted on load (bytes).
+    pub const MAX_BYTES: u64 = 256 * 1024;
+
+    /// Normalizes/clamps values to safe finite ranges and deduplicates labels
+    /// (first occurrence wins). Returns `Err` for unsupported versions or an
+    /// excessive window count.
+    pub fn normalize(self) -> Result<Self, String> {
+        if self.version != Self::CURRENT_VERSION {
+            return Err(format!(
+                "unsupported window state version {} (expected {})",
+                self.version,
+                Self::CURRENT_VERSION
+            ));
+        }
+        if self.windows.len() > Self::MAX_WINDOWS {
+            return Err(format!(
+                "window state has too many entries ({} > {})",
+                self.windows.len(),
+                Self::MAX_WINDOWS
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut windows = Vec::with_capacity(self.windows.len());
+        for mut entry in self.windows {
+            let label = entry.label.trim();
+            if label.is_empty() || label.len() > 128 || !seen.insert(label.to_string()) {
+                continue;
+            }
+            entry.label = label.to_string();
+            entry.title = entry
+                .title
+                .map(|title| title.chars().take(512).collect::<String>());
+            entry.width = clamp_dimension(entry.width, 960.0);
+            entry.height = clamp_dimension(entry.height, 640.0);
+            if entry.x.is_some_and(|x| !x.is_finite()) {
+                entry.x = None;
+            }
+            if entry.y.is_some_and(|y| !y.is_finite()) {
+                entry.y = None;
+            }
+            if entry.config.width.is_finite() {
+                entry.config.width = clamp_dimension(entry.config.width, 960.0);
+            } else {
+                entry.config.width = 960.0;
+            }
+            if entry.config.height.is_finite() {
+                entry.config.height = clamp_dimension(entry.config.height, 640.0);
+            } else {
+                entry.config.height = 640.0;
+            }
+            if let Some((x, y)) = entry.config.position {
+                if !x.is_finite() || !y.is_finite() {
+                    entry.config.position = None;
+                }
+            }
+            windows.push(entry);
+        }
+        Ok(Self {
+            version: Self::CURRENT_VERSION,
+            windows,
+        })
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    pub fn from_json(raw: &str) -> Result<Self, String> {
+        if raw.len() as u64 > Self::MAX_BYTES {
+            return Err("window state file is too large".to_string());
+        }
+        let parsed: Self =
+            serde_json::from_str(raw).map_err(|error| format!("invalid window state: {error}"))?;
+        parsed.normalize()
+    }
+
+    /// Saves the state as JSON to `path` using an atomic same-directory
+    /// rewrite. Paths containing `..`, directories, symlinks or missing file
+    /// names are rejected.
+    pub fn save_to_path(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let path = path.as_ref();
+        validate_state_path(path)?;
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid state path"))?;
+        let json = self.to_json();
+        if json.len() as u64 > Self::MAX_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "window state exceeds size limit",
+            ));
+        }
+        let mut temp = None;
+        for attempt in 0..16u32 {
+            let candidate =
+                parent.join(format!(".{file_name}.{}.{attempt}.tmp", std::process::id()));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    temp = Some((candidate, file));
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        let (temp_path, mut file) = temp.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "could not allocate temporary state file",
+            )
+        })?;
+        if let Err(error) = file
+            .write_all(json.as_bytes())
+            .and_then(|_| file.sync_all())
+        {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
+        drop(file);
+        if let Err(error) = fs::rename(&temp_path, path) {
+            // Windows may refuse replacing an existing file depending on share
+            // modes; retry once after removing the validated regular file.
+            if path.exists() && !path.is_dir() {
+                let _ = fs::remove_file(path);
+                if let Err(retry) = fs::rename(&temp_path, path) {
+                    let _ = fs::remove_file(&temp_path);
+                    return Err(if retry.kind() == io::ErrorKind::AlreadyExists {
+                        error
+                    } else {
+                        retry
+                    });
+                }
+            } else {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Loads and validates a state JSON file, enforcing a 256 KiB size cap
+    /// and rejecting symlinks / non-regular files.
+    pub fn load_from_path(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref();
+        validate_state_path(path)?;
+        let metadata = fs::metadata(path)?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "window state path is not a regular file",
+            ));
+        }
+        if metadata.len() > Self::MAX_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "window state file exceeds size limit",
+            ));
+        }
+        let file = fs::File::open(path)?;
+        let mut raw = String::new();
+        file.take(Self::MAX_BYTES + 1).read_to_string(&mut raw)?;
+        if raw.len() as u64 > Self::MAX_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "window state file exceeds size limit",
+            ));
+        }
+        Self::from_json(&raw).map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))
+    }
+}
+
+/// Validates a state file path: non-empty, has a file name, contains no parent
+/// directory (`..`) components, is not a directory, and refuses symlinks.
+pub fn validate_state_path(path: &Path) -> io::Result<()> {
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "window state path must name a file",
+        ));
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "window state path must not contain '..'",
+        ));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "window state path must not be a symlink",
+                ));
+            }
+            if metadata.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "window state path must not be a directory",
+                ));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
 /// Tracks windows opened through a [`WindowManager`].
 #[derive(Clone, Default)]
 pub struct WindowManager {
     windows: Rc<RefCell<Vec<ManagedWindow>>>,
+    configs: Rc<RefCell<HashMap<String, WindowConfig>>>,
 }
 
 impl WindowManager {
@@ -235,21 +528,23 @@ impl WindowManager {
     ) -> Task<gpui::Result<WindowHandle<TrelView>>> {
         let label = label.into();
         let windows = self.windows.clone();
+        let configs = self.configs.clone();
         let config_for_task = config.clone();
         let task = open_window_with_config(cx, tree, options, &config);
         cx.spawn(async move |_| {
             let handle = task.await?;
-            let mut list = windows.borrow_mut();
-            if let Some(existing) = list.iter_mut().find(|managed| managed.label == label) {
-                existing.handle = handle;
-            } else {
-                list.push(ManagedWindow {
-                    label: label.clone(),
-                    handle,
-                });
+            {
+                let mut list = windows.borrow_mut();
+                if let Some(existing) = list.iter_mut().find(|managed| managed.label == label) {
+                    existing.handle = handle;
+                } else {
+                    list.push(ManagedWindow {
+                        label: label.clone(),
+                        handle,
+                    });
+                }
             }
-            drop(list);
-            let _ = config_for_task;
+            configs.borrow_mut().insert(label.clone(), config_for_task);
             Ok(handle)
         })
     }
@@ -265,6 +560,7 @@ impl WindowManager {
         self.windows
             .borrow_mut()
             .retain(|managed| managed.label != label);
+        self.configs.borrow_mut().remove(label);
         closed
     }
 
@@ -313,7 +609,66 @@ impl WindowManager {
         self.windows
             .borrow_mut()
             .retain(|managed| managed.label != label);
+        self.configs.borrow_mut().remove(label);
         self.len() != before
+    }
+
+    /// Captures the live bounds/title of all tracked windows into a persisted
+    /// state document and writes it to `path`.
+    pub fn save_state(
+        &self,
+        cx: &mut App,
+        path: impl AsRef<Path>,
+    ) -> io::Result<WindowManagerState> {
+        let windows = self.windows();
+        let configs = self.configs.borrow().clone();
+        let mut entries = Vec::with_capacity(windows.len());
+        for window in &windows {
+            let config = configs.get(&window.label).cloned().unwrap_or_default();
+            let (live_title, bounds) = window
+                .handle
+                .update(cx, |_, window, _| {
+                    (window.window_title(), window.window_bounds())
+                })
+                .map_err(|error| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("window `{}` is no longer available: {error}", window.label),
+                    )
+                })?;
+            let rect = match bounds {
+                WindowBounds::Windowed(bounds)
+                | WindowBounds::Maximized(bounds)
+                | WindowBounds::Fullscreen(bounds) => bounds,
+            };
+            let title = if live_title.trim().is_empty() {
+                config.title.clone()
+            } else {
+                Some(live_title)
+            };
+            entries.push(SavedWindowState {
+                label: window.label.clone(),
+                title,
+                config,
+                x: Some(rect.origin.x.as_f32()),
+                y: Some(rect.origin.y.as_f32()),
+                width: rect.size.width.as_f32(),
+                height: rect.size.height.as_f32(),
+            });
+        }
+        let state = WindowManagerState {
+            version: WindowManagerState::CURRENT_VERSION,
+            windows: entries,
+        }
+        .normalize()
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
+        state.save_to_path(path.as_ref())?;
+        Ok(state)
+    }
+
+    /// Loads and validates a previously saved window state document.
+    pub fn load_state(path: impl AsRef<Path>) -> io::Result<WindowManagerState> {
+        WindowManagerState::load_from_path(path)
     }
 }
 
@@ -404,5 +759,104 @@ mod tests {
         });
         assert!(manager.is_empty());
         assert!(manager.handle("tools").is_none());
+    }
+
+    #[gpui::test]
+    fn manager_saves_and_loads_window_state_safely(cx: &mut gpui::TestAppContext) {
+        let manager = WindowManager::new();
+        let tree = SemanticTree::new(Node::new("win", Role::Window, "Tools"));
+        cx.update(|cx| {
+            manager
+                .open(
+                    cx,
+                    "tools",
+                    tree,
+                    RenderOptions::default(),
+                    WindowConfig::default()
+                        .title("Tools")
+                        .size(720.0, 480.0)
+                        .position(120.0, 80.0)
+                        .min_size(320.0, 240.0),
+                )
+                .detach();
+        });
+        cx.run_until_parked();
+
+        let dir = std::env::temp_dir().join(format!(
+            "trel-window-state-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("windows.json");
+        let saved = cx
+            .update(|cx| manager.save_state(cx, &path))
+            .expect("save state");
+        assert_eq!(saved.version, WindowManagerState::CURRENT_VERSION);
+        assert_eq!(saved.windows.len(), 1);
+        let entry = &saved.windows[0];
+        assert_eq!(entry.label, "tools");
+        assert_eq!(entry.title.as_deref(), Some("Tools"));
+        assert_eq!(entry.width, 720.0);
+        assert_eq!(entry.height, 480.0);
+        let restored = entry.to_window_config();
+        assert_eq!(restored.position, Some((120.0, 80.0)));
+        assert_eq!(restored.min_width, Some(320.0));
+
+        let loaded = WindowManager::load_state(&path).expect("load state");
+        assert_eq!(loaded, saved);
+        assert_eq!(
+            loaded.windows[0].to_window_config().title.as_deref(),
+            Some("Tools")
+        );
+
+        // Symlink/traversal and malformed/oversized documents are rejected.
+        assert!(validate_state_path(Path::new("")).is_err());
+        assert!(validate_state_path(Path::new("../escape.json")).is_err());
+        assert!(validate_state_path(&dir).is_err());
+        let bad = dir.join("bad.json");
+        fs::write(&bad, "{not json").unwrap();
+        assert!(WindowManager::load_state(&bad).is_err());
+        let future = dir.join("future.json");
+        fs::write(&future, r#"{"version":99,"windows":[]}"#).unwrap();
+        assert!(WindowManager::load_state(&future).is_err());
+        let duplicate = WindowManagerState {
+            version: 1,
+            windows: vec![
+                SavedWindowState {
+                    label: "a".into(),
+                    title: None,
+                    config: WindowConfig::default(),
+                    x: None,
+                    y: None,
+                    width: f32::NAN,
+                    height: 500.0,
+                },
+                SavedWindowState {
+                    label: "a".into(),
+                    title: None,
+                    config: WindowConfig::default(),
+                    x: None,
+                    y: None,
+                    width: 300.0,
+                    height: 200.0,
+                },
+                SavedWindowState {
+                    label: " ".into(),
+                    title: None,
+                    config: WindowConfig::default(),
+                    x: None,
+                    y: None,
+                    width: 300.0,
+                    height: 200.0,
+                },
+            ],
+        }
+        .normalize()
+        .expect("normalized");
+        assert_eq!(duplicate.windows.len(), 1);
+        assert!(duplicate.windows[0].width.is_finite());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

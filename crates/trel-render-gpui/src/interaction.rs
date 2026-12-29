@@ -7,6 +7,8 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 /// A caret or selection in UTF-8 byte offsets.
 ///
 /// `anchor` is the fixed end and `head` is the moving caret. When they are
@@ -403,14 +405,14 @@ impl EditBuffer {
         Some(range)
     }
 
-    /// Backspace: delete the selection, or the previous grapheme-ish char.
+    /// Backspace: delete the selection, or the previous grapheme cluster.
     pub fn backspace(&mut self, max_chars: Option<u32>) -> bool {
         let range = self.selection.range();
         if range.is_empty() {
             if range.start == 0 {
                 return false;
             }
-            let prev = char_prev(&self.text, range.start);
+            let prev = grapheme_prev(&self.text, range.start);
             self.push_undo();
             let new = self.replace_raw(prev..range.start, "", max_chars);
             self.selection.collapse(new.start);
@@ -439,7 +441,7 @@ impl EditBuffer {
         if range.start >= self.text.len() {
             return false;
         }
-        let next = char_next(&self.text, range.start);
+        let next = grapheme_next(&self.text, range.start);
         self.push_undo();
         let before = self.text.clone();
         self.replace_raw(range.start..next, "", max_chars);
@@ -465,8 +467,8 @@ impl EditBuffer {
         }
         let current = self.selection.head;
         let next = match (forward, by_word) {
-            (true, false) => char_next(&self.text, current),
-            (false, false) => char_prev(&self.text, current),
+            (true, false) => grapheme_next(&self.text, current),
+            (false, false) => grapheme_prev(&self.text, current),
             (true, true) => word_next(&self.text, current),
             (false, true) => word_prev(&self.text, current),
         };
@@ -578,6 +580,7 @@ pub fn is_word_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
+/// Previous Unicode scalar value boundary.
 pub fn char_prev(text: &str, byte: usize) -> usize {
     let byte = clamp_to_char_boundary(text, byte);
     if byte == 0 {
@@ -590,6 +593,7 @@ pub fn char_prev(text: &str, byte: usize) -> usize {
     index
 }
 
+/// Next Unicode scalar value boundary.
 pub fn char_next(text: &str, byte: usize) -> usize {
     let byte = clamp_to_char_boundary(text, byte);
     if byte >= text.len() {
@@ -599,10 +603,37 @@ pub fn char_next(text: &str, byte: usize) -> usize {
     byte + ch.len_utf8()
 }
 
+/// Previous extended grapheme cluster boundary (UAX #29 via
+/// `unicode-segmentation`). Combines marks, ZWJ emoji and flags stay intact.
+pub fn grapheme_prev(text: &str, byte: usize) -> usize {
+    let byte = clamp_to_char_boundary(text, byte);
+    if byte == 0 {
+        return 0;
+    }
+    text[..byte]
+        .grapheme_indices(true)
+        .next_back()
+        .map(|(index, _)| index)
+        .unwrap_or(0)
+}
+
+/// Next extended grapheme cluster boundary.
+pub fn grapheme_next(text: &str, byte: usize) -> usize {
+    let byte = clamp_to_char_boundary(text, byte);
+    if byte >= text.len() {
+        return text.len();
+    }
+    text[byte..]
+        .graphemes(true)
+        .next()
+        .map(|grapheme| byte + grapheme.len())
+        .unwrap_or(text.len())
+}
+
 pub fn word_prev(text: &str, byte: usize) -> usize {
     let mut index = clamp_to_char_boundary(text, byte);
     while index > 0 {
-        let prev = char_prev(text, index);
+        let prev = grapheme_prev(text, index);
         let ch = text[prev..index].chars().next().unwrap_or(' ');
         if is_word_char(ch) {
             break;
@@ -610,7 +641,7 @@ pub fn word_prev(text: &str, byte: usize) -> usize {
         index = prev;
     }
     while index > 0 {
-        let prev = char_prev(text, index);
+        let prev = grapheme_prev(text, index);
         let ch = text[prev..index].chars().next().unwrap_or(' ');
         if !is_word_char(ch) {
             break;
@@ -627,14 +658,14 @@ pub fn word_next(text: &str, byte: usize) -> usize {
         if is_word_char(ch) {
             break;
         }
-        index += ch.len_utf8();
+        index = grapheme_next(text, index);
     }
     while index < text.len() {
         let ch = text[index..].chars().next().unwrap_or(' ');
         if !is_word_char(ch) {
             break;
         }
-        index += ch.len_utf8();
+        index = grapheme_next(text, index);
     }
     index
 }
@@ -965,5 +996,42 @@ mod tests {
         assert!(!buffer.sync_external("xyz"));
         assert_eq!(buffer.text, "xyz");
         assert_eq!(buffer.selection, TextSelection::caret(3));
+    }
+
+    #[test]
+    fn grapheme_movement_and_deletion_keep_clusters_intact() {
+        // e + combining acute accent is one grapheme cluster.
+        let combined = "e\u{301}x";
+        assert_eq!(grapheme_next(combined, 0), 3);
+        assert_eq!(grapheme_prev(combined, 3), 0);
+        assert_eq!(grapheme_prev(combined, 4), 3);
+        let mut buffer = EditBuffer::new(combined);
+        buffer.move_left(false, false);
+        assert_eq!(buffer.selection.head, 3);
+        assert!(buffer.backspace(None));
+        assert_eq!(buffer.text, "x");
+        assert_eq!(buffer.selection.head, 0);
+        assert!(buffer.delete(None));
+        assert_eq!(buffer.text, "");
+
+        // ZWJ family emoji and regional-indicator flag stay one cluster.
+        let family = "👨‍👩‍👧‍👦";
+        let flag = "🇨🇳";
+        let text = format!("a{family}{flag}b");
+        let after_a = 1;
+        let after_family = after_a + family.len();
+        let after_flag = after_family + flag.len();
+        assert_eq!(grapheme_next(&text, after_a), after_family);
+        assert_eq!(grapheme_next(&text, after_family), after_flag);
+        assert_eq!(grapheme_prev(&text, after_flag), after_family);
+        assert_eq!(grapheme_prev(&text, after_family), after_a);
+
+        let mut buffer = EditBuffer::new(text);
+        buffer.move_left(false, false);
+        assert_eq!(buffer.selection.head, after_flag);
+        buffer.move_left(false, false);
+        assert_eq!(buffer.selection.head, after_family);
+        buffer.backspace(None);
+        assert_eq!(buffer.text, format!("a{flag}b"));
     }
 }

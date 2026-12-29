@@ -5,10 +5,12 @@ use std::rc::Rc;
 use gpui::{div, prelude::*, px, relative, AnyElement, Div, SharedString, Stateful};
 use trel_core::{Action, Node, Role};
 
+use crate::animation::{interaction_graph, InteractionKind, InteractionTarget};
 use crate::components::dispatch::RenderKind;
+use crate::components::more::apply_box_constraints;
 use crate::icons;
 use crate::layout::{self, Align};
-use crate::text::TypeScale;
+use crate::text::{self, TypeScale};
 use crate::theme::{Color, ResolvedTheme};
 
 /// Host callback invoked when a declared action is triggered in the UI.
@@ -95,9 +97,41 @@ pub fn render_node(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         RenderKind::Search => render_text_input(node, ctx),
         RenderKind::MultiSelect => super::extra::render_multi_select(node, ctx),
         RenderKind::SegmentedButton => super::extra::render_segmented_button(node, ctx),
-        RenderKind::DatePicker => super::extra::render_date_picker(node, ctx),
+        RenderKind::DatePicker | RenderKind::Calendar => {
+            super::extra::render_date_picker(node, ctx)
+        }
         RenderKind::TimePicker => super::extra::render_time_picker(node, ctx),
         RenderKind::Pagination => super::extra::render_pagination(node, ctx),
+        RenderKind::Scrollbar => super::more::render_scrollbar(node, ctx),
+        RenderKind::Positioned => super::more::render_positioned(node, ctx),
+        RenderKind::NumberInput => render_text_input(node, ctx),
+        RenderKind::LoadingOverlay => super::more::render_loading_overlay(node, ctx),
+        RenderKind::ExpansionTile => super::more::render_expansion_tile(node, ctx),
+        RenderKind::Breadcrumb => super::more::render_breadcrumb(node, ctx),
+        RenderKind::TreeView => super::more::tree_view_static(node, ctx),
+        RenderKind::Stepper => super::more::render_stepper(node, ctx),
+        RenderKind::Chip => super::more::render_chip(node, ctx),
+        RenderKind::Upload => super::more::render_upload(node, ctx),
+        RenderKind::ColorPicker => super::more::render_color_picker(node, ctx),
+        RenderKind::Rating => super::more::render_rating(node, ctx),
+        RenderKind::TagInput => super::more::render_tag_input(node, ctx),
+        RenderKind::MaskedInput => super::more::render_masked_input(node, ctx),
+        RenderKind::OtpInput => super::more::render_otp_input(node, ctx),
+        RenderKind::Timeline => super::more::render_timeline(node, ctx),
+        RenderKind::Carousel => super::more::render_carousel(node, ctx),
+        RenderKind::Statistic => super::more::render_statistic(node, ctx),
+        RenderKind::Chart => super::more::render_chart(node, ctx),
+        RenderKind::Heatmap => super::more::render_heatmap(node, ctx),
+        RenderKind::RefreshIndicator => super::more::render_refresh_indicator(node, ctx),
+        RenderKind::AppBar => super::more::render_app_bar(node, ctx),
+        RenderKind::NavigationBar => super::more::render_navigation_bar(node, ctx),
+        RenderKind::NavigationRail => super::more::render_navigation_rail(node, ctx),
+        RenderKind::NavigationDrawer => super::more::render_navigation_drawer(node, ctx),
+        RenderKind::Scaffold => super::more::render_scaffold(node, ctx),
+        RenderKind::Map => super::more::render_map(node, ctx),
+        RenderKind::WebView => super::more::render_webview(node, ctx),
+        RenderKind::Video => super::more::render_video(node, ctx),
+        RenderKind::Canvas => super::more::render_canvas(node, ctx),
         RenderKind::Fallback => render_fallback(node, ctx),
     }
 }
@@ -254,44 +288,53 @@ fn render_window(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_screen(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .max_w(px(1120.0))
-        .self_center()
-        .gap(px(theme.spacing.lg))
-        .p(px(theme.spacing.xl))
-        .children(render_children(node, ctx))
-        .into_any_element()
+    apply_box_constraints(
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(1120.0))
+            .self_center()
+            .gap(px(theme.spacing.lg))
+            .p(px(theme.spacing.xl))
+            .children(render_children(node, ctx)),
+        node,
+    )
+    .into_any_element()
 }
 
 fn render_toolbar(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(theme.spacing.sm))
-        .w_full()
-        .px(px(theme.spacing.md))
-        .py(px(theme.spacing.sm))
-        .bg(theme.colors.subtle.to_gpui())
-        .border_b_1()
-        .border_color(theme.colors.hairline.to_hsla())
-        .children(render_children(node, ctx))
-        .into_any_element()
+    apply_box_constraints(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme.spacing.sm))
+            .w_full()
+            .px(px(theme.spacing.md))
+            .py(px(theme.spacing.sm))
+            .bg(theme.colors.subtle.to_gpui())
+            .border_b_1()
+            .border_color(theme.colors.hairline.to_hsla())
+            .children(render_children(node, ctx)),
+        node,
+    )
+    .into_any_element()
 }
 
 fn render_row(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(theme.spacing.sm))
-        .children(render_children(node, ctx))
-        .into_any_element()
+    apply_box_constraints(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme.spacing.sm))
+            .children(render_children(node, ctx)),
+        node,
+    )
+    .into_any_element()
 }
 
 fn render_stack(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
@@ -309,20 +352,21 @@ fn render_stack(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         Align::Center => element.justify_center(),
         Align::End => element.justify_end(),
     };
-    element
-        .children(render_children(node, ctx))
-        .into_any_element()
+    apply_box_constraints(element.children(render_children(node, ctx)), node).into_any_element()
 }
 
 fn render_grid(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let spec = layout::grid_spec(node);
-    div()
-        .grid()
-        .grid_cols(spec.cols)
-        .gap(px(spec.gap as f32))
-        .w_full()
-        .children(render_children(node, ctx))
-        .into_any_element()
+    apply_box_constraints(
+        div()
+            .grid()
+            .grid_cols(spec.cols)
+            .gap(px(spec.gap as f32))
+            .w_full()
+            .children(render_children(node, ctx)),
+        node,
+    )
+    .into_any_element()
 }
 
 fn render_wrap(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
@@ -334,23 +378,24 @@ fn render_wrap(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         Align::End => element.items_end(),
         Align::Stretch => element.items_stretch(),
     };
-    element
-        .children(render_children(node, ctx))
-        .into_any_element()
+    apply_box_constraints(element.children(render_children(node, ctx)), node).into_any_element()
 }
 
 fn render_padding(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let spec = layout::padding_spec(node);
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .pt(px(spec.top))
-        .pr(px(spec.right))
-        .pb(px(spec.bottom))
-        .pl(px(spec.left))
-        .children(render_children(node, ctx))
-        .into_any_element()
+    apply_box_constraints(
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .pt(px(spec.top))
+            .pr(px(spec.right))
+            .pb(px(spec.bottom))
+            .pl(px(spec.left))
+            .children(render_children(node, ctx)),
+        node,
+    )
+    .into_any_element()
 }
 
 fn render_spacer() -> AnyElement {
@@ -364,9 +409,11 @@ fn render_spacer() -> AnyElement {
 fn render_scroll(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let spec = layout::scroll_spec(node);
+    let show_scrollbar = layout::scrollbar_visible(node);
     if spec.horizontal {
         let mut outer = div()
             .id(node.id.clone())
+            .relative()
             .flex()
             .flex_col()
             .w_full()
@@ -379,9 +426,20 @@ fn render_scroll(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
             .flex_row()
             .gap(px(theme.spacing.sm))
             .children(render_children(node, ctx));
-        outer.child(inner).into_any_element()
+        let mut outer = outer.child(inner);
+        if show_scrollbar {
+            outer = outer.child(
+                div()
+                    .h(px(4.0))
+                    .w(relative(0.35))
+                    .rounded_full()
+                    .bg(theme.colors.strong.to_gpui()),
+            );
+        }
+        apply_box_constraints(outer, node).into_any_element()
     } else {
         let mut outer = div()
+            .relative()
             .id(node.id.clone())
             .flex()
             .flex_col()
@@ -390,9 +448,20 @@ fn render_scroll(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         if let Some(max_height) = spec.max_height {
             outer = outer.max_h(px(max_height));
         }
-        outer
-            .children(render_children(node, ctx))
-            .into_any_element()
+        let mut outer = outer.children(render_children(node, ctx));
+        if show_scrollbar {
+            outer = outer.child(
+                div()
+                    .absolute()
+                    .right(px(1.0))
+                    .top(relative(0.1))
+                    .w(px(4.0))
+                    .h(relative(0.3))
+                    .rounded_full()
+                    .bg(theme.colors.strong.to_gpui()),
+            );
+        }
+        apply_box_constraints(outer, node).into_any_element()
     }
 }
 
@@ -419,13 +488,37 @@ fn render_separator(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_text(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    styled_text(
-        div().child(SharedString::from(join_label_value(node))),
+    let tokens = node.parse_props();
+    let mut content = join_label_value(node);
+    let limit = tokens
+        .get("ellipsis")
+        .or_else(|| tokens.get("max-chars"))
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|limit| *limit > 0);
+    if let Some(limit) = limit {
+        content = text::ellipsize(&content, limit);
+    }
+    let link =
+        tokens.has_flag("link") || tokens.get("href").is_some() || tokens.get("url").is_some();
+    let truncate = tokens.has_flag("truncate") || tokens.has_flag("ellipsis") || limit.is_some();
+    let mut content_el = div().child(SharedString::from(content));
+    if truncate {
+        content_el = content_el.truncate();
+    }
+    if link {
+        content_el = content_el.underline();
+    }
+    let element = styled_text(
+        content_el,
         theme,
         TypeScale::Body,
-        theme.colors.ink,
-    )
-    .into_any_element()
+        if link {
+            theme.colors.accent_dot
+        } else {
+            theme.colors.ink
+        },
+    );
+    apply_box_constraints(element, node).into_any_element()
 }
 
 fn render_heading(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
@@ -480,21 +573,18 @@ fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let enabled = node.state.enabled;
     let busy = node.state.busy;
     let selected = node.state.selected;
-    let (bg, fg, border, hover) = if primary || selected {
-        (
-            theme.colors.btn_bg,
-            theme.colors.btn_ink,
-            theme.colors.btn_bg,
-            theme.colors.btn_hover,
-        )
-    } else {
-        (
-            theme.colors.canvas,
-            theme.colors.ink,
-            theme.colors.hairline,
-            theme.colors.hover,
-        )
-    };
+    let graph = interaction_graph(
+        theme,
+        if primary || selected {
+            InteractionKind::Primary
+        } else {
+            InteractionKind::Secondary
+        },
+    );
+    let normal = graph.normal();
+    let hover = graph.colors(InteractionTarget::Hover);
+    let press = graph.colors(InteractionTarget::Press);
+    let (bg, fg, border) = (normal.background, normal.foreground, normal.border);
     let (pad_x, pad_y, scale) = if small {
         (theme.spacing.sm, 4.0, TypeScale::Small)
     } else {
@@ -535,8 +625,13 @@ fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     }
     let mut stateful = element.id(node.id.clone());
     if enabled && !busy {
-        stateful = hoverable(stateful, true, hover);
-        stateful = pressable(stateful, true, hover);
+        stateful = stateful
+            .hover(move |style| {
+                style
+                    .bg(hover.background.to_gpui())
+                    .border_color(hover.border.to_hsla())
+            })
+            .active(move |style| style.bg(press.background.to_gpui()));
         stateful = attach_click(stateful, node, ctx, &[Action::Click]);
     } else {
         stateful = stateful.opacity(0.55);
@@ -654,13 +749,35 @@ pub(crate) struct FieldOptions {
 
 pub(crate) fn field_options(node: &Node) -> FieldOptions {
     let props = node.parse_props();
+    let mut hint = props.free_text.clone();
+    let mut max_length = props.u32("maxlength");
+    let mut mono = props.has_flag("mono");
+    match node.role {
+        Role::MaskedInput => {
+            hint = super::more::masked_mask(node);
+            if max_length.is_none() {
+                max_length = Some(super::more::masked_capacity(&hint));
+            }
+            mono = true;
+        }
+        Role::OtpInput => {
+            if max_length.is_none() {
+                max_length = Some(super::more::otp_length(node) as u32);
+            }
+            mono = true;
+        }
+        Role::NumberInput => {
+            mono = mono || props.has_flag("mono");
+        }
+        _ => {}
+    }
     FieldOptions {
-        hint: props.free_text.clone(),
+        hint,
         password: props.has_flag("password"),
         clear: props.has_flag("clear"),
-        mono: props.has_flag("mono"),
+        mono,
         counter: props.has_flag("counter"),
-        max_length: props.u32("maxlength"),
+        max_length,
         prefix: props
             .get("prefix")
             .filter(|value| !value.is_empty())
@@ -741,7 +858,7 @@ pub(crate) fn field_error(theme: &ResolvedTheme, node: &Node) -> Option<Div> {
     })
 }
 
-fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+pub(crate) fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let options = field_options(node);
     let enabled = node.state.enabled;

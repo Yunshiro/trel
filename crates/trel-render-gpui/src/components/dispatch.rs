@@ -72,6 +72,37 @@ pub enum RenderKind {
     DatePicker,
     TimePicker,
     Pagination,
+    Scrollbar,
+    Positioned,
+    NumberInput,
+    LoadingOverlay,
+    ExpansionTile,
+    Breadcrumb,
+    TreeView,
+    Stepper,
+    Chip,
+    Upload,
+    ColorPicker,
+    Rating,
+    TagInput,
+    MaskedInput,
+    OtpInput,
+    Timeline,
+    Carousel,
+    Calendar,
+    Statistic,
+    Chart,
+    Heatmap,
+    RefreshIndicator,
+    AppBar,
+    NavigationBar,
+    NavigationRail,
+    NavigationDrawer,
+    Scaffold,
+    Map,
+    WebView,
+    Video,
+    Canvas,
     /// Graceful generic container for roles without a native renderer yet.
     Fallback,
 }
@@ -141,6 +172,37 @@ pub const SUPPORTED_ROLES: &[Role] = &[
     Role::DatePicker,
     Role::TimePicker,
     Role::Pagination,
+    Role::Scrollbar,
+    Role::Positioned,
+    Role::NumberInput,
+    Role::LoadingOverlay,
+    Role::ExpansionTile,
+    Role::Breadcrumb,
+    Role::TreeView,
+    Role::Stepper,
+    Role::Chip,
+    Role::Upload,
+    Role::ColorPicker,
+    Role::Rating,
+    Role::TagInput,
+    Role::MaskedInput,
+    Role::OtpInput,
+    Role::Timeline,
+    Role::Carousel,
+    Role::Calendar,
+    Role::Statistic,
+    Role::Chart,
+    Role::Heatmap,
+    Role::RefreshIndicator,
+    Role::AppBar,
+    Role::NavigationBar,
+    Role::NavigationRail,
+    Role::NavigationDrawer,
+    Role::Scaffold,
+    Role::Map,
+    Role::WebView,
+    Role::Video,
+    Role::Canvas,
 ];
 
 impl RenderKind {
@@ -210,7 +272,37 @@ impl RenderKind {
             Role::DatePicker => RenderKind::DatePicker,
             Role::TimePicker => RenderKind::TimePicker,
             Role::Pagination => RenderKind::Pagination,
-            _ => RenderKind::Fallback,
+            Role::Scrollbar => RenderKind::Scrollbar,
+            Role::Positioned => RenderKind::Positioned,
+            Role::NumberInput => RenderKind::NumberInput,
+            Role::LoadingOverlay => RenderKind::LoadingOverlay,
+            Role::ExpansionTile => RenderKind::ExpansionTile,
+            Role::Breadcrumb => RenderKind::Breadcrumb,
+            Role::TreeView => RenderKind::TreeView,
+            Role::Stepper => RenderKind::Stepper,
+            Role::Chip => RenderKind::Chip,
+            Role::Upload => RenderKind::Upload,
+            Role::ColorPicker => RenderKind::ColorPicker,
+            Role::Rating => RenderKind::Rating,
+            Role::TagInput => RenderKind::TagInput,
+            Role::MaskedInput => RenderKind::MaskedInput,
+            Role::OtpInput => RenderKind::OtpInput,
+            Role::Timeline => RenderKind::Timeline,
+            Role::Carousel => RenderKind::Carousel,
+            Role::Calendar => RenderKind::Calendar,
+            Role::Statistic => RenderKind::Statistic,
+            Role::Chart => RenderKind::Chart,
+            Role::Heatmap => RenderKind::Heatmap,
+            Role::RefreshIndicator => RenderKind::RefreshIndicator,
+            Role::AppBar => RenderKind::AppBar,
+            Role::NavigationBar => RenderKind::NavigationBar,
+            Role::NavigationRail => RenderKind::NavigationRail,
+            Role::NavigationDrawer => RenderKind::NavigationDrawer,
+            Role::Scaffold => RenderKind::Scaffold,
+            Role::Map => RenderKind::Map,
+            Role::WebView => RenderKind::WebView,
+            Role::Video => RenderKind::Video,
+            Role::Canvas => RenderKind::Canvas,
         }
     }
 
@@ -285,6 +377,37 @@ impl RenderKind {
             RenderKind::DatePicker => "date_picker",
             RenderKind::TimePicker => "time_picker",
             RenderKind::Pagination => "pagination",
+            RenderKind::Scrollbar => "scrollbar",
+            RenderKind::Positioned => "positioned",
+            RenderKind::NumberInput => "number_input",
+            RenderKind::LoadingOverlay => "loading_overlay",
+            RenderKind::ExpansionTile => "expansion_tile",
+            RenderKind::Breadcrumb => "breadcrumb",
+            RenderKind::TreeView => "tree_view",
+            RenderKind::Stepper => "stepper",
+            RenderKind::Chip => "chip",
+            RenderKind::Upload => "upload",
+            RenderKind::ColorPicker => "color_picker",
+            RenderKind::Rating => "rating",
+            RenderKind::TagInput => "tag_input",
+            RenderKind::MaskedInput => "masked_input",
+            RenderKind::OtpInput => "otp_input",
+            RenderKind::Timeline => "timeline",
+            RenderKind::Carousel => "carousel",
+            RenderKind::Calendar => "calendar",
+            RenderKind::Statistic => "statistic",
+            RenderKind::Chart => "chart",
+            RenderKind::Heatmap => "heatmap",
+            RenderKind::RefreshIndicator => "refresh_indicator",
+            RenderKind::AppBar => "app_bar",
+            RenderKind::NavigationBar => "navigation_bar",
+            RenderKind::NavigationRail => "navigation_rail",
+            RenderKind::NavigationDrawer => "navigation_drawer",
+            RenderKind::Scaffold => "scaffold",
+            RenderKind::Map => "map",
+            RenderKind::WebView => "web_view",
+            RenderKind::Video => "video",
+            RenderKind::Canvas => "canvas",
             RenderKind::Fallback => "fallback",
         }
     }
@@ -318,70 +441,7 @@ mod tests {
 
     #[test]
     fn core_roles_are_supported() {
-        let required = [
-            Role::Window,
-            Role::Screen,
-            Role::Toolbar,
-            Role::Row,
-            Role::Stack,
-            Role::Grid,
-            Role::Wrap,
-            Role::Padding,
-            Role::Spacer,
-            Role::Scroll,
-            Role::Separator,
-            Role::Text,
-            Role::Heading,
-            Role::Status,
-            Role::Button,
-            Role::IconButton,
-            Role::TextInput,
-            Role::Textarea,
-            Role::Checkbox,
-            Role::Switch,
-            Role::Tag,
-            Role::Avatar,
-            Role::Progress,
-            Role::Spinner,
-            Role::Card,
-            Role::Badge,
-            Role::Icon,
-            Role::Image,
-            Role::List,
-            Role::ListItem,
-            Role::Dialog,
-            Role::Drawer,
-            Role::BottomSheet,
-            Role::ConfirmDialog,
-            Role::CommandPalette,
-            Role::Toast,
-            Role::Tooltip,
-            Role::PopupMenu,
-            Role::ContextMenu,
-            Role::Popover,
-            Role::HoverCard,
-            Role::TabList,
-            Role::Tab,
-            Role::TabPanel,
-            Role::Combobox,
-            Role::Form,
-            Role::FormField,
-            Role::Banner,
-            Role::Empty,
-            Role::RichText,
-            Role::CodeViewer,
-            Role::Table,
-            Role::ColumnHeader,
-            Role::Cell,
-            Role::Slider,
-            Role::Search,
-            Role::MultiSelect,
-            Role::SegmentedButton,
-            Role::DatePicker,
-            Role::TimePicker,
-            Role::Pagination,
-        ];
-        for role in required {
+        for role in Role::ALL {
             assert!(
                 is_supported(role),
                 "{role:?} must have a dedicated native renderer"
@@ -392,7 +452,8 @@ mod tests {
                 "renderer name should match the role string"
             );
         }
-        assert_eq!(SUPPORTED_ROLES.len(), 63);
+        assert_eq!(SUPPORTED_ROLES.len(), Role::ALL.len());
+        assert_eq!(SUPPORTED_ROLES.len(), 94);
     }
 
     #[test]
@@ -424,22 +485,12 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_roles_fall_back_and_are_not_advertised() {
-        for role in [
-            Role::Map,
-            Role::WebView,
-            Role::Video,
-            Role::Canvas,
-            Role::Calendar,
-            Role::Chart,
-            Role::Upload,
-            Role::TreeView,
-        ] {
-            assert!(!is_supported(role), "{role:?} is not implemented yet");
-            assert_eq!(RenderKind::for_role(role), RenderKind::Fallback);
-            assert!(!SUPPORTED_ROLES.contains(&role));
-        }
+    fn fallback_variant_remains_a_distinct_unsupported_marker() {
         assert!(!RenderKind::Fallback.is_supported());
         assert_eq!(RenderKind::Fallback.name(), "fallback");
+        assert!(fallback_roles().is_empty());
+        for role in Role::ALL {
+            assert_ne!(RenderKind::for_role(role), RenderKind::Fallback);
+        }
     }
 }
