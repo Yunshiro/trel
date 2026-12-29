@@ -31,39 +31,48 @@ fn same_node(a: &Node, b: &Node, ignore_enabled: bool) -> bool {
         && a.source == b.source
 }
 
-struct NodeInfo<'a> {
-    node: &'a Node,
-    ancestors: Vec<&'a str>,
-}
-
-fn walk<'a>(
-    node: &'a Node,
-    ancestors: &mut Vec<&'a str>,
-    order: &mut Vec<&'a str>,
-    map: &mut HashMap<&'a str, NodeInfo<'a>>,
-) {
+fn walk<'a>(node: &'a Node, order: &mut Vec<&'a str>, map: &mut HashMap<&'a str, &'a Node>) {
     let id = node.id.as_str();
     order.push(id);
-    map.insert(
-        id,
-        NodeInfo {
-            node,
-            ancestors: ancestors.clone(),
-        },
-    );
-    ancestors.push(id);
+    map.insert(id, node);
     for child in &node.children {
-        walk(child, ancestors, order, map);
+        walk(child, order, map);
     }
-    ancestors.pop();
 }
 
-fn index<'a>(tree: &'a SemanticTree) -> (Vec<&'a str>, HashMap<&'a str, NodeInfo<'a>>) {
+fn index(tree: &SemanticTree) -> (Vec<&str>, HashMap<&str, &Node>) {
     let mut order = Vec::new();
     let mut map = HashMap::new();
-    let mut ancestors = Vec::new();
-    walk(&tree.root, &mut ancestors, &mut order, &mut map);
+    walk(&tree.root, &mut order, &mut map);
     (order, map)
+}
+
+fn collect_changed(
+    node: &Node,
+    candidates: &HashSet<&str>,
+    before: &HashMap<&str, &Node>,
+    ancestor_candidate: bool,
+    changed: &mut Vec<String>,
+) {
+    let id = node.id.as_str();
+    let candidate = candidates.contains(id);
+    if candidate {
+        let old = before
+            .get(id)
+            .copied()
+            .expect("changed candidate exists in before tree");
+        // Only changed nodes need the normalized comparison; most nodes are unchanged.
+        let only_enabled_changed = same_node(old, node, true);
+        if !(only_enabled_changed && ancestor_candidate) {
+            changed.push(id.to_string());
+        }
+    }
+    // The candidate set contains every changed node, even ones collapsed above, matching
+    // the historical inheritance rule for deeper descendants.
+    let next_ancestor = ancestor_candidate || candidate;
+    for child in &node.children {
+        collect_changed(child, candidates, before, next_ancestor, changed);
+    }
 }
 
 /// Diff of two semantic trees by stable node id.
@@ -77,30 +86,25 @@ pub fn tree_diff(before: &SemanticTree, after: &SemanticTree) -> Value {
     let (after_order, after_map) = index(after);
 
     let mut added = Vec::new();
-    let mut changed_candidates: Vec<&str> = Vec::new();
+    let mut changed_candidates: HashSet<&str> = HashSet::new();
     for id in &after_order {
         match before_map.get(id) {
             None => added.push((*id).to_string()),
             Some(old) => {
-                if !same_node(old.node, after_map[id].node, false) {
-                    changed_candidates.push(id);
+                if !same_node(old, after_map[id], false) {
+                    changed_candidates.insert(id);
                 }
             }
         }
     }
-    let candidate_set: HashSet<&str> = changed_candidates.iter().copied().collect();
     let mut changed = Vec::new();
-    for id in changed_candidates {
-        let old = &before_map[id];
-        let new = &after_map[id];
-        // Only changed nodes need the normalized comparison; most nodes are unchanged.
-        let only_enabled_changed = same_node(old.node, new.node, true);
-        let ancestor_changed = new.ancestors.iter().any(|a| candidate_set.contains(a));
-        if only_enabled_changed && ancestor_changed {
-            continue;
-        }
-        changed.push(id.to_string());
-    }
+    collect_changed(
+        &after.root,
+        &changed_candidates,
+        &before_map,
+        false,
+        &mut changed,
+    );
 
     let mut removed = Vec::new();
     for id in &before_order {

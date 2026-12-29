@@ -170,6 +170,8 @@ fn generated_code_is_readable_rust_with_expected_symbols() {
     assert!(app.contains("impl AppInit for TasksApp"));
     assert!(app.contains("impl App for TasksApp"));
     assert!(app.contains("fn submit_form(&mut self, cx: &mut Ctx)"));
+    assert!(app.contains("fn transitions_are_atomic(&self) -> bool"));
+    assert!(app.contains("if let HostEvent::TimerFired { name } = event"));
     assert!(app.contains("pub fn capabilities() -> Vec<IntentSpec>"));
     assert!(app.contains("Effect::Timer") || tasks.contains("Effect::Timer"));
 

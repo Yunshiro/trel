@@ -222,6 +222,7 @@ impl App for BatchApp {
                 self.steps.push(format!("tick:{name}"));
                 Ok(TransitionOutcome::unit())
             }
+            _ => Ok(TransitionOutcome::unit()),
         }
     }
 }

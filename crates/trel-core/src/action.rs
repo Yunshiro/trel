@@ -16,10 +16,12 @@ use serde::{Deserialize, Serialize};
 /// - [`Action::SetValue`]: replacement value (`Option` text, numeric value, date, ...).
 /// - [`Action::Key`]: key name or shortcut token.
 /// - [`Action::Drag`]: single-string drag payload (for Upload, a newline-separated
-///   file-name summary). Multi-field drag payloads (source, target, drop index,
-///   modifier keys) do not fit this single-string transport yet and remain future
-///   work; callers must keep encoding the current string payload until a structured
-///   action payload exists.
+///   file-name summary). Structured multi-field drag data (source/target node ids,
+///   indices, columns, coordinates and the compatible string payload) travels
+///   additively via [`crate::DragPayload`] / [`crate::HostEvent::Drag`] and
+///   `Session::act_drag`; the closed `Action` enum stays `Copy` and unchanged.
+///   `DragPayload::as_action_arg()` can still encode the structured payload as a
+///   string when an app handles it through `Action::Drag`.
 /// - [`Action::Resize`]: `WIDTHxHEIGHT` size token in pixels.
 /// - [`Action::Scroll`]: scroll position token (`x,y`, `top`, `bottom`, `left`,
 ///   `right`, or a single offset), interpreted by the app.

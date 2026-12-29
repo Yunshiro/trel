@@ -311,7 +311,7 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
             {"name": "focus", "arg": false, "used_on": ["interactive controls"]},
             {"name": "scroll-into-view", "arg": false, "used_on": ["list", "scroll", "scrollbar"]},
             {"name": "key", "arg": true, "used_on": ["text_input", "menu"]},
-            {"name": "drag", "arg": true, "used_on": ["upload", "scrollbar", "row", "list_item", "card", "column_header", "tab"], "note": "single string payload; structured multi-field drag payload is future work"},
+            {"name": "drag", "arg": true, "used_on": ["upload", "scrollbar", "row", "list_item", "card", "column_header", "tab"], "note": "single-string argument on Action::Drag; structured DragPayload (source/target ids, indices, columns, coordinates, string payload) travels via HostEvent::Drag / Session::act_drag / RPC drag / trel drag"},
             {"name": "hover", "arg": false, "used_on": ["button", "row", "list_item", "card", "tab", "chip", "column_header"]},
             {"name": "resize", "arg": true, "used_on": ["window", "column_header"]},
             {"name": "scroll", "arg": true, "used_on": ["list", "scroll", "tree_view", "scrollbar"]},
@@ -319,6 +319,13 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
             {"name": "window-event", "arg": true, "used_on": ["window"]},
             {"name": "compose-text", "arg": true, "used_on": ["text_input", "textarea", "search", "tag_input", "masked_input", "otp_input", "editable cell"]}
         ],
+        "host_events": {
+            "drag": "DragPhase start|over|drop|cancel + DragPayload { source_id, source_parent_id?, source_index?, source_column?, target_id?, target_parent_id?, target_index?, target_column?, x?, y?, payload }; Session::act_drag(phase, payload) / Session::drag_drop(payload) / RPC drag { phase, payload } / trel drag",
+            "window": "WindowEvent { kind, window_id?, width?, height?, x?, y?, scale_factor?, payload? }; Session::window_event / RPC window_event / trel window-event; kinds include focus, blur, resize, moved, close-request, scale-factor-changed and theme-changed",
+            "text_composition": "TextCompositionEvent { node, phase: start|update|commit|cancel, text?, cursor? }; Session::text_composition / RPC text_composition / trel text-composition; cursor counts Unicode scalar values",
+            "generic": "Session::host_event(HostEvent) / RPC host_event; Signal delegates to Session::signal (existing log shape), TimerFired is delivered by wait(); Drag/Window/TextComposition are logged as CommandRecord::HostEvent and are non-undoable (redo preserved)",
+            "validation": "Drag source must exist, be enabled and declare Action::Drag; target (when present) must exist; coordinates must be finite; text composition node must exist and be enabled; cursor must be <= character length; window kind must be non-empty (<=128 chars) and geometry finite"
+        },
         "roles": ["window", "screen", "toolbar", "heading", "text", "button", "icon_button", "text_input", "textarea", "combobox", "checkbox", "radio", "switch", "table", "column_header", "row", "cell", "tag", "avatar", "progress", "spinner", "skeleton", "scrollbar", "card", "banner", "tooltip", "dialog", "drawer", "status", "empty", "toast", "list", "list_item", "tab_list", "tab", "separator", "stack", "positioned", "grid", "wrap", "padding", "spacer", "scroll", "icon", "image", "badge", "slider", "number_input", "search", "multi_select", "segmented_button", "date_picker", "time_picker", "popup_menu", "bottom_sheet", "loading_overlay", "confirm_dialog", "form", "form_field", "pagination", "expansion_tile", "breadcrumb", "tree_view", "stepper", "chip", "upload", "color_picker", "rating", "tag_input", "masked_input", "otp_input", "timeline", "carousel", "calendar", "statistic", "chart", "heatmap", "code_viewer", "rich_text", "tab_panel", "popover", "hover_card", "command_palette", "context_menu", "refresh_indicator", "app_bar", "navigation_bar", "navigation_rail", "navigation_drawer", "scaffold", "map", "web_view", "video", "canvas"],
         "components": {
             "preview_roles": {
@@ -483,7 +490,7 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
                 }));
             }
             Err(format!(
-                "unknown catalog topic `{topic}`; try one of: patterns, table, form, actions, roles, components, preview_roles, value_types, hooks, example_spec, theme, store, schemas, schema:<role>, <role>"
+                "unknown catalog topic `{topic}`; try one of: patterns, table, form, actions, host_events, roles, components, preview_roles, value_types, hooks, example_spec, theme, store, schemas, schema:<role>, <role>"
             ))
         }
     }
@@ -536,7 +543,7 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "determinism",
         "Determinism, virtual clock, undo and redo",
         "determinism seed clock timer effect undo redo wait replay checkpoint signal host signal",
-        "Ids come from a seeded RNG (`cx.new_uuid()`). Timer and host-signal effects run deterministically: timers fire only when `trel wait` (or `TestApp::wait`) advances the virtual clock; `wait()` is atomic: if a timer handler fails, a signal chain loops or the cascade exceeds 1000 steps, the clock, timer queue, app state, revisions, log and undo/redo stacks are restored to their pre-`wait` values and the original error is returned. `Effect::Signal { name, payload }` is relayed back as `HostEvent::Signal` within a bounded chain (at most 64 hops per command, otherwise `runtime/signal-loop` rolls the whole chain back). Hosts can also inject signals with `Session::signal` / `trel signal <name> '<json>'`, or batch up to 256 events atomically with `Session::signal_batch` / RPC `signal_batch` (one revision, tree diff, snapshot, hash and log entry; feedback cap 64 per batch; errors roll back the whole batch). Trel is a synchronous deterministic view/interaction runtime: async I/O and background tasks stay with the host and feed results in via signals/batches. `SessionConfig` tunes history limits (`default()` matches historical 256 snapshots / 10,000 log entries / 64 undo frames; `lightweight()` uses 8 / 256 / 16; `without_history`/`without_log`/`without_undo` disable them). Undoable intents snapshot the app; `trel undo` restores the snapshot, pending timers and taint, and records the discarded state on the redo stack; `trel redo` re-applies it until a new undoable operation clears redo. `Session::export_checkpoint`/`restore_checkpoint`/`from_checkpoint` (and `save_checkpoint`/`from_checkpoint_file`, `trel checkpoint`/`restore`) capture the complete deterministic state: seed, RNG, rev/clock, app snapshot, timers, undo/redo, taint, log, capabilities, tree snapshots and active history config are restored atomically; the receiving session keeps its own principal/actor and trims history to its own config, and existing taint is merged (union, deduplicated) with checkpoint and restored frame taint. `App::view_shared()` can supply a cached/incremental shared tree instead of rebuilding `view()`. Replaying the same seed and operations, or continuing from a restored checkpoint, yields the same state hash, semantic tree and log as an uninterrupted session.",
+        "Ids come from a seeded RNG (`cx.new_uuid()`). Timer and host-signal effects run deterministically: timers fire only when `trel wait` (or `TestApp::wait`) advances the virtual clock; `wait()` is atomic: if a timer handler fails, a signal chain loops or the cascade exceeds 1000 steps, the clock, timer queue, app state, revisions, log and undo/redo stacks are restored to their pre-`wait` values and the original error is returned. `Effect::Signal { name, payload }` is relayed back as `HostEvent::Signal` within a bounded chain (at most 64 hops per command, otherwise `runtime/signal-loop` rolls the whole chain back). Hosts can also inject signals with `Session::signal` / `trel signal <name> '<json>'`, or batch up to 256 events atomically with `Session::signal_batch` / RPC `signal_batch` (one revision, tree diff, snapshot, hash and log entry; feedback cap 64 per batch; errors roll back the whole batch). Trel is a synchronous deterministic view/interaction runtime: async I/O and background tasks stay with the host and feed results in via signals/batches. `SessionConfig` tunes history limits (`default()` matches historical 256 snapshots / 10,000 log entries / 64 undo frames; `lightweight()` uses 8 / 256 / 16; `without_history`/`without_log`/`without_undo` disable them). Undoable intents snapshot the app; `trel undo` restores the snapshot, pending timers and taint, and records the discarded state on the redo stack; `trel redo` re-applies it until a new undoable operation clears redo. Apps can opt into `App::transitions_are_atomic()` so non-undoable transitions on non-store sessions skip full snapshots, `App::state_hash()` can provide an exact hash fast path, and state hashes are computed lazily when logging is disabled. Structured host events (`HostEvent::Drag`/`Window`/`TextComposition`) are ingested via `Session::act_drag`/`drag_drop`/`window_event`/`text_composition`/`host_event`, logged as `CommandRecord::HostEvent`, and are non-undoable (they preserve redo). `Session::export_checkpoint`/`restore_checkpoint`/`from_checkpoint` (and `save_checkpoint`/`from_checkpoint_file`, `trel checkpoint`/`restore`) capture the complete deterministic state: seed, RNG, rev/clock, app snapshot, timers, undo/redo, taint, log, capabilities, tree snapshots and active history config are restored atomically; the receiving session keeps its own principal/actor and trims history to its own config, and existing taint is merged (union, deduplicated) with checkpoint and restored frame taint. `App::view_shared()` can supply a cached/incremental shared tree instead of rebuilding `view()`. Replaying the same seed and operations, or continuing from a restored checkpoint, yields the same state hash, semantic tree and log as an uninterrupted session.",
     ),
     (
         "checkpoint",
@@ -548,7 +555,13 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "signals",
         "Host signals and redo",
         "signal host_event effect signal redo undo history taint timer",
-        "`Effect::Signal { name, payload }` lets a transition emit a named host signal; the runtime logs it (status `dispatched`), feeds it back as `HostEvent::Signal { name, payload }` in the same command chain (each hop gets its own rev, log entry and delta), and caps the chain at 64 hops per command (`MAX_SIGNAL_HOPS`, exceeding it fails with `runtime/signal-loop` and rolls back the chain). The returned `OpReport.delta` merges every handler's domain delta from the chain: same-name arrays append in hop order, other same-name values use the later hop, and tree-owned `added`/`removed`/`changed` keys are never overwritten. External hosts call `Session::signal(name, payload)` / RPC `signal { name, payload? }` / `trel signal <name> '<json>'`; names must be 1..=128 non-whitespace characters (`input/invalid` otherwise). For streaming events use `Session::signal_batch(events)` / RPC `signal_batch { events: [{ name, payload? }] }`: 1..=256 events apply in order with one revision/view/tree-diff/snapshot/hash commit and one `SignalBatch` log entry (`signal_batch:<N>`, result `{\"applied\": N}`); feedback signals share a 64-hop batch cap, failures roll back the whole batch atomically, batches are not undoable and keep redo, and merged domain deltas follow the same rules/reserved keys as signal chains. Signal, batch and timer transitions are not undoable. `Session::redo` / `TestApp::redo` / RPC `redo` / `trel redo` re-applies the last undone operation (`redo/empty` when none) with its own log entry `CommandRecord::Redo`; a new undoable operation clears the redo stack.",
+        "`Effect::Signal { name, payload }` lets a transition emit a named host signal; the runtime logs it (status `dispatched`), feeds it back as `HostEvent::Signal { name, payload }` in the same command chain (each hop gets its own rev, log entry and delta), and caps the chain at 64 hops per command (`MAX_SIGNAL_HOPS`, exceeding it fails with `runtime/signal-loop` and rolls back the chain). The returned `OpReport.delta` merges every handler's domain delta from the chain: same-name arrays append in hop order, other same-name values use the later hop, and tree-owned `added`/`removed`/`changed` keys are never overwritten. External hosts call `Session::signal(name, payload)` / RPC `signal { name, payload? }` / `trel signal <name> '<json>'`; names must be 1..=128 non-whitespace characters (`input/invalid` otherwise). For streaming events use `Session::signal_batch(events)` / RPC `signal_batch { events: [{ name, payload? }] }`: 1..=256 events apply in order with one revision/view/tree-diff/snapshot/hash commit and one `SignalBatch` log entry (`signal_batch:<N>`, result `{\"applied\": N}`); feedback signals share a 64-hop batch cap, failures roll back the whole batch atomically, batches are not undoable and keep redo, and merged domain deltas follow the same rules/reserved keys as signal chains. Signal, batch, timer and structured host-event transitions are not undoable. Structured drag (`Session::act_drag(phase, DragPayload)` / `Session::drag_drop` / RPC `drag` / `trel drag`), window (`Session::window_event(WindowEvent)` / RPC `window_event` / `trel window-event`) and IME composition (`Session::text_composition(TextCompositionEvent)` / RPC `text_composition` / `trel text-composition`) entries validate their payloads (source exists/enabled/declares `Action::Drag`, target exists, finite coordinates, existing enabled composition node, cursor bounds, valid window kind/geometry), dispatch `HostEvent` through `App::on_event`, and log one `CommandRecord::HostEvent` entry per transition. `Session::host_event` accepts any `HostEvent`: signals delegate to `Session::signal` (keeping the legacy log shape), `TimerFired` is rejected (timers are delivered by `wait()`), and the payload follows the same bounded feedback-signal chain semantics. `Session::redo` / `TestApp::redo` / RPC `redo` / `trel redo` re-applies the last undone operation (`redo/empty` when none) with its own log entry `CommandRecord::Redo`; a new undoable operation clears the redo stack.",
+    ),
+    (
+        "events",
+        "Structured drag, window and IME composition host events",
+        "drag drop DragPayload DragPhase window window_event WindowEvent text composition TextCompositionEvent CompositionPhase host_event act_drag host events",
+        "`HostEvent` keeps legacy `timer_fired`/`signal` JSON unchanged and adds `HostEvent::Drag` (`DragPhase` start|over|drop|cancel + `DragPayload` with source/target ids, parent ids, indices, source/target columns, x/y logical coordinates and the compatible string payload), `window` (`WindowEvent` kind/window_id/width/height/x/y/scale_factor/payload for focus, blur, resize, moved, close-request, scale-factor-changed, theme-changed, ...) and `text_composition` (`TextCompositionEvent` node/phase start|update|commit|cancel/text/cursor in Unicode scalar values). The closed `Action` enum stays `Copy` and unchanged; `Action::Drag` keeps its single string argument and `ComponentSchema::supports_structured_drag()` reports whether a role opts into structured drag (same roles declaring `Action::Drag`). Runtime entries: `Session::act_drag(phase, payload)`, `Session::drag_drop(payload)`, `Session::window_event(event)`, `Session::text_composition(event)` and generic `Session::host_event(event)`; RPC methods `drag { phase, payload }`, `window_event { kind, ... }`, `text_composition { node, phase, text?, cursor? }` and `host_event { event }`; CLI `trel drag <phase> <source> [payload] [--target ID] ...`, `trel window-event <kind> [...]`, `trel text-composition <node> <phase> [text] [--cursor N]`. Validation rejects empty/non-finite fields, unknown/disabled/undeclaring drag sources, missing targets or composition nodes and out-of-range cursors without touching rev/state/log; accepted events commit one non-undoable revision logged as `CommandRecord::HostEvent` (redo preserved) and deliver `HostEvent` to `App::on_event` with the usual signal feedback chain and deterministic rollback rules. `HostEvent::Signal` through `host_event` delegates to the existing `Signal` command/log shape; `TimerFired` is owned by `wait()` and rejected with `input/invalid`. The generated app treats unknown host events as a no-op and declares `App::transitions_are_atomic()`.",
     ),
     (
         "origin",
@@ -560,7 +573,7 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "permissions",
         "Principals, capabilities and taint",
         "permission principal capability forbidden invoke confirm when_tainted taint trust",
-        "A `Session` runs with a `Principal` (`Session::launch`/`launch_as` default to admin; use `Session::launch_with_principal` or `Session::set_principal` for restricted callers; `SessionConfig` constructors do not change the identity defaults). Every intent requires `IntentSpec::required_capability()`: its optional `capability` override (also settable in `app.toml`/`IntentSpec::capability`) or the intent name itself. Missing grants fail with code `forbidden` before confirmation, with `capability`, `intent` and `principal` in details. Taint comes from `Session::mark_tainted`, untrusted input passed via `Session::invoke_with_trust` (`user_content`/`agent_output`), or semantic-tree nodes whose origin trust is `user_content`/`agent_output`; `confirm = \"when_tainted\"` rejects unconfirmed calls with `confirm/required` (details `confirm: \"when_tainted\"`, `tainted: true`, `taint_sources`) and passes once confirmed. Explicit taint is restored by undo and redo; checkpoints preserve actor, principal, taint and capabilities on export, but restore never adopts checkpoint identity: `restore_checkpoint` keeps the receiving session's principal/actor and merges existing taint with checkpoint and frame taint (union, deduplicated), while `from_checkpoint`/`from_checkpoint_file` default to a capability-less `checkpoint` principal with `Actor::agent()` (use `from_checkpoint_with_principal`/`from_checkpoint_as` for explicit identity). Signal batches run with the receiving session's principal/actor in `Ctx` and cannot grant capabilities. All session RPC methods (including `checkpoint`, `restore`, `restore_begin`, `restore_chunk`, `restore_commit`, `restore_abort`, `signal`, `signal_batch` and `redo`) require the per-session token.",
+        "A `Session` runs with a `Principal` (`Session::launch`/`launch_as` default to admin; use `Session::launch_with_principal` or `Session::set_principal` for restricted callers; `SessionConfig` constructors do not change the identity defaults). Every intent requires `IntentSpec::required_capability()`: its optional `capability` override (also settable in `app.toml`/`IntentSpec::capability`) or the intent name itself. Missing grants fail with code `forbidden` before confirmation, with `capability`, `intent` and `principal` in details. Taint comes from `Session::mark_tainted`, untrusted input passed via `Session::invoke_with_trust` (`user_content`/`agent_output`), or semantic-tree nodes whose origin trust is `user_content`/`agent_output`; `confirm = \"when_tainted\"` rejects unconfirmed calls with `confirm/required` (details `confirm: \"when_tainted\"`, `tainted: true`, `taint_sources`) and passes once confirmed. Explicit taint is restored by undo and redo; checkpoints preserve actor, principal, taint and capabilities on export, but restore never adopts checkpoint identity: `restore_checkpoint` keeps the receiving session's principal/actor and merges existing taint with checkpoint and frame taint (union, deduplicated), while `from_checkpoint`/`from_checkpoint_file` default to a capability-less `checkpoint` principal with `Actor::agent()` (use `from_checkpoint_with_principal`/`from_checkpoint_as` for explicit identity). Signal batches run with the receiving session's principal/actor in `Ctx` and cannot grant capabilities. All session RPC methods (including `checkpoint`, `restore`, `restore_begin`, `restore_chunk`, `restore_commit`, `restore_abort`, `signal`, `signal_batch`, `drag`, `window_event`, `text_composition`, `host_event` and `redo`) require the per-session token.",
     ),
     (
         "forbidden",
@@ -590,7 +603,7 @@ const DOCS: &[(&str, &str, &str, &str)] = &[
         "components",
         "Component schemas, props and builders",
         "component components schema props flags actions state aria role builder validate strict catalog transient hovered pressed dragging drop_target",
-        "Every Role has a ComponentSchema (Role::schema() / trel_core::props::schema): description mode with declared flags and constrained key=value props, value kind and meaning, supported NodeState fields, Action list and ARIA mapping. NodeState includes durable state (enabled/focused/selected/checked/expanded/required/read_only/busy/invalid) and opt-in transient pointer/drag mirrors (hovered/pressed/dragging/drop_target): renderers may keep hover/press purely local, while tests/hosts that set the fields get schema validation and JSON omits them when false. Action is a closed, Copy, single-string-argument enum (click, set-text, set-value, select, press, focus, scroll-into-view, key, drag, hover, resize, scroll, close, window-event, compose-text); multi-field drag payloads stay future work. Query one role with `trel catalog schema:<role>` (or `trel catalog <role>` for roles that are not already catalog topics) and all 94 with `trel catalog schemas`. Validate nodes with `Node::validate_props` / `validate_tree_props`; typed builders live in `trel::components` (plus generic `Role::builder(id, label) -> ComponentBuilder`), and every builder implements Into<Node> with build()/try_build(). RenderOptions.strict_props (or render_document_checked) rejects invalid props with structured PropIssue diagnostics.",
+        "Every Role has a ComponentSchema (Role::schema() / trel_core::props::schema): description mode with declared flags and constrained key=value props, value kind and meaning, supported NodeState fields, Action list and ARIA mapping. NodeState includes durable state (enabled/focused/selected/checked/expanded/required/read_only/busy/invalid) and opt-in transient pointer/drag mirrors (hovered/pressed/dragging/drop_target): renderers may keep hover/press purely local, while tests/hosts that set the fields get schema validation and JSON omits them when false. Action is a closed, Copy, single-string-argument enum (click, set-text, set-value, select, press, focus, scroll-into-view, key, drag, hover, resize, scroll, close, window-event, compose-text); structured drag payloads are additive via DragPayload/HostEvent::Drag/Session::act_drag and ComponentSchema::supports_structured_drag without changing Action. Query one role with `trel catalog schema:<role>` (or `trel catalog <role>` for roles that are not already catalog topics) and all 94 with `trel catalog schemas`. Validate nodes with `Node::validate_props` / `validate_tree_props`; typed builders live in `trel::components` (plus generic `Role::builder(id, label) -> ComponentBuilder`), and every builder implements Into<Node> with build()/try_build(). RenderOptions.strict_props (or render_document_checked) rejects invalid props with structured PropIssue diagnostics.",
     ),
     (
         "preview",
@@ -738,6 +751,15 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("TREL_STORE_PATH"));
+        let host = catalog(Some("host_events")).unwrap();
+        assert!(host["value"]["drag"]
+            .as_str()
+            .unwrap()
+            .contains("DragPayload"));
+        assert!(host["value"]["generic"]
+            .as_str()
+            .unwrap()
+            .contains("CommandRecord::HostEvent"));
         let unknown = catalog(Some("not-a-topic")).unwrap_err();
         assert!(unknown.contains("theme"));
         assert!(unknown.contains("store"));
@@ -811,6 +833,27 @@ mod tests {
     }
 
     #[test]
+    fn embedded_docs_describe_structured_host_events() {
+        let result = docs_query("host_event");
+        let results = result["results"].as_array().unwrap();
+        let snippet = results
+            .iter()
+            .find(|entry| entry["anchor"] == "trel://docs/events")
+            .and_then(|entry| entry["snippet"].as_str())
+            .expect("events docs entry");
+        for needle in [
+            "DragPayload",
+            "WindowEvent",
+            "TextCompositionEvent",
+            "Session::act_drag",
+            "HostEvent::Drag",
+            "CommandRecord::HostEvent",
+        ] {
+            assert!(snippet.contains(needle), "events docs missing `{needle}`");
+        }
+    }
+
+    #[test]
     fn embedded_docs_cover_component_schemas_and_strict_rendering() {
         let result = docs_query("schema");
         let results = result["results"].as_array().unwrap();
@@ -858,7 +901,9 @@ mod tests {
             "window-event",
             "compose-text",
             "single-string-argument",
-            "multi-field drag payloads",
+            "structured drag payloads",
+            "HostEvent::Drag",
+            "supports_structured_drag",
         ] {
             assert!(
                 snippet.contains(needle),

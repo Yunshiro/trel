@@ -9,7 +9,7 @@
 //! The target thread must be a single-threaded apartment. [`FileDropTarget::register`]
 //! calls `OleInitialize` itself (and balances it on drop); if the calling
 //! thread was already initialized as multithreaded, `OleInitialize` fails with
-//! `RPC_E_CHANGED_MODE`, which is surfaced as [`ErrorKind::HResult`]. The host
+//! `RPC_E_CHANGED_MODE`, which is surfaced as [`crate::ErrorKind::HResult`]. The host
 //! must own a message loop on that thread so OLE can deliver drag events.
 //!
 //! [`query_hdrop_paths`] extracts paths from an `HDROP` handle that the host

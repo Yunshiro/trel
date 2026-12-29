@@ -99,19 +99,20 @@ impl App for TasksApp {
     }
 
     fn on_event(&mut self, event: HostEvent, _cx: &mut Ctx) -> Result<TransitionOutcome, UserError> {
-        match event {
-            HostEvent::TimerFired { name } => {
-                if let Some(rest) = name.strip_prefix("toast:") {
-                    if let Ok(toast_id) = rest.parse::<u64>() {
-                        if self.tasks.toast.as_ref().map(|toast| toast.id) == Some(toast_id) {
-                            self.tasks.toast = None;
-                        }
+        if let HostEvent::TimerFired { name } = event {
+            if let Some(rest) = name.strip_prefix("toast:") {
+                if let Ok(toast_id) = rest.parse::<u64>() {
+                    if self.tasks.toast.as_ref().map(|toast| toast.id) == Some(toast_id) {
+                        self.tasks.toast = None;
                     }
                 }
             }
-            HostEvent::Signal { .. } => {}
         }
         Ok(TransitionOutcome::unit())
+    }
+
+    fn transitions_are_atomic(&self) -> bool {
+        true
     }
 
     #[allow(unused_variables, unused_mut)]

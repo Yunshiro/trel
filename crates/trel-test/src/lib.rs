@@ -4,7 +4,10 @@
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
-use trel_core::{validate_tree_props, Action, Actor, PropIssue, TreePatch, UserError};
+use trel_core::{
+    validate_tree_props, Action, Actor, DragPayload, DragPhase, HostEvent, PropIssue,
+    TextCompositionEvent, TreePatch, UserError, WindowEvent,
+};
 use trel_runtime::{
     App, AppInit, EffectRecord, LogEntry, NodeCheck, Session, SessionConfig, SignalEvent,
 };
@@ -196,6 +199,42 @@ impl TestApp {
             panic!("signal_batch failed: {error}");
         }
         self
+    }
+
+    /// Dispatches a structured drag lifecycle event; panics on error.
+    pub fn drag(&mut self, phase: DragPhase, payload: DragPayload) -> &mut Self {
+        if let Err(error) = self.session.act_drag(phase, payload) {
+            panic!("drag {phase} failed: {error}");
+        }
+        self
+    }
+
+    /// Dispatches a structured drag lifecycle event and returns its result.
+    pub fn try_drag(&mut self, phase: DragPhase, payload: DragPayload) -> Result<Value, UserError> {
+        self.session
+            .act_drag(phase, payload)
+            .map(|report| report.result)
+    }
+
+    /// Dispatches a host window event; panics on error.
+    pub fn window_event(&mut self, event: WindowEvent) -> &mut Self {
+        if let Err(error) = self.session.window_event(event) {
+            panic!("window_event failed: {error}");
+        }
+        self
+    }
+
+    /// Dispatches an IME text composition event; panics on error.
+    pub fn text_composition(&mut self, event: TextCompositionEvent) -> &mut Self {
+        if let Err(error) = self.session.text_composition(event) {
+            panic!("text_composition failed: {error}");
+        }
+        self
+    }
+
+    /// Dispatches any structured [`HostEvent`] through the generic runtime entry.
+    pub fn try_host_event(&mut self, event: HostEvent) -> Result<Value, UserError> {
+        self.session.host_event(event).map(|report| report.result)
     }
 
     pub fn export_checkpoint(&self) -> trel_runtime::SessionCheckpoint {
@@ -391,7 +430,7 @@ fn first_difference(existing: &str, desired: &str) -> String {
 mod tests {
     use super::*;
     use trel_core::{Action, HostEvent, IntentSpec, Node, Role, SemanticTree, TransitionOutcome};
-    use trel_runtime::Ctx;
+    use trel_runtime::{CommandRecord, Ctx};
 
     #[derive(Clone, Debug)]
     struct TinyApp {
@@ -417,6 +456,8 @@ mod tests {
             SemanticTree::new(Node::new("app", Role::Window, "Tiny").children(vec![
                 Node::new("count", Role::Text, "Count").value(self.count.to_string()),
                 Node::new("text", Role::Text, "Text").value(self.text.clone()),
+                Node::new("card", Role::Card, "Card").action(Action::Drag),
+                Node::new("input", Role::TextInput, "Input").action(Action::ComposeText),
             ]))
         }
 
@@ -477,11 +518,24 @@ mod tests {
             event: HostEvent,
             _cx: &mut Ctx,
         ) -> Result<TransitionOutcome, UserError> {
-            if let HostEvent::Signal { name, payload } = event {
-                if name == "token" {
-                    self.text
-                        .push_str(payload["text"].as_str().unwrap_or_default());
+            match event {
+                HostEvent::Signal { name, payload } => {
+                    if name == "token" {
+                        self.text
+                            .push_str(payload["text"].as_str().unwrap_or_default());
+                    }
                 }
+                HostEvent::Drag { phase, .. } => {
+                    self.count += 1;
+                    self.text = format!("drag:{}", phase.as_str());
+                }
+                HostEvent::Window { window } => {
+                    self.text = format!("window:{}", window.kind);
+                }
+                HostEvent::TextComposition { composition } => {
+                    self.text = format!("text:{}", composition.text);
+                }
+                HostEvent::TimerFired { .. } => {}
             }
             Ok(TransitionOutcome::unit())
         }
@@ -518,5 +572,39 @@ mod tests {
         assert_eq!(restored.state_hash(), app.state_hash());
         assert_eq!(restored.state(), app.state());
         assert_eq!(restored.session().config(), &config);
+    }
+
+    #[test]
+    fn drag_window_and_text_composition_helpers_drive_the_session() {
+        let mut app = TestApp::new::<TinyApp>(7);
+        app.drag(
+            DragPhase::Drop,
+            DragPayload::new("card", "Card").with_target("card"),
+        );
+        assert_eq!(app.state()["tiny"]["count"], 1);
+        assert_eq!(app.state()["tiny"]["text"], "drag:drop");
+        app.window_event(WindowEvent::focus());
+        assert_eq!(app.state()["tiny"]["text"], "window:focus");
+        app.text_composition(TextCompositionEvent::update("input", "ni").with_cursor(2));
+        assert_eq!(app.state()["tiny"]["text"], "text:ni");
+        assert_eq!(app.session().rev(), 3);
+        assert!(app
+            .session()
+            .log()
+            .iter()
+            .all(|entry| matches!(entry.command, CommandRecord::HostEvent { .. })));
+        assert_eq!(
+            app.try_drag(DragPhase::Drop, DragPayload::new("missing", "x"))
+                .unwrap_err()
+                .code,
+            "node/unknown"
+        );
+        let report = app
+            .try_host_event(HostEvent::Window {
+                window: WindowEvent::blur(),
+            })
+            .unwrap();
+        assert_eq!(report, serde_json::json!({}));
+        assert_eq!(app.state()["tiny"]["text"], "window:blur");
     }
 }

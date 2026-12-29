@@ -2,6 +2,8 @@
 
 > 进展（2026-12-29 补充）：4.4 存储缺口已补齐（`app.store` 支持 `memory`/`sqlite`、`trel-store`/`trel-store-sqlite`（rusqlite bundled）、生成 `store.rs` 与运行时加载/持久化钩子、`examples/tasks-sqlite` 与跨重启/损坏数据测试；memory 默认生成输出逐字节不变）。剩余边界见 4.4 条目说明。
 >
+> 进展（2026-12-29 后续）：3.3 结构化宿主事件已补齐：`trel-core` 新增 `DragPayload`/`DragPhase`/`WindowEvent`/`CompositionPhase`/`TextCompositionEvent` 与 `HostEvent::{Drag,Window,TextComposition}`（旧 `HostEvent` JSON 与 `Action` 15 个 `Copy` 变体不变，`ComponentSchema::supports_structured_drag()` 暴露结构化拖拽资格）；运行时新增 `Session::act_drag`/`drag_drop`/`window_event`/`text_composition`/`host_event`、`CommandRecord::HostEvent` 日志/检查点校验、RPC `drag`/`window_event`/`text_composition`/`host_event` 与 CLI `trel drag`/`window-event`/`text-composition`。3.6/4.3 热路径也已部分改进：`state_hash` 在日志关闭时懒计算、`App::state_hash()` 精确快路径、`tree_diff` 去祖先克隆、空 `view_patch` 复用 `Arc`、`App::transitions_are_atomic()` 让生成/原子应用在非撤销无 store 转移跳过 `snapshot()`；可撤销转移、store 失败回滚与非原子应用仍保留快照，生成应用仍未自动产出增量视图（详见 3.3/3.6/4.3 说明）。
+>
 > 目标：记录从当前「语义树 → HTML/CSS 预览层」补齐到「语义树 → 原生像素与交互」所需的全部缺口，
 > 以 GPUI 作为候选底座（复用窗口、GPU 绘制、文本整形、输入法底座），服务 eros 等桌面应用。
 >
@@ -21,7 +23,11 @@
 > （3.1）、按稳定 `Node.id` 的增量语义树补丁协议
 > （`TreePatch`/`NodePatch`/`diff_patch`/`apply_patch`）与运行时可选
 > `App::view_patch`/`Session::tree_patch_since`、运行时可配置轻量历史（`SessionConfig`）、
-> 宿主事件批处理（`Session::signal_batch`）与共享/缓存树契约（`App::view_shared`/`tree_arc`）、
+> 宿主事件批处理（`Session::signal_batch`）、结构化宿主事件（`DragPayload`/`WindowEvent`/
+> `TextCompositionEvent` + `HostEvent::{Drag,Window,TextComposition}` + `Session::act_drag`/
+> `window_event`/`text_composition`/`host_event`）、运行时原子转移快路径
+> （`App::transitions_are_atomic`/`App::state_hash`/懒 `state_hash`）与共享/缓存树契约
+> （`App::view_shared`/`tree_arc`）、
 > HTML/native 共享契约一致性测试、Windows headless mock-platform CI 作业、
 > `trel-bench` 基准套件（含基线）、原生渲染器使用/迁移指南与 0.x 版本兼容策略，
 > 以及 Windows 平台集成 crate `trel-platform-windows`（托盘/菜单、全局快捷键、
@@ -48,8 +54,10 @@
   `NodeState` 现为 13 个字段（原 9 个持久字段 + 4 个可选瞬态语义镜像
   `hovered`/`pressed`/`dragging`/`drop_target`）、`Action` 现为 15 个封闭变体
   （原 9 个 + `hover`/`resize`/`scroll`/`close`/`window-event`/`compose-text`）、
-  `Effect` 仍为 3 个变体、`HostEvent` 仍只有 `TimerFired`/`Signal`；结构化多参数
-  拖拽载荷仍未进入 `Action`（单字符串参数限制见 3.3）。
+  `Effect` 仍为 3 个变体；`HostEvent` 在原有 `TimerFired`/`Signal` 之外新增
+  `Drag`/`Window`/`TextComposition` 变体；`Action` 仍保持 15 个 `Copy` 单字符串参数
+  变体不变，结构化拖拽载荷由并行的 `DragPayload`/`HostEvent::Drag` 提供（不破坏旧
+  JSON/协议，详见 3.3）。
 - **修正（props schema 与 compiled layer 已存在）**：`trel-core` 已有 `ComponentSchema` 校验层
   （`crates/trel-core/src/props.rs`：flag / `key=value` 解析、`ValueConstraint`、`parse_props`、
   `validate_props`、可序列化 schema、`strict_props` 渲染与 `trel catalog schema:<role>`）。
@@ -62,16 +70,23 @@
   现有 Role 还包括 `Table`/`Cell`/`ColumnHeader`/`Radio`/`Search`/`Slider`/`Popover`/`HoverCard` 等。
 - **修正（已有外部事件入口）**：运行时已有 `Session::signal`、`HostEvent::Signal`、
   `Effect::Signal`（同命令链回灌，单条命令最多 64 跳）、RPC `signal` 与 CLI `trel signal`，
-  以及 `Session::signal_batch` / RPC `signal_batch`（1..=256 条批量单次提交）。异步 I/O 与
-  后台任务按约定由宿主提供，运行时仍是同步确定性状态机。
+  `Session::signal_batch` / RPC `signal_batch`（1..=256 条批量单次提交），以及结构化宿主
+  事件 `Session::act_drag`/`drag_drop`/`window_event`/`text_composition`/`host_event`（RPC
+  `drag`/`window_event`/`text_composition`/`host_event`、CLI `trel drag`/`window-event`/
+  `text-composition`，`CommandRecord::HostEvent` 非撤销日志，3.3）。异步 I/O 与后台任务按
+  约定由宿主提供，运行时仍是同步确定性状态机，不引入内置异步队列。
 - **修正（热路径已有部分优化）**：快照使用 `Arc<SemanticTree>` 共享、逐字段节点 diff、
   流式 hash/令牌估算与可配置轻量历史（`SessionConfig`；可禁用快照历史/日志/undo），信号
   回滚快照仅在发出 `Effect::Signal` 时采集，`App::view_shared` 可复用缓存树并在同一 `Arc`
   时跳过整树 diff；新增按稳定 id 的 `TreePatch`/`NodePatch` 补丁协议与可选
-  `App::view_patch`（命中时只按路径应用补丁，`UpdateFields`/`UpdateState` 不克隆整树）及
-  `Session::tree_patch_since`/`last_patch` 懒查询（不写日志/检查点）；但默认每次 transition
-  仍全量调用 `App::snapshot/state`（及未返回补丁时的 `view`），生成代码未自动产出增量视图，
-  通用增量树构建尚未实现。
+  `App::view_patch`（命中时只按路径应用补丁，`UpdateFields`/`UpdateState` 不克隆整树，空
+  补丁直接复用原 `Arc`）及 `Session::tree_patch_since`/`last_patch` 懒查询（不写日志/检查点）。
+  运行时新增 `App::state_hash()` 精确 hash 快路径、日志关闭时 `OnceLock` 懒计算
+  `state_hash`（提交阶段不再调用 `App::state()`），`tree_diff` 改为单次前序遍历（不再逐节点
+  克隆祖先路径）；`App::transitions_are_atomic()`（生成应用默认声明）允许非撤销、无 store
+  的转移跳过完整 `App::snapshot()`，但可撤销转移（`undo_depth > 0`）、绑定 store 的持久化
+  失败回滚与非原子应用仍保留完整快照；未返回补丁时仍整树 `view()`，生成代码未自动产出
+  增量视图，通用增量树构建与服务端局部重绘尚未实现。
 - **修正（字体现状）**：`trel-theme` 的 `font` token 只是 CSS 回退栈
   （`'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif` /
   mono 栈），仓库内没有任何 `.woff/.woff2/.ttf/.otf` 文件；GPUI 渲染器在 `text.rs` 追加
@@ -107,23 +122,23 @@
 - [~] **指针与滚轮**：已有 hover/pressed 样式与按词语义 `pressed` 动效、指针光标（动作控件）、文本拖选、滚动容器 `overflow_*_scroll`、虚拟列表/表格滚轮处理（含程序化 `scroll_node_to`）以及右键 ContextMenu 打开；仍缺自定义惯性/动能滚动（目前依赖 GPUI 平台/触控板行为）、真实触控板/滚轮硬件验证与通用拖拽 OS 集成
 - [~] **浮层定位**：Dialog/Drawer/BottomSheet/ConfirmDialog/CommandPalette/Toast/PopupMenu/ContextMenu/Popover/HoverCard/Tooltip 已有原生渲染，锚点定位使用 GPUI `anchored`（翻转 + 窗口边距 clamp，`overlay::place_overlay` 纯函数单测）、点击外部/Escape 关闭、z-order 与模态遮罩；已支持 ContextMenu 右键在指针位置打开、HoverCard 悬停延迟计时与 Toast 可选自动消失计时；仍缺浮层级联菜单、HoverCard 离开宽限期/复杂焦点触发等细节
 - [x] **虚拟滚动/列表窗口化**：原生 `List`/`Table` 已实现真正的窗口化渲染（`virtual_scroll::VirtualListModel`/`VirtualListState`、有界可见范围二分计算、只渲染可见行 + overscan、行高先估算后由 GPUI 布局探测回填、滚动锚定与 `stick-bottom` 粘底、滚轮偏移夹紧、`virtual`/`max-h`/`item-h`/`overscan`/`stick-bottom` 与 `RenderOptions::virtual_scroll` 配置；`Table` 另支持分页切片与斑马行）。边界：首帧使用估算高度、测量依赖 GPUI 异步布局探测后下一帧修正，无预测量通道与自定义惯性滚动；HTML 层仍为 `content-visibility: auto` + 分页切片
-- [~] **原生拖拽**：已实现单窗口指针拖拽状态机（`drag`：启动阈值、基于渲染边界的放置目标命中/高亮、`NodeState.dragging`/`drop_target` 与本地状态视觉、Card/ListItem/Row/Grid/List/ColumnHeader/Cell/Upload 目标、`on_drag_drop` 结构化 `DragDropEvent` 含源/目标 id/角色、父节点 id、兄弟索引与单字符串 payload；不改写语义树，由宿主重排/跨列移动）。**仍缺**：`Action::Drag` 在 `trel-core` 仍只有单字符串参数、跨窗口/OS 拖出拖入、多选拖拽与真实 OS 拖拽测试
+- [~] **原生拖拽**：已实现单窗口指针拖拽状态机（`drag`：启动阈值、基于渲染边界的放置目标命中/高亮、`NodeState.dragging`/`drop_target` 与本地状态视觉、Card/ListItem/Row/Grid/List/ColumnHeader/Cell/Upload 目标、`on_drag_drop` 结构化 `DragDropEvent` 含源/目标 id/角色、父节点 id、兄弟索引与单字符串 payload；不改写语义树，由宿主重排/跨列移动）。**仍缺**：GPUI `DragDropEvent` 尚未直接转换为 `trel-core` `DragPayload`/`HostEvent::Drag`（宿主当前需自行映射；`Action::Drag` 仍保持单字符串兼容）、跨窗口/OS 拖出拖入、多选拖拽与真实 OS 拖拽测试（结构化载荷与运行时/RPC/CLI 入口已在 3.3 补齐）
 - [~] **原生剪贴板、文件对话框、外部文件拖入**（按需）：输入框已接入 GPUI 剪贴板（Ctrl/Cmd+A/C/X/V）；已新增 `files::pick_files`（包装 `prompt_for_paths`）与 `RenderOptions::on_files_dropped`（经 GPUI `ExternalPaths` 接收外部文件路径，不自行 I/O）；仍缺 Upload 节点与原生文件拖入/对话框的自动联动及 Windows OLE `IDropTarget` 接入（`trel-platform-windows` 另有独立 HDROP/拖入原语）
 
 ## 3. `trel-core` 模型扩展（P1）
 
 - [x] **布局与样式 typed props**：`trel-core` 新增 `CompiledProps`（`Node::compile_props()` / `Role::compile_props()` / `ComponentSchema::compile_props()`）及 `PropValue`、`CompiledProp`、`YearMonth` 与类型化视图（`Alignment`、`WrapAlignment`/`WrapProps`、`TooltipPlacement`、`GridProps`、`PaddingEdges`、`ScrollProps`、`TextInputProps`、`TableProps`、`ColumnHeaderProps`、`RowProps`、`SliderProps`、`NumberInputProps`），提供带默认值的 typed 访问器、`diagnostics()`/`validate()`/`compile_props_checked()`；对 94 个角色与 `parse_description` 的诊断/原始访问器一一对齐。`CompiledProps` 可 `Clone`/`PartialEq`/`serde` 往返但不写回 `Node`，`Node.description` 字符串、构造函数、JSON 与 HTML 输出保持兼容；`trel-render-html` 的布局/间距/网格/滚动/表格/输入热路径已改为编译一次并消费 typed 视图（其余 shared 字符串读取仍在），`trel-render-gpui` 尚未迁移到该 API
 - [x] **交互状态补全**：`NodeState` 在原有 9 个持久字段外新增 `hovered`/`pressed`/`dragging`/`drop_target` 四个可选瞬态语义镜像（`#[serde(default, skip_serializing_if = "is_false")]`，默认 `false`，旧 JSON 兼容；`StateField` 扩充到 13 个并按角色 schema 声明，如 Row/ListItem/Card 支持 `dragging`/`drop_target`、Upload 支持 `drop_target`、Scrollbar/Slider 支持 `dragging`）。约定：宿主/测试/Agent 需要断言或驱动瞬态时显式写入语义树（参与 schema 校验与 JSON 序列化）；渲染器纯视觉 hover/press 反馈可保留为本地状态（CSS `:hover`/`:active`、GPUI hover 样式）不回写树；HTML 渲染器尚未消费这些字段，GPUI 渲染器已消费 `pressed`（按钮/图标按钮反馈动画）与 `dragging`/`drop_target`（拖拽/放置高亮，和本地拖拽状态合并）
-- [~] **事件与 Action 扩展**：`Action` 仍是封闭 `Copy` 枚举（保持旧 9 个变体名、顺序与单字符串参数协议），已新增 `Hover`/`Resize`/`Scroll`/`Close`/`WindowEvent`/`ComposeText` 到 15 个变体，更新 `as_str`/`parse`/`ALL`/`needs_arg`、角色 schema action 列表、`trel catalog actions`/`trel explain input/missing-arg`/内嵌文档，并新增核心模型测试；核心只校验动作种类与参数存在，HTML 预览只为已实现交互输出 JS hook。**仍未完成**：结构化多参数拖拽载荷进入 `Action`（`Drag` 在 `trel-core` 继续使用单字符串载荷；GPUI 渲染器另提供不修改枚举 API 的 `DragDropEvent`/`on_drag_drop` 结构化宿主回调）与宿主窗口事件/异步事件队列（`HostEvent` 仍只有 `TimerFired`/`Signal`，未引入异步运行时；`Action::WindowEvent` 只是语义动作，不等同于宿主事件入口）
+- [x] **事件与 Action 扩展**：`Action` 仍是封闭 `Copy` 枚举（保持旧 9 个变体名、顺序与单字符串参数协议），已新增 `Hover`/`Resize`/`Scroll`/`Close`/`WindowEvent`/`ComposeText` 到 15 个变体，更新 `as_str`/`parse`/`ALL`/`needs_arg`、角色 schema action 列表、`trel catalog actions`/`trel explain input/missing-arg`/内嵌文档，并新增核心模型测试；核心只校验动作种类与参数存在，HTML 预览只为已实现交互输出 JS hook。结构化多字段拖拽以不改变 `Action` 的增量公开模型补齐：`trel-core` 新增 `DragPayload`（源/目标 id、父 id、索引、源/目标列、坐标、兼容字符串载荷）、`DragPhase`、`HostEvent::Drag`、`WindowEvent`/`HostEvent::Window`、`TextCompositionEvent`/`CompositionPhase`/`HostEvent::TextComposition` 与 `ComponentSchema::supports_structured_drag()`；旧 `HostEvent` JSON 与 `Action::Drag` 单字符串调用保持兼容。运行时新增 `Session::act_drag`/`drag_drop`/`window_event`/`text_composition`/`host_event`（校验源节点存在/启用/声明 `Drag`、目标/组合节点、有限坐标/几何/光标、窗口 kind；经 `App::on_event` 分发；非撤销 `CommandRecord::HostEvent` 日志并参与检查点校验），RPC 新增 `drag`/`window_event`/`text_composition`/`host_event`，CLI 新增 `trel drag`/`window-event`/`text-composition`，`trel catalog host_events`/docs `events` 提供文档；生成应用对未知宿主事件 no-op 并可编译。边界：未引入异步事件队列（运行时保持同步确定性，异步结果由宿主经信号/宿主事件注入；`HostEvent::TimerFired` 仍由 `wait()` 投递）
 - [~] **富文本/聊天内容模型**：公开结构化 Markdown 模型（`trel_render_html::markdown`：标题 1–6、嵌套有序/无序列表、引用、围栏代码块 + 复制按钮、对齐表格、分隔线、强调/粗体/删除线/行内代码/安全链接，容错未闭合流式输入）已补齐 HTML/模型侧缺口：近似无依赖语法高亮（`trel_render_html::highlight`，rust/json/js/ts/python/bash/toml/html/css/diff，固定 light/dark 色板与 `trel-tok-*` class）、`MarkdownStream::feed` 块级增量流式游标与 `MarkdownDelta`/`diff`/`patch`/`stable_hash`、以及 `ChatBlock` 聊天块（`reasoning`/`tool_call`/`file_patch` 围栏扩展、可选 `status=running|done|error`/`open`/标签属性，HTML 用转义后的 `<details>` 折叠并按 diff 行渲染补丁）；原生 `RichText` 已复用该共享 Markdown 模型渲染，`CodeViewer` 提供基础关键字/字符串/注释/数字与 diff 行样式；**仍缺**：原生 GPUI 对 Markdown 高亮/流式 delta/聊天折叠块的实际交互消费与相应 Role/子节点语义协议
 - [x] **列表项的稳定 key 与增量更新契约**：`Node.id` 稳定 key、运行时 diff 与可选 `App::view_shared() -> Option<Arc<SemanticTree>>` 共享/缓存树契约（配合 `Session::tree_arc()` / `tree_at_arc()`，复用同一 `Arc` 可跳过整树 diff）已有；新增 `trel-core` 按稳定 id 的增量补丁协议（`TreePatch`/`NodePatch`/`NodeLocation`，支持 `Insert`/`Remove`/`Replace`/`UpdateFields`/`UpdateState`/`SetChildren`/`Reorder`/`Move`，`SemanticTree::diff_patch`/`apply_patch`/`apply_patch_to` 提供确定性 preorder 操作、路径+id 校验、原子失败与操作/负载/深度上限），以及运行时可选 `App::view_patch()`（`ViewPatch` 契约，补丁被拒绝时回退完整视图）与 `Session::tree_patch_since(rev)`/`last_patch()` 懒查询（基于现有快照，不改变 observe/检查点/undo 语义）。默认 `App::view()` 仍可整树重建，生成代码与 `examples/tasks` 尚未切换到 `view_patch`
-- [~] **视图性能模型**：`Node` 默认 `view()` 仍整树重建（`label/value/description` 都是 `String`）；运行时已有 `Arc` 树快照、逐字段 diff、流式 hash/令牌估算、可选 `view_shared` 缓存复用、`SessionConfig` 轻量历史与 `signal_batch` 合并提交，并新增按路径寻址的增量补丁（单行更新补丁只含少量 `UpdateFields`/`UpdateState`，应用为 `O(补丁操作数 × 路径深度)` 且不克隆整树）、可选 `App::view_patch` 与 `Session::tree_patch_since`/`last_patch`；但默认视图仍整树构建、默认每步仍整树 diff，生成代码未自动产出增量视图，长会话几千条消息 + token 级流式更新所需的通用局部化构建/通用增量视图仍缺（当前安全子集是应用自管缓存树或手写 `view_patch` + 运行时共享 `Arc`）
+- [~] **视图性能模型**：`Node` 默认 `view()` 仍整树重建（`label/value/description` 都是 `String`）；运行时已有 `Arc` 树快照、逐字段 diff、流式 hash/令牌估算、可选 `view_shared` 缓存复用、`SessionConfig` 轻量历史与 `signal_batch` 合并提交，并新增按路径寻址的增量补丁（单行更新补丁只含少量 `UpdateFields`/`UpdateState`，应用为 `O(补丁操作数 × 路径深度)` 且不克隆整树）、可选 `App::view_patch` 与 `Session::tree_patch_since`/`last_patch`；本轮补充：`tree_diff` 改为单次前序遍历（去掉逐节点祖先 `Vec` 克隆）、空 `view_patch` 直接复用上一 `Arc`（不克隆整树也不 diff）、`state_hash` 日志关闭时懒计算、`App::state_hash()` 精确快路径、`App::transitions_are_atomic()` 允许非撤销无 store 转移跳过 `snapshot()`（生成应用默认声明，`invoke/act/on_event` 失败不改状态且不在无快照转移发 `Effect::Signal`）；`runtime_host_event_tests`/`runtime_perf` 新增 200 行树调用计数测试（原子默认/轻量流式 snapshot=0、日志关闭提交 state=0 直到懒 hash，非原子仍逐次快照）。**仍未完成**：默认 `App::view()`/`App::view_shared()` 仍整树构建且默认每步仍整树 diff；生成代码未自动产出 `view_patch`/`view_shared` 增量视图（README 已说明包装/手写 `NodePatch` 的接入方式，`examples/tasks` 默认生成字节保持不变除非未来加规格开关）；可撤销转移仍保存完整快照以支持 undo/redo；长会话几千条消息 + token 级流式更新所需的通用局部化构建器/通用增量视图仍缺（当前安全子集是应用自管缓存树、手写 `view_patch` + 运行时共享 `Arc`，或生成应用仅跳过非撤销快照）
 
 ## 4. 运行时/异步集成（P1，若只用 Trel 当视图层可绕过）
 
-- [x] **异步与外部事件入口**：`Effect` 仍只有 Notify/Timer/Signal（`HostEvent` 只有 TimerFired/Signal），`App` 是同步纯状态机；除 `Session::signal` / RPC `signal` / `trel signal` 与 `Effect::Signal` 同步回灌外，运行契约已明确为「Trel 只管视图与同步交互，异步状态由宿主提供」：宿主持有异步 I/O/后台任务，通过 `Session::signal_batch`（及 `signal`）把外部结果注入确定性会话，不内置异步 effect 或后台任务队列
+- [x] **异步与外部事件入口**：`Effect` 仍只有 Notify/Timer/Signal，`HostEvent` 在 TimerFired/Signal 之外新增结构化 `Drag`/`Window`/`TextComposition` 事件入口（`Session::act_drag`/`window_event`/`text_composition`/`host_event`，RPC/CLI 同步支持），`App` 仍是同步纯状态机；除 `Session::signal` / RPC `signal` / `trel signal` 与 `Effect::Signal` 同步回灌外，运行契约已明确为「Trel 只管视图与同步交互，异步状态由宿主提供」：宿主持有异步 I/O/后台任务，通过 `Session::signal_batch`（及 `signal`）把外部结果注入确定性会话，不内置异步 effect 或后台任务队列
 - [x] **流式 delta 的更新节流与批处理**：`Session::signal_batch(events)`（`SignalEvent`，1..=256 条/批，RPC `signal_batch`）按序交付宿主事件，整批只做一次 rev/`view()`/树 diff/快照/state hash 提交并记录单条 `CommandRecord::SignalBatch`；反馈信号整批合计上限 64 跳，失败原子回滚，单条 `signal` 语义不变。节流窗口与合批时机由宿主决定（确定性虚拟时钟下不引入自动定时节流）；token 级流式更新可通过该 API 把多条 delta 合并为单次提交
-- [~] **撤销/检查点/日志开销**：已有 `Arc` 共享、逐字段 diff、`checkpoint --compact`（省略旧树快照）与有界历史（默认 undo/redo 64、日志 10,000、树快照 256）；新增 `SessionConfig` 可配置/禁用快照历史、日志与 undo/redo（`lightweight` 预设 + 默认兼容，检查点按配置校验/裁剪），`observe(None)` 改用每步缓存树 delta 不依赖历史快照，信号回滚快照仅在发出 `Effect::Signal` 时采集，`view_shared` 复用同一 `Arc` 时跳过整树 diff；新增 `App::view_patch` 可选增量视图（命中时按补丁构造新树，避免整树 `view()` 重建）与 `Session::tree_patch_since(rev)`/`last_patch()` 懒计算补丁（从现有快照派生，不写入日志/检查点，也不增加默认热路径开销）；但默认每步仍全量 `App::snapshot`/`state` hash，未提供补丁时仍整树 `view`/diff，通用增量树构建仍未完成
+- [~] **撤销/检查点/日志开销**：已有 `Arc` 共享、逐字段 diff、`checkpoint --compact`（省略旧树快照）与有界历史（默认 undo/redo 64、日志 10,000、树快照 256）；新增 `SessionConfig` 可配置/禁用快照历史、日志与 undo/redo（`lightweight` 预设 + 默认兼容，检查点按配置校验/裁剪），`observe(None)` 改用每步缓存树 delta 不依赖历史快照，信号回滚快照仅在发出 `Effect::Signal` 时采集，`view_shared` 复用同一 `Arc` 时跳过整树 diff；新增 `App::view_patch` 可选增量视图（命中时按补丁构造新树，避免整树 `view()` 重建；空补丁复用原 `Arc`）与 `Session::tree_patch_since(rev)`/`last_patch()` 懒计算补丁（从现有快照派生，不写入日志/检查点，也不增加默认热路径开销）。本轮进一步：`state_hash` 使用 `OnceLock` 懒计算（日志关闭的提交不调用 `App::state()`；日志开启仍每步一次并缓存），`App::state_hash()` 可提供精确 hash 快路径（格式非法时回退 `state()` hash），`tree_diff` 去祖先克隆；`App::transitions_are_atomic()`（生成应用默认 `true`，手写默认 `false`）允许非撤销、无 store 的 `signal`/timer/宿主事件/只读或不可撤销 intent 跳过完整 `App::snapshot()`，失败分支依赖契约不改状态，RNG 仍恢复，可撤销转移（`undo_depth > 0`）与 store 绑定路径仍保存快照，非原子应用保持历史每步快照；信号批处理仍整批一次回滚快照。**仍未完成**：可撤销转移仍全量 `App::snapshot()`（undo/redo 需要前态）；未提供补丁时仍整树 `view()`/diff；`Session::state()` 查询仍构造完整 JSON（提交路径不再为 hash 重复构造）；通用增量树构建/日志 hash 零物化仍缺
 - [x] **存储**：`app.store` 支持 `memory`（默认，生成输出与 `examples/tasks` 逐字节不变）与 `sqlite`（可选 `app.store_path`，默认 `.trel/store.sqlite3`；项目相对 `.sqlite3`/`.sqlite`/`.db` 路径，拒绝绝对路径/`..`/逃逸符号链接，`TREL-SPEC-0014`；`TREL_STORE_PATH` 宿主覆盖）。新增 `trel-store`（`Store` 按集合有序 JSON 行、`MemoryStore`、`StoreConfig`/`StoreError`、路径校验/解析）与 `trel-store-sqlite`（`rusqlite` 0.32.1 bundled SQLite、`SqliteStore`/`open_store`、事务整集合替换、集合存在性与 schema 版本校验、损坏文件/行报 `Corrupt`）。生成器仅为 sqlite 规格输出 `src/generated/store.rs`、`AppInit::store_config`、`App::load_from_store`/`save_to_store` 与防碰撞 `fresh_id`；`serve_session`/`trel run`、`Session::launch_with_store`、`TestApp::new_with_store` 启动时加载或写入 `app.init` 种子，并在每次提交的状态变更（invoke/act/signal/batch/undo/redo/checkpoint restore）后事务同步，保存失败回滚内存转移；`TestApp::new` 保持纯内存。`examples/tasks-sqlite` 与存储/运行时/生成器测试覆盖 CRUD、顺序、重启往返、undo/redo、损坏数据、原子失败与路径逃逸。**剩余边界**：生成器仍只支持单 `table` 屏 + 至多一个 `form` 对话框；仅记录行持久化（筛选/排序/选中/对话框/Toast 为瞬态）；每次变更整集合事务替换，不做行级增量、schema 迁移、加密或多写者协调（仅 SQLite `busy_timeout`）；启动时 `app.init` 仍执行（随后被已持久化行覆盖，RNG 按新会话 seed 重置，`fresh_id` 防碰撞）；未做 SQLite 原生 UI 编辑器/多集合查询。
 
 ## 5. Windows 与平台集成（P0 / P1，eros 是 Windows 优先）

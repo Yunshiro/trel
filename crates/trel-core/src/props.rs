@@ -372,6 +372,14 @@ impl ComponentSchema {
         self.actions.contains(&action)
     }
 
+    /// Whether this role can originate a structured drag payload
+    /// (`HostEvent::Drag` / `Session::act_drag`) in addition to the legacy
+    /// single-string `Action::Drag` action. Structured drag reuses the same
+    /// opt-in declaration: only roles whose schema lists [`Action::Drag`].
+    pub fn supports_structured_drag(&self) -> bool {
+        self.supports_action(Action::Drag)
+    }
+
     /// Parses a description string with this component's grammar.
     pub fn parse<'a>(&self, description: Option<&'a str>) -> ParsedProps<'a> {
         self.description

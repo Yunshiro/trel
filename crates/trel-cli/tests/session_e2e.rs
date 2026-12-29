@@ -35,6 +35,9 @@ impl App for CliApp {
         SemanticTree::new(Node::new("app", Role::Window, "CliApp").children(vec![
             Node::new("count", Role::Text, "Count").value(self.count.to_string()),
             Node::new("button", Role::Button, "Inc").action(Action::Click),
+            Node::new("card", Role::Card, "Card").action(Action::Drag),
+            Node::new("target", Role::Card, "Target"),
+            Node::new("input", Role::TextInput, "Input").action(Action::ComposeText),
         ]))
     }
 
@@ -116,6 +119,19 @@ impl App for CliApp {
             }
             HostEvent::TimerFired { name } => {
                 self.last_signal = format!("timer:{name}");
+                Ok(TransitionOutcome::unit())
+            }
+            HostEvent::Drag { phase, payload } => {
+                self.last_signal = format!("drag:{}:{}", phase.as_str(), payload.source_id);
+                Ok(TransitionOutcome::ok(json!({ "phase": phase.as_str() })))
+            }
+            HostEvent::Window { window } => {
+                self.last_signal = format!("window:{}", window.kind);
+                Ok(TransitionOutcome::unit())
+            }
+            HostEvent::TextComposition { composition } => {
+                self.last_signal =
+                    format!("text:{}:{}", composition.phase.as_str(), composition.text);
                 Ok(TransitionOutcome::unit())
             }
         }
@@ -363,6 +379,72 @@ undoable = true
     assert_eq!(undone["ok"], true);
     let redone = parse_json(&run_in(project, &["--json", "redo"]));
     assert_eq!(redone["ok"], true);
+
+    // Structured host events work end-to-end through the CLI and session protocol.
+    let dragged = parse_json(&run_in(
+        project,
+        &[
+            "--json",
+            "drag",
+            "drop",
+            "card",
+            "Card payload",
+            "--target",
+            "target",
+            "--target-column",
+            "done",
+            "--x",
+            "12.5",
+            "--y",
+            "48",
+        ],
+    ));
+    assert_eq!(dragged["ok"], true, "{dragged}");
+    assert_eq!(dragged["result"]["phase"], "drop");
+    let described = parse_json(&run_in(project, &["--json", "describe"]));
+    assert_eq!(described["state"]["last_signal"], "drag:drop:card");
+
+    let windowed = parse_json(&run_in(
+        project,
+        &[
+            "--json",
+            "window-event",
+            "resize",
+            "--window-id",
+            "main",
+            "--width",
+            "800",
+            "--height",
+            "600",
+        ],
+    ));
+    assert_eq!(windowed["ok"], true, "{windowed}");
+    let described = parse_json(&run_in(project, &["--json", "describe"]));
+    assert_eq!(described["state"]["last_signal"], "window:resize");
+
+    let composed = parse_json(&run_in(
+        project,
+        &[
+            "--json",
+            "text-composition",
+            "input",
+            "update",
+            "ni",
+            "--cursor",
+            "2",
+        ],
+    ));
+    assert_eq!(composed["ok"], true, "{composed}");
+    let described = parse_json(&run_in(project, &["--json", "describe"]));
+    assert_eq!(described["state"]["last_signal"], "text:update:ni");
+
+    let rejected = run_in(project, &["--json", "drag", "bogus", "card"]);
+    assert!(!rejected.status.success());
+    let rejected_json: Value =
+        serde_json::from_slice(&rejected.stdout).expect("structured drag error JSON");
+    assert_eq!(rejected_json["ok"], false);
+    assert_eq!(rejected_json["error"]["code"], "input/invalid");
+    assert_eq!(rejected_json["error"]["field"], "phase");
 
     // Live preview uses the same session transport and keeps its Host/token checks.
     let mut preview = PreviewProcess(

@@ -376,6 +376,7 @@ impl App for HistoryApp {
                 self.count += payload["bump"].as_i64().unwrap_or(0);
                 Ok(TransitionOutcome::unit())
             }
+            _ => Ok(TransitionOutcome::unit()),
         }
     }
 }

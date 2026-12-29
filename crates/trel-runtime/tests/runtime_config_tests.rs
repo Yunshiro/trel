@@ -127,6 +127,7 @@ impl App for ConfigApp {
             }
             HostEvent::Signal { .. } => Ok(TransitionOutcome::unit()),
             HostEvent::TimerFired { .. } => Ok(TransitionOutcome::unit()),
+            _ => Ok(TransitionOutcome::unit()),
         }
     }
 }

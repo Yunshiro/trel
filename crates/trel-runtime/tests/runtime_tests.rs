@@ -186,6 +186,7 @@ impl App for CounterApp {
                 }
             }
             HostEvent::Signal { .. } => {}
+            _ => {}
         }
         Ok(TransitionOutcome::unit())
     }
@@ -739,6 +740,7 @@ impl App for WaitFailureApp {
                 Ok(TransitionOutcome::unit())
             }
             HostEvent::TimerFired { .. } => Ok(TransitionOutcome::unit()),
+            _ => Ok(TransitionOutcome::unit()),
         }
     }
 }

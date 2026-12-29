@@ -41,7 +41,21 @@ pub trait App: 'static {
     /// Compact, fixed-shape summary used by `describe`.
     fn describe(&self) -> Value;
     /// Full logical state used by `expect state` queries.
+    ///
+    /// The runtime lazily hashes this value for `state_hash()` when a log entry,
+    /// checkpoint, or caller actually needs the hash. Apps that can compute the
+    /// exact same 16-hex-character SHA-256 prefix without materializing `state()`
+    /// may override [`App::state_hash`].
     fn state(&self) -> Value;
+    /// Optional fast path for the deterministic logical-state hash.
+    ///
+    /// When `Some(hash)`, the value must be exactly
+    /// `trel_runtime::diff::hash_state(&self.state())` (16 lowercase hex
+    /// characters derived from the first 8 bytes of SHA-256 over compact JSON).
+    /// The default `None` makes the runtime call `state()` and hash it lazily.
+    fn state_hash(&self) -> Option<String> {
+        None
+    }
     /// Internal snapshot used by undo.
     fn snapshot(&self) -> Value;
     fn restore(&mut self, snapshot: Value) -> Result<(), UserError>;
@@ -64,6 +78,31 @@ pub trait App: 'static {
         event: HostEvent,
         cx: &mut Ctx<'_>,
     ) -> Result<TransitionOutcome, UserError>;
+
+    /// Opt-in contract allowing the runtime to skip pre-transition `snapshot()` calls
+    /// on hot paths where no undo frame, store rollback or signal chain needs one.
+    ///
+    /// Returning `false` (the default) keeps the historical behavior: every transition
+    /// snapshots the app before invoking a handler so any error or invalid effect can be
+    /// rolled back by `restore()`. Returning `true` promises all of the following:
+    ///
+    /// - `invoke`, `act` and `on_event` leave `self` byte-for-byte logically unchanged
+    ///   whenever they return `Err` (validate before mutating, or undo internally).
+    /// - Every returned `Effect` is structurally valid (for example `Effect::Signal`
+    ///   names pass the runtime's signal-name rules).
+    /// - The app does not emit `Effect::Signal` from transitions that may run without a
+    ///   snapshot (non-undoable transitions such as `on_event`/signals and read-only or
+    ///   non-undoable intents when no undo history or store is attached). The generated
+    ///   app only emits `Effect::Notify`/`Effect::Timer` and satisfies this contract.
+    ///
+    /// Undoable transitions still snapshot when `SessionConfig::undo_depth > 0` so the
+    /// undo frame can restore the previous state, and store-backed sessions still
+    /// snapshot to roll back failed persistence. When the runtime skips the snapshot it
+    /// still restores RNG state on error, and its own timers/log/revision remain untouched
+    /// until commit.
+    fn transitions_are_atomic(&self) -> bool {
+        false
+    }
 
     /// Loads persisted state from an attached store during a store-backed session launch.
     ///
@@ -120,6 +159,10 @@ impl App for Box<dyn App> {
         (**self).state()
     }
 
+    fn state_hash(&self) -> Option<String> {
+        (**self).state_hash()
+    }
+
     fn snapshot(&self) -> Value {
         (**self).snapshot()
     }
@@ -157,6 +200,10 @@ impl App for Box<dyn App> {
         cx: &mut Ctx<'_>,
     ) -> Result<TransitionOutcome, UserError> {
         (**self).on_event(event, cx)
+    }
+
+    fn transitions_are_atomic(&self) -> bool {
+        (**self).transitions_are_atomic()
     }
 
     fn load_from_store(&mut self, store: &mut dyn trel_store::Store) -> Result<bool, UserError> {

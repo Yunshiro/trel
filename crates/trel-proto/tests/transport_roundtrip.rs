@@ -116,6 +116,7 @@ impl App for RoundTripApp {
                 self.last_signal = format!("timer:{name}");
                 Ok(TransitionOutcome::unit())
             }
+            _ => Ok(TransitionOutcome::unit()),
         }
     }
 }

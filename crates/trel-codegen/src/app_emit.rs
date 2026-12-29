@@ -146,6 +146,10 @@ impl App for @app@ {
         @on_event@
     }
 
+    fn transitions_are_atomic(&self) -> bool {
+        true
+    }
+
     #[allow(unused_variables, unused_mut)]
     fn act(&mut self, node: &str, action: Action, arg: Option<&str>, cx: &mut Ctx) -> Result<TransitionOutcome, UserError> {
         let need_arg = || arg.ok_or_else(|| UserError::missing_arg(node, action));
@@ -288,17 +292,14 @@ fn dialog_state_fields(g: &Gen) -> String {
 
 fn on_event_body(g: &Gen) -> String {
     if g.delete.is_some() {
-        r#"match event {
-            HostEvent::TimerFired { name } => {
-                if let Some(rest) = name.strip_prefix("toast:") {
-                    if let Ok(toast_id) = rest.parse::<u64>() {
-                        if self.@screen_snake@.toast.as_ref().map(|toast| toast.id) == Some(toast_id) {
-                            self.@screen_snake@.toast = None;
-                        }
+        r#"if let HostEvent::TimerFired { name } = event {
+            if let Some(rest) = name.strip_prefix("toast:") {
+                if let Ok(toast_id) = rest.parse::<u64>() {
+                    if self.@screen_snake@.toast.as_ref().map(|toast| toast.id) == Some(toast_id) {
+                        self.@screen_snake@.toast = None;
                     }
                 }
             }
-            HostEvent::Signal { .. } => {}
         }
         Ok(TransitionOutcome::unit())"#
             .replace("@screen_snake@", &g.screen_snake)

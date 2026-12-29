@@ -210,6 +210,64 @@ enum Command {
         /// JSON payload (default: {})
         payload: Option<String>,
     },
+    /// Dispatch a structured drag lifecycle event (start/over/drop/cancel)
+    Drag {
+        /// Drag phase: start | over | drop | cancel
+        phase: String,
+        /// Source semantic node id
+        source: String,
+        /// Single-string payload transported alongside the structured fields
+        payload: Option<String>,
+        /// Drop target semantic node id
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        source_parent: Option<String>,
+        #[arg(long)]
+        source_index: Option<usize>,
+        #[arg(long)]
+        source_column: Option<String>,
+        #[arg(long)]
+        target_parent: Option<String>,
+        #[arg(long)]
+        target_index: Option<usize>,
+        #[arg(long)]
+        target_column: Option<String>,
+        #[arg(long)]
+        x: Option<f64>,
+        #[arg(long)]
+        y: Option<f64>,
+    },
+    /// Dispatch a structured host window lifecycle event
+    WindowEvent {
+        /// Event kind, e.g. focus, blur, resize, moved, close-request, scale-factor-changed
+        kind: String,
+        #[arg(long)]
+        window_id: Option<String>,
+        #[arg(long)]
+        width: Option<f64>,
+        #[arg(long)]
+        height: Option<f64>,
+        #[arg(long)]
+        x: Option<f64>,
+        #[arg(long)]
+        y: Option<f64>,
+        #[arg(long)]
+        scale_factor: Option<f64>,
+        /// Additional JSON payload object/value (optional)
+        payload: Option<String>,
+    },
+    /// Dispatch an IME text composition update for a semantic node
+    TextComposition {
+        node: String,
+        /// Composition phase: start | update | commit | cancel
+        phase: String,
+        /// Current preedit or committed text
+        text: Option<String>,
+        /// Optional cursor offset in Unicode scalar values
+        #[arg(long)]
+        cursor: Option<usize>,
+    },
     /// Export a deterministic session checkpoint as JSON (or write it to a file)
     Checkpoint {
         /// Write the checkpoint to this file instead of stdout
@@ -583,6 +641,113 @@ fn run(cli: Cli) -> i32 {
                 json!({ "name": name, "payload": payload }),
                 pretty,
             ) {
+                Ok(payload) => {
+                    client::emit(&merge_ok(payload), pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Drag {
+            phase,
+            source,
+            payload,
+            target,
+            source_parent,
+            source_index,
+            source_column,
+            target_parent,
+            target_index,
+            target_column,
+            x,
+            y,
+        } => {
+            use trel_core::DragPayload;
+            let drag = DragPayload {
+                source_id: source,
+                source_parent_id: source_parent,
+                source_index,
+                source_column,
+                target_id: target,
+                target_parent_id: target_parent,
+                target_index,
+                target_column,
+                x,
+                y,
+                payload: payload.unwrap_or_default(),
+            };
+            let params = json!({
+                "phase": phase,
+                "payload": serde_json::to_value(&drag).unwrap_or(Value::Null),
+            });
+            match session_call(&project, "drag", params, pretty) {
+                Ok(payload) => {
+                    client::emit(&merge_ok(payload), pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::WindowEvent {
+            kind,
+            window_id,
+            width,
+            height,
+            x,
+            y,
+            scale_factor,
+            payload,
+        } => {
+            let payload: Value = match payload {
+                None => Value::Null,
+                Some(raw) => match serde_json::from_str(&raw) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        client::emit_error(
+                            &json!({
+                                "code": "input/invalid",
+                                "message": format!("payload is not valid JSON: {error}"),
+                                "field": "payload",
+                            }),
+                            pretty,
+                        );
+                        return 1;
+                    }
+                },
+            };
+            let mut event = trel_core::WindowEvent::new(kind);
+            event.window_id = window_id;
+            event.width = width;
+            event.height = height;
+            event.x = x;
+            event.y = y;
+            event.scale_factor = scale_factor;
+            event.payload = payload;
+            let params = serde_json::to_value(&event).unwrap_or(Value::Null);
+            match session_call(&project, "window_event", params, pretty) {
+                Ok(payload) => {
+                    client::emit(&merge_ok(payload), pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::TextComposition {
+            node,
+            phase,
+            text,
+            cursor,
+        } => {
+            let mut params = Map::new();
+            params.insert("node".into(), json!(node));
+            params.insert("phase".into(), json!(phase));
+            if let Some(text) = text {
+                params.insert("text".into(), json!(text));
+            }
+            if let Some(cursor) = cursor {
+                params.insert("cursor".into(), json!(cursor));
+            }
+            match session_call(&project, "text_composition", Value::Object(params), pretty) {
                 Ok(payload) => {
                     client::emit(&merge_ok(payload), pretty);
                     0

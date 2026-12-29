@@ -6,6 +6,7 @@ pub mod builders;
 pub mod effect;
 pub mod error;
 pub mod id;
+pub mod input;
 pub mod intent;
 pub mod outcome;
 pub mod params;
@@ -18,6 +19,9 @@ pub use builders::*;
 pub use effect::{Effect, HostEvent, NotifyLevel};
 pub use error::UserError;
 pub use id::{Actor, Date, Uuid};
+pub use input::{
+    CompositionPhase, DragPayload, DragPhase, HostInputError, TextCompositionEvent, WindowEvent,
+};
 pub use intent::{Confirm, IntentSpec, Risk};
 pub use outcome::TransitionOutcome;
 pub use patch::{

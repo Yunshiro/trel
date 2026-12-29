@@ -10,10 +10,10 @@ use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use trel_core::{
-    Action, Actor, Confirm, Effect, HostEvent, IntentSpec, Node, Role, SemanticTree, TreePatch,
-    Trust, UserError,
+    Action, Actor, Confirm, DragPayload, DragPhase, Effect, HostEvent, HostInputError, IntentSpec,
+    Node, Role, SemanticTree, TextCompositionEvent, TreePatch, Trust, UserError, WindowEvent,
 };
 use trel_store::Store;
 
@@ -73,6 +73,11 @@ pub enum CommandRecord {
     SignalBatch {
         events: Vec<SignalEvent>,
     },
+    /// A structured host input event (drag phase/payload, window lifecycle or IME
+    /// composition update) delivered through the deterministic transition pipeline.
+    HostEvent {
+        event: HostEvent,
+    },
     Undo {
         label: String,
     },
@@ -89,6 +94,24 @@ impl CommandRecord {
             CommandRecord::Timer { name } => format!("timer:{name}"),
             CommandRecord::Signal { name, .. } => format!("signal:{name}"),
             CommandRecord::SignalBatch { events } => format!("signal_batch:{}", events.len()),
+            CommandRecord::HostEvent { event } => match event {
+                HostEvent::Drag { phase, payload } => {
+                    format!("drag:{}:{}", phase.as_str(), payload.source_id)
+                }
+                HostEvent::Window { window } => match &window.window_id {
+                    Some(window_id) => format!("window:{}:{window_id}", window.kind),
+                    None => format!("window:{}", window.kind),
+                },
+                HostEvent::TextComposition { composition } => {
+                    format!(
+                        "text_composition:{}:{}",
+                        composition.phase.as_str(),
+                        composition.node
+                    )
+                }
+                HostEvent::TimerFired { name } => format!("timer:{name}"),
+                HostEvent::Signal { name, .. } => format!("signal:{name}"),
+            },
             CommandRecord::Undo { label } => format!("undo:{label}"),
             CommandRecord::Redo { label } => format!("redo:{label}"),
         }
@@ -416,7 +439,7 @@ struct ChainRollback {
     snapshots: Vec<(u64, Arc<SemanticTree>)>,
     last_tree: Arc<SemanticTree>,
     last_observe_delta: Value,
-    state_hash: String,
+    state_hash: Option<String>,
 }
 
 struct StepResult {
@@ -449,7 +472,8 @@ pub struct Session<A: App> {
     /// Tree-only delta from the previous revision to the current one, used by
     /// `observe(None)` so per-step diffs do not depend on retained snapshots.
     last_observe_delta: Value,
-    state_hash: String,
+    /// Logical-state hash, computed lazily on first access after each commit.
+    state_hash: OnceLock<String>,
     config: SessionConfig,
     /// Optional persistent store attached at launch for generated `app.store` apps.
     store: Option<Box<dyn Store>>,
@@ -630,7 +654,6 @@ impl<A: App> Session<A> {
         store: Option<Box<dyn Store>>,
     ) -> Self {
         let tree = shared_view(&app);
-        let state_hash = hash_state(&app.state());
         let capabilities = app.capabilities();
         let config = config.normalized();
         Self {
@@ -652,7 +675,7 @@ impl<A: App> Session<A> {
             snapshots: vec![(0, Arc::clone(&tree))],
             last_tree: tree,
             last_observe_delta: empty_tree_delta(),
-            state_hash,
+            state_hash: OnceLock::new(),
             config,
             store,
         }
@@ -818,8 +841,15 @@ impl<A: App> Session<A> {
         self.app.state()
     }
 
+    /// Deterministic short hash of the logical state.
+    ///
+    /// Computed lazily after each commit: log-disabled sessions that never ask for the
+    /// hash (and log-position commits when logging is disabled) avoid `App::state()`.
+    /// The value is cached until the next committed transition or rollback.
     pub fn state_hash(&self) -> &str {
-        &self.state_hash
+        self.state_hash
+            .get_or_init(|| compute_state_hash(&self.app))
+            .as_str()
     }
 
     pub fn capabilities(&self) -> &[IntentSpec] {
@@ -969,7 +999,22 @@ impl<A: App> Session<A> {
     where
         F: FnOnce(&mut A, &mut Ctx<'_>) -> Result<trel_core::TransitionOutcome, UserError>,
     {
-        let prev_snapshot = self.app.snapshot();
+        // Full snapshots are only required when:
+        // - the app has not opted into atomic transitions (failure rollback), or
+        // - a store is attached (a failed persist must roll back), or
+        // - an undo frame may be recorded (undoable transition with undo_depth > 0).
+        // Non-undoable signals/timers/host events and read-only intents on atomic apps
+        // skip `snapshot()` entirely. See `App::transitions_are_atomic`.
+        let needs_failure_snapshot = !self.app.transitions_are_atomic() || self.store.is_some();
+        let needs_undo_snapshot = match undoable_override {
+            Some(false) => false,
+            Some(true) | None => self.config.undo_depth > 0,
+        };
+        let prev_snapshot = if needs_failure_snapshot || needs_undo_snapshot {
+            Some(self.app.snapshot())
+        } else {
+            None
+        };
         let prev_rng = self.rng.clone();
 
         let outcome = {
@@ -984,17 +1029,34 @@ impl<A: App> Session<A> {
         let outcome = match outcome {
             Ok(o) => o,
             Err(e) => {
-                // Roll back everything so a failed operation is unobservable.
-                let _ = self.app.restore(prev_snapshot);
+                // Roll back everything so a failed operation is unobservable. Atomic apps
+                // guarantee they did not mutate their state before returning `Err`.
+                if let Some(snapshot) = prev_snapshot {
+                    let _ = self.app.restore(snapshot);
+                }
                 self.rng = prev_rng;
                 return Err(e);
             }
         };
+        let has_signal = outcome
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Signal { .. }));
+        if has_signal && prev_snapshot.is_none() {
+            // The atomic contract forbids signal emission when no rollback snapshot was
+            // taken; fail before persisting or committing effects.
+            self.rng = prev_rng;
+            return Err(UserError::internal(
+                "atomic transition emitted Effect::Signal without a rollback snapshot",
+            ));
+        }
 
         for effect in &outcome.effects {
             if let Effect::Signal { name, .. } = effect {
                 if let Err(error) = validate_signal_name(name) {
-                    let _ = self.app.restore(prev_snapshot);
+                    if let Some(snapshot) = prev_snapshot.clone() {
+                        let _ = self.app.restore(snapshot);
+                    }
                     self.rng = prev_rng;
                     return Err(error);
                 }
@@ -1003,18 +1065,21 @@ impl<A: App> Session<A> {
         // Persist before committing effects/undo/log/rev; on a store failure roll back the
         // in-memory transition (the collection-level store write is atomic).
         if let Err(error) = self.persist_store() {
-            let _ = self.app.restore(prev_snapshot);
+            if let Some(snapshot) = prev_snapshot.clone() {
+                let _ = self.app.restore(snapshot);
+            }
             self.rng = prev_rng;
             return Err(error);
         }
-        let has_signal = outcome
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Signal { .. }));
         // Keep every handler's domain delta so signal chains can merge all hops, including
         // the final handler that does not emit another signal.
         let domain_delta = outcome.delta.clone();
         let undoable = undoable_override.unwrap_or(outcome.undoable);
+        if undoable && self.config.undo_depth > 0 && prev_snapshot.is_none() {
+            return Err(UserError::internal(
+                "missing undo snapshot for undoable transition",
+            ));
+        }
         // Timer frames are only needed for undo frames and multi-step signal rollback; keep
         // them off the common hot path when both undo and signal chains are disabled/unused.
         let prev_timers = if has_signal || (undoable && self.config.undo_depth > 0) {
@@ -1025,8 +1090,13 @@ impl<A: App> Session<A> {
         // Only signal-emitting transitions can need multi-step chain rollback, so the
         // heavier metadata/log snapshots stay off the common hot path.
         let rollback = if has_signal {
+            let Some(app_snapshot) = prev_snapshot.clone() else {
+                return Err(UserError::internal(
+                    "missing signal rollback snapshot for transition",
+                ));
+            };
             Some(ChainRollback {
-                app: prev_snapshot.clone(),
+                app: app_snapshot,
                 rng: prev_rng.clone(),
                 timers: prev_timers.clone().unwrap_or_default(),
                 next_timer_order: self.next_timer_order,
@@ -1041,7 +1111,7 @@ impl<A: App> Session<A> {
                 snapshots: self.snapshots.clone(),
                 last_tree: Arc::clone(&self.last_tree),
                 last_observe_delta: self.last_observe_delta.clone(),
-                state_hash: self.state_hash.clone(),
+                state_hash: self.state_hash.get().cloned(),
             })
         } else {
             None
@@ -1079,9 +1149,14 @@ impl<A: App> Session<A> {
         let command_label = command.label();
         if undoable {
             if self.config.undo_depth > 0 {
+                let Some(snapshot) = prev_snapshot else {
+                    return Err(UserError::internal(
+                        "missing undo snapshot for undoable transition",
+                    ));
+                };
                 self.undo_stack.push(UndoFrame {
                     label: command_label,
-                    snapshot: prev_snapshot,
+                    snapshot,
                     timers: prev_timers.unwrap_or_default(),
                     taint: self.taint.clone(),
                 });
@@ -1098,8 +1173,9 @@ impl<A: App> Session<A> {
         self.last_tree = Arc::clone(&new_tree);
         self.last_observe_delta = tree_delta;
         self.record_snapshot(self.rev, new_tree);
-        self.state_hash = hash_state(&self.app.state());
+        self.state_hash = OnceLock::new();
         if self.log_enabled() {
+            let state_hash = self.state_hash().to_string();
             self.record_log(LogEntry {
                 seq: self.rev,
                 rev: self.rev,
@@ -1108,7 +1184,7 @@ impl<A: App> Session<A> {
                 command,
                 result: outcome.result.clone(),
                 undoable,
-                state_hash: self.state_hash.clone(),
+                state_hash,
                 effects: effect_records.clone(),
             });
         }
@@ -1143,7 +1219,7 @@ impl<A: App> Session<A> {
             snapshots: self.snapshots.clone(),
             last_tree: Arc::clone(&self.last_tree),
             last_observe_delta: self.last_observe_delta.clone(),
-            state_hash: self.state_hash.clone(),
+            state_hash: self.state_hash.get().cloned(),
         }
     }
 
@@ -1168,7 +1244,10 @@ impl<A: App> Session<A> {
         self.snapshots = rollback.snapshots;
         self.last_tree = rollback.last_tree;
         self.last_observe_delta = rollback.last_observe_delta;
-        self.state_hash = rollback.state_hash;
+        self.state_hash = OnceLock::new();
+        if let Some(state_hash) = rollback.state_hash {
+            let _ = self.state_hash.set(state_hash);
+        }
         // Keep a persistent store in sync with the rolled-back in-memory state.
         self.persist_store()
     }
@@ -1396,6 +1475,111 @@ impl<A: App> Session<A> {
         )
     }
 
+    /// Ingests a structured drag lifecycle event (`start`/`over`/`drop`/`cancel`).
+    ///
+    /// The payload keeps the closed [`Action`] enum untouched while carrying source
+    /// and target node ids, indices, columns, coordinates and the compatible string
+    /// payload. The runtime verifies that the source node exists, is enabled and lists
+    /// [`Action::Drag`], validates finite coordinates and (when present) that the
+    /// target node exists before dispatching [`HostEvent::Drag`] to [`App::on_event`].
+    /// Drag events are deterministic, non-undoable (they preserve the redo stack) and
+    /// logged as `CommandRecord::HostEvent` with the usual one-revision commit.
+    pub fn act_drag(
+        &mut self,
+        phase: DragPhase,
+        payload: DragPayload,
+    ) -> Result<OpReport, UserError> {
+        payload.validate().map_err(host_input_error)?;
+        let source = self
+            .last_tree
+            .find(&payload.source_id)
+            .ok_or_else(|| UserError::unknown_node(&payload.source_id))?;
+        if !source.actions.contains(&Action::Drag) {
+            return Err(UserError::action_not_allowed(
+                &payload.source_id,
+                Action::Drag,
+                &source.actions,
+            ));
+        }
+        if !source.state.enabled {
+            return Err(UserError::node_disabled(&payload.source_id));
+        }
+        if let Some(target_id) = &payload.target_id {
+            if self.last_tree.find(target_id).is_none() {
+                return Err(UserError::unknown_node(target_id));
+            }
+        }
+        let event = HostEvent::Drag { phase, payload };
+        let handler_event = event.clone();
+        self.run_transition(
+            CommandRecord::HostEvent { event },
+            Some(false),
+            move |app, cx| app.on_event(handler_event, cx),
+        )
+    }
+
+    /// Convenience wrapper for a completed structured drop.
+    pub fn drag_drop(&mut self, payload: DragPayload) -> Result<OpReport, UserError> {
+        self.act_drag(DragPhase::Drop, payload)
+    }
+
+    /// Ingests a host window lifecycle event (focus, blur, resize, move, close request,
+    /// scale factor change, ...) through [`HostEvent::Window`] and [`App::on_event`].
+    /// Events are validated, deterministic, non-undoable and logged as
+    /// `CommandRecord::HostEvent`.
+    pub fn window_event(&mut self, window: WindowEvent) -> Result<OpReport, UserError> {
+        window.validate().map_err(host_input_error)?;
+        let event = HostEvent::Window { window };
+        let handler_event = event.clone();
+        self.run_transition(
+            CommandRecord::HostEvent { event },
+            Some(false),
+            move |app, cx| app.on_event(handler_event, cx),
+        )
+    }
+
+    /// Ingests an IME text composition update (`start`/`update`/`commit`/`cancel`)
+    /// for a semantic node through [`HostEvent::TextComposition`] and
+    /// [`App::on_event`]. The target node must exist and be enabled; composition
+    /// events are deterministic, non-undoable and logged as `CommandRecord::HostEvent`.
+    pub fn text_composition(
+        &mut self,
+        composition: TextCompositionEvent,
+    ) -> Result<OpReport, UserError> {
+        composition.validate().map_err(host_input_error)?;
+        let node = self
+            .last_tree
+            .find(&composition.node)
+            .ok_or_else(|| UserError::unknown_node(&composition.node))?;
+        if !node.state.enabled {
+            return Err(UserError::node_disabled(&composition.node));
+        }
+        let event = HostEvent::TextComposition { composition };
+        let handler_event = event.clone();
+        self.run_transition(
+            CommandRecord::HostEvent { event },
+            Some(false),
+            move |app, cx| app.on_event(handler_event, cx),
+        )
+    }
+
+    /// Generic host event entry. Signals delegate to [`Session::signal`] (keeping
+    /// their existing log shape); drag/window/composition events delegate to their
+    /// validated dedicated methods. Timer events are owned by [`Session::wait`] and
+    /// are rejected here with `input/invalid`.
+    pub fn host_event(&mut self, event: HostEvent) -> Result<OpReport, UserError> {
+        match event {
+            HostEvent::Signal { name, payload } => self.signal(&name, payload),
+            HostEvent::TimerFired { .. } => Err(UserError::invalid_input(
+                "timer_fired events are delivered by wait()",
+            )
+            .with_field("event")),
+            HostEvent::Drag { phase, payload } => self.act_drag(phase, payload),
+            HostEvent::Window { window } => self.window_event(window),
+            HostEvent::TextComposition { composition } => self.text_composition(composition),
+        }
+    }
+
     /// Applies a bounded batch of external host signals as one atomic revision commit.
     ///
     /// Events are delivered in order as [`HostEvent::Signal`] transitions. Unlike calling
@@ -1507,9 +1691,10 @@ impl<A: App> Session<A> {
             self.last_tree = Arc::clone(&new_tree);
             self.last_observe_delta = tree_delta;
             self.record_snapshot(self.rev, new_tree);
-            self.state_hash = hash_state(&self.app.state());
+            self.state_hash = OnceLock::new();
             let result = json!({ "applied": events.len() });
             if self.log_enabled() {
+                let state_hash = self.state_hash().to_string();
                 self.record_log(LogEntry {
                     seq: self.rev,
                     rev: self.rev,
@@ -1520,7 +1705,7 @@ impl<A: App> Session<A> {
                     },
                     result: result.clone(),
                     undoable: false,
-                    state_hash: self.state_hash.clone(),
+                    state_hash,
                     effects: effect_records.clone(),
                 });
             }
@@ -1579,9 +1764,10 @@ impl<A: App> Session<A> {
         self.last_tree = Arc::clone(&new_tree);
         self.last_observe_delta = tree_delta;
         self.record_snapshot(self.rev, new_tree);
-        self.state_hash = hash_state(&self.app.state());
+        self.state_hash = OnceLock::new();
         let result = json!({ "undone": frame.label });
         if self.log_enabled() {
+            let state_hash = self.state_hash().to_string();
             self.record_log(LogEntry {
                 seq: self.rev,
                 rev: self.rev,
@@ -1592,7 +1778,7 @@ impl<A: App> Session<A> {
                 },
                 result: result.clone(),
                 undoable: false,
-                state_hash: self.state_hash.clone(),
+                state_hash,
                 effects: Vec::new(),
             });
         }
@@ -1637,9 +1823,10 @@ impl<A: App> Session<A> {
         self.last_tree = Arc::clone(&new_tree);
         self.last_observe_delta = tree_delta;
         self.record_snapshot(self.rev, new_tree);
-        self.state_hash = hash_state(&self.app.state());
+        self.state_hash = OnceLock::new();
         let result = json!({ "redone": frame.label });
         if self.log_enabled() {
+            let state_hash = self.state_hash().to_string();
             self.record_log(LogEntry {
                 seq: self.rev,
                 rev: self.rev,
@@ -1650,7 +1837,7 @@ impl<A: App> Session<A> {
                 },
                 result: result.clone(),
                 undoable: false,
-                state_hash: self.state_hash.clone(),
+                state_hash,
                 effects: Vec::new(),
             });
         }
@@ -1920,7 +2107,7 @@ impl<A: App> Session<A> {
             taint: self.taint.clone(),
             capabilities: self.capabilities.clone(),
             snapshots,
-            state_hash: self.state_hash.clone(),
+            state_hash: self.state_hash().to_string(),
             config: self.config.clone(),
         }
     }
@@ -1963,7 +2150,7 @@ impl<A: App> Session<A> {
                     ),
                 )
             })?;
-            let hash = hash_state(&self.app.state());
+            let hash = compute_state_hash(&self.app);
             if hash != checkpoint.state_hash {
                 return Err(UserError::new(
                     "checkpoint/invalid",
@@ -2007,7 +2194,7 @@ impl<A: App> Session<A> {
                     ),
                 )
             })?;
-            let final_hash = hash_state(&self.app.state());
+            let final_hash = compute_state_hash(&self.app);
             if final_hash != checkpoint.state_hash {
                 return Err(UserError::new(
                     "checkpoint/invalid",
@@ -2117,7 +2304,8 @@ impl<A: App> Session<A> {
         self.snapshots = restored_snapshots;
         self.last_tree = tree;
         self.last_observe_delta = last_observe_delta;
-        self.state_hash = state_hash;
+        self.state_hash = OnceLock::new();
+        let _ = self.state_hash.set(state_hash);
         Ok(())
     }
 
@@ -2345,6 +2533,9 @@ fn validate_checkpoint_command(command: &CommandRecord) -> Result<(), UserError>
                 })?;
             }
         }
+        CommandRecord::HostEvent { event } => {
+            validate_checkpoint_host_event(event)?;
+        }
         CommandRecord::Undo { label } | CommandRecord::Redo { label } => {
             if label.is_empty() {
                 return Err(invalid_checkpoint(
@@ -2379,12 +2570,13 @@ fn validate_checkpoint_log_entry(
         CommandRecord::Timer { .. }
             | CommandRecord::Signal { .. }
             | CommandRecord::SignalBatch { .. }
+            | CommandRecord::HostEvent { .. }
             | CommandRecord::Undo { .. }
             | CommandRecord::Redo { .. }
     );
     if non_undoable && entry.undoable {
         return Err(invalid_checkpoint(
-            "checkpoint log timer/signal/undo/redo entries must not be undoable",
+            "checkpoint log timer/signal/host-event/undo/redo entries must not be undoable",
         ));
     }
     if matches!(
@@ -2651,6 +2843,35 @@ fn validate_signal_batch(events: &[SignalEvent]) -> Result<(), UserError> {
     Ok(())
 }
 
+fn host_input_error(error: HostInputError) -> UserError {
+    UserError::invalid_input(error.message).with_field(error.field)
+}
+
+fn validate_checkpoint_host_event(event: &HostEvent) -> Result<(), UserError> {
+    let map_error =
+        |message: &str| invalid_checkpoint(format!("checkpoint log host event {message}"));
+    match event {
+        HostEvent::Drag { payload, .. } => payload
+            .validate()
+            .map_err(|error| map_error(&format!("has invalid drag payload: {}", error.message))),
+        HostEvent::Window { window } => window
+            .validate()
+            .map_err(|error| map_error(&format!("has invalid window event: {}", error.message))),
+        HostEvent::TextComposition { composition } => composition.validate().map_err(|error| {
+            map_error(&format!("has invalid text composition: {}", error.message))
+        }),
+        HostEvent::Signal { .. } | HostEvent::TimerFired { .. } => Err(map_error(
+            "must contain a drag, window or text_composition event",
+        )),
+    }
+}
+
+fn compute_state_hash<A: App>(app: &A) -> String {
+    app.state_hash()
+        .filter(|hash| is_valid_state_hash(hash))
+        .unwrap_or_else(|| hash_state(&app.state()))
+}
+
 fn shared_view<A: App>(app: &A) -> Arc<SemanticTree> {
     match app.view_shared() {
         Some(tree) => tree,
@@ -2661,8 +2882,11 @@ fn shared_view<A: App>(app: &A) -> Arc<SemanticTree> {
 /// Produces the next committed tree. The optional incremental `App::view_patch`
 /// contract is tried first against the previous committed tree; rejected/invalid
 /// patches fall back to the shared/full view contract so behavior stays safe.
-fn next_shared_view<A: App>(app: &A, previous: &SemanticTree) -> Arc<SemanticTree> {
+fn next_shared_view<A: App>(app: &A, previous: &Arc<SemanticTree>) -> Arc<SemanticTree> {
     if let Some(patch) = app.view_patch(previous) {
+        if patch.ops.is_empty() && patch.root == previous.root.id {
+            return Arc::clone(previous);
+        }
         if let Ok(tree) = previous.apply_patch_to(&patch) {
             return Arc::new(tree);
         }

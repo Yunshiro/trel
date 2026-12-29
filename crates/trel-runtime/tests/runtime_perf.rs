@@ -561,6 +561,203 @@ fn batched_token_stream_does_one_view_hash_log_and_snapshot_commit() {
     assert!(checkpoint.log.is_empty());
 }
 
+/// Large-tree streaming app used to verify the default/lightweight hot-path call counts.
+struct HotScaleApp {
+    rows: usize,
+    stream: String,
+    atomic: bool,
+    view_calls: Arc<AtomicUsize>,
+    state_calls: Arc<AtomicUsize>,
+    snapshot_calls: Arc<AtomicUsize>,
+}
+
+impl HotScaleApp {
+    fn new(rows: usize, atomic: bool) -> Self {
+        Self {
+            rows,
+            stream: String::new(),
+            atomic,
+            view_calls: Arc::new(AtomicUsize::new(0)),
+            state_calls: Arc::new(AtomicUsize::new(0)),
+            snapshot_calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl App for HotScaleApp {
+    fn name(&self) -> &'static str {
+        "HotScale"
+    }
+
+    fn view(&self) -> SemanticTree {
+        self.view_calls.fetch_add(1, Ordering::SeqCst);
+        let rows: Vec<Node> = (0..self.rows)
+            .map(|i| {
+                Node::new(format!("row/{i}"), Role::Row, format!("Row {i}")).children(vec![
+                    Node::new(format!("row/{i}/title"), Role::Cell, format!("Row {i}"))
+                        .value(format!("Row {i}")),
+                    Node::new(format!("row/{i}/done"), Role::Checkbox, "Done").checked(i % 3 == 0),
+                ])
+            })
+            .collect();
+        SemanticTree::new(Node::new("app", Role::Window, "HotScale").children(vec![
+            Node::new("stream", Role::Text, "Stream").value(self.stream.clone()),
+            Node::new("table", Role::Table, "Rows").children(rows),
+        ]))
+    }
+
+    fn describe(&self) -> Value {
+        json!({
+            "screen": "HotScale",
+            "state": { "rows": self.rows, "stream_len": self.stream.len() }
+        })
+    }
+
+    fn state(&self) -> Value {
+        self.state_calls.fetch_add(1, Ordering::SeqCst);
+        json!({ "hot_scale": { "rows": self.rows, "stream": self.stream } })
+    }
+
+    fn snapshot(&self) -> Value {
+        self.snapshot_calls.fetch_add(1, Ordering::SeqCst);
+        json!({ "rows": self.rows, "stream": self.stream })
+    }
+
+    fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
+        self.rows = snapshot["rows"].as_u64().unwrap_or(0) as usize;
+        self.stream = snapshot["stream"].as_str().unwrap_or_default().to_string();
+        Ok(())
+    }
+
+    fn capabilities(&self) -> Vec<IntentSpec> {
+        Vec::new()
+    }
+
+    fn invoke(
+        &mut self,
+        _intent: &str,
+        _input: Value,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        Err(UserError::unknown_intent("stream"))
+    }
+
+    fn act(
+        &mut self,
+        node: &str,
+        action: Action,
+        _arg: Option<&str>,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        Err(UserError::action_not_allowed(node, action, &[]))
+    }
+
+    fn on_event(
+        &mut self,
+        event: HostEvent,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        if let HostEvent::Signal { name, payload } = event {
+            if name == "token" {
+                self.stream
+                    .push_str(payload["text"].as_str().unwrap_or_default());
+            }
+        }
+        Ok(TransitionOutcome::unit())
+    }
+
+    fn transitions_are_atomic(&self) -> bool {
+        self.atomic
+    }
+}
+
+#[test]
+fn hot_path_atomic_streaming_skips_snapshots_and_lazy_hash_on_large_tree() {
+    let rows = 200usize;
+    let tokens = 20usize;
+    let events: Vec<(&str, Value)> = (0..tokens)
+        .map(|i| {
+            (
+                "token",
+                json!({ "text": format!("{}", char::from(b'a' + (i % 26) as u8)) }),
+            )
+        })
+        .collect();
+
+    let mut default_session =
+        Session::launch_as(7, Actor::test(), |_| HotScaleApp::new(rows, true));
+    for (name, payload) in &events {
+        default_session.signal(name, payload.clone()).unwrap();
+    }
+    let default_app = default_session.app();
+    assert_eq!(
+        default_app.snapshot_calls.load(Ordering::SeqCst),
+        0,
+        "atomic non-undoable signals skip full app snapshots"
+    );
+    assert_eq!(
+        default_app.state_calls.load(Ordering::SeqCst),
+        tokens,
+        "default logging hashes one state per commit (lazy at launch, cached afterwards)"
+    );
+    assert_eq!(
+        default_app.view_calls.load(Ordering::SeqCst),
+        tokens + 1,
+        "launch plus one view per committed signal"
+    );
+    assert_eq!(default_session.log().len(), tokens);
+    assert_eq!(default_session.rev(), tokens as u64);
+    let default_hash = default_session.state_hash().to_string();
+    assert_eq!(default_app.state_calls.load(Ordering::SeqCst), tokens);
+
+    // Lightweight config disables undo/log; the hot path neither snapshots nor materializes
+    // state for a hash until a checkpoint/caller actually asks for it.
+    let light_config = SessionConfig::lightweight().without_undo().without_log();
+    let mut light_session = Session::launch_as_with_config(7, Actor::test(), light_config, |_| {
+        HotScaleApp::new(rows, true)
+    });
+    for (name, payload) in &events {
+        light_session.signal(name, payload.clone()).unwrap();
+    }
+    let light_app = light_session.app();
+    assert_eq!(light_app.snapshot_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        light_app.state_calls.load(Ordering::SeqCst),
+        0,
+        "without logging no state() call is needed on commit"
+    );
+    assert_eq!(light_app.view_calls.load(Ordering::SeqCst), tokens + 1);
+    assert!(light_session.log().is_empty());
+    assert_eq!(light_session.rev(), tokens as u64);
+    let lazy_hash = light_session.state_hash().to_string();
+    assert_eq!(lazy_hash, default_hash);
+    assert_eq!(light_app.state_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(light_session.state_hash(), lazy_hash);
+    assert_eq!(light_app.state_calls.load(Ordering::SeqCst), 1);
+    let checkpoint = light_session.export_checkpoint();
+    assert_eq!(checkpoint.state_hash, lazy_hash);
+    assert_eq!(light_session.tree_json(), default_session.tree_json());
+    assert_eq!(light_session.state(), default_session.state());
+
+    // Legacy (non-atomic) apps keep the historical failure-rollback snapshot per transition.
+    let mut legacy = Session::launch_as_with_config(
+        7,
+        Actor::test(),
+        SessionConfig::lightweight().without_undo().without_log(),
+        |_| HotScaleApp::new(rows, false),
+    );
+    for (name, payload) in &events {
+        legacy.signal(name, payload.clone()).unwrap();
+    }
+    assert_eq!(
+        legacy.app().snapshot_calls.load(Ordering::SeqCst),
+        tokens,
+        "non-atomic apps snapshot every transition for failure rollback"
+    );
+    assert_eq!(legacy.state_hash(), lazy_hash);
+    assert_eq!(legacy.app().state_calls.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 #[ignore = "run with --ignored --nocapture for batch vs sequential streaming timings"]
 fn ignored_batch_streaming_benchmark() {

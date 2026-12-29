@@ -6,7 +6,9 @@
 
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Write};
-use trel_core::{Action, UserError};
+use trel_core::{
+    Action, DragPayload, DragPhase, HostEvent, TextCompositionEvent, UserError, WindowEvent,
+};
 use trel_runtime::{App, AppInit, NodeCheck, Session, SessionConfig, SignalEvent, TreeQuery};
 
 /// Arguments accepted by a generated session binary
@@ -761,6 +763,74 @@ fn dispatch<A: App>(
             let report = session.act(node, action, arg)?;
             Ok(DispatchOut::Reply(report.payload_json()))
         }
+        "drag" => {
+            let phase_str = str_param(params, "phase")?;
+            let phase = DragPhase::parse(phase_str).ok_or_else(|| {
+                UserError::invalid_input(format!(
+                    "unknown drag phase `{phase_str}` (expected start, over, drop or cancel)"
+                ))
+                .with_field("phase")
+            })?;
+            let raw_payload = match params.get("payload") {
+                Some(Value::Object(_)) => params["payload"].clone(),
+                _ => {
+                    // Accept flat params (`phase` plus DragPayload fields) as well as the
+                    // canonical nested `payload` object. In flat form `payload` is the
+                    // DragPayload string field, not the nested object container.
+                    let mut flat = params.clone();
+                    if let Some(object) = flat.as_object_mut() {
+                        object.remove("phase");
+                    }
+                    flat
+                }
+            };
+            let payload: DragPayload = serde_json::from_value(raw_payload).map_err(|error| {
+                UserError::invalid_input(format!("invalid drag payload: {error}"))
+                    .with_field("payload")
+            })?;
+            let report = session.act_drag(phase, payload)?;
+            Ok(DispatchOut::Reply(report.payload_json()))
+        }
+        "window_event" => {
+            let raw = params
+                .get("window")
+                .cloned()
+                .unwrap_or_else(|| params.clone());
+            let window: WindowEvent = serde_json::from_value(raw).map_err(|error| {
+                UserError::invalid_input(format!("invalid window event: {error}"))
+                    .with_field("window")
+            })?;
+            let report = session.window_event(window)?;
+            Ok(DispatchOut::Reply(report.payload_json()))
+        }
+        "text_composition" => {
+            let raw = params
+                .get("composition")
+                .cloned()
+                .unwrap_or_else(|| params.clone());
+            let composition: TextCompositionEvent =
+                serde_json::from_value(raw).map_err(|error| {
+                    UserError::invalid_input(format!("invalid text composition event: {error}"))
+                        .with_field("composition")
+                })?;
+            let report = session.text_composition(composition)?;
+            Ok(DispatchOut::Reply(report.payload_json()))
+        }
+        "host_event" => {
+            let raw = match params.get("event") {
+                Some(Value::String(_)) => params.clone(),
+                Some(Value::Object(_)) => params["event"].clone(),
+                _ => params
+                    .get("payload")
+                    .cloned()
+                    .unwrap_or_else(|| params.clone()),
+            };
+            let event: HostEvent = serde_json::from_value(raw).map_err(|error| {
+                UserError::invalid_input(format!("invalid host event: {error}")).with_field("event")
+            })?;
+            let report = session.host_event(event)?;
+            Ok(DispatchOut::Reply(report.payload_json()))
+        }
         "invoke" => {
             let intent = str_param(params, "intent")?;
             let input = params.get("input").cloned().unwrap_or_else(|| json!({}));
@@ -1086,6 +1156,7 @@ mod tests {
                     self.count += payload["bump"].as_i64().unwrap_or(0);
                     Ok(TransitionOutcome::unit())
                 }
+                _ => Ok(TransitionOutcome::unit()),
             }
         }
     }
@@ -1128,6 +1199,19 @@ mod tests {
             (
                 "signal_batch",
                 json!({ "events": [{ "name": "ping", "payload": { "bump": 1 } }] }),
+            ),
+            (
+                "drag",
+                json!({ "phase": "drop", "payload": { "source_id": "card" } }),
+            ),
+            ("window_event", json!({ "kind": "focus" })),
+            (
+                "text_composition",
+                json!({ "node": "input", "phase": "update", "text": "x" }),
+            ),
+            (
+                "host_event",
+                json!({ "event": "window", "window": { "kind": "focus" } }),
             ),
             ("redo", json!({})),
         ];
@@ -1987,6 +2071,277 @@ mod tests {
             target.invoke("inc", json!({})).unwrap_err().code,
             "forbidden"
         );
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct HostProtoApp {
+        events: Vec<String>,
+    }
+
+    impl HostProtoApp {
+        fn new() -> Self {
+            Self { events: Vec::new() }
+        }
+    }
+
+    impl App for HostProtoApp {
+        fn name(&self) -> &'static str {
+            "HostProto"
+        }
+
+        fn view(&self) -> SemanticTree {
+            SemanticTree::new(Node::new("app", Role::Window, "HostProto").children(vec![
+                Node::new("card", Role::Card, "Card").action(Action::Drag),
+                Node::new("column", Role::Card, "Column"),
+                Node::new("input", Role::TextInput, "Input").action(Action::ComposeText),
+                Node::new("count", Role::Text, "Events").value(self.events.len().to_string()),
+            ]))
+        }
+
+        fn describe(&self) -> Value {
+            json!({ "screen": "HostProto", "state": { "events": self.events.len() } })
+        }
+
+        fn state(&self) -> Value {
+            json!({ "host_proto": { "events": self.events } })
+        }
+
+        fn snapshot(&self) -> Value {
+            json!({ "events": self.events })
+        }
+
+        fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
+            self.events = serde_json::from_value(
+                snapshot.get("events").cloned().unwrap_or_else(|| json!([])),
+            )
+            .map_err(|error| UserError::internal(format!("restore failed: {error}")))?;
+            Ok(())
+        }
+
+        fn capabilities(&self) -> Vec<IntentSpec> {
+            Vec::new()
+        }
+
+        fn invoke(
+            &mut self,
+            intent: &str,
+            _input: Value,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            Err(UserError::unknown_intent(intent))
+        }
+
+        fn act(
+            &mut self,
+            node: &str,
+            action: Action,
+            _arg: Option<&str>,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            Err(UserError::action_not_allowed(node, action, &[]))
+        }
+
+        fn on_event(
+            &mut self,
+            event: HostEvent,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            let drag_phase = match &event {
+                HostEvent::Drag { phase, .. } => Some(*phase),
+                _ => None,
+            };
+            let entry = match event {
+                HostEvent::Drag { phase, payload } => format!(
+                    "drag:{}:{}:{}",
+                    phase.as_str(),
+                    payload.source_id,
+                    payload.target_id.unwrap_or_else(|| "-".into())
+                ),
+                HostEvent::Window { window } => format!("window:{}", window.kind),
+                HostEvent::TextComposition { composition } => format!(
+                    "text:{}:{}:{}",
+                    composition.phase.as_str(),
+                    composition.node,
+                    composition.text
+                ),
+                HostEvent::Signal { name, .. } => format!("signal:{name}"),
+                HostEvent::TimerFired { name } => format!("timer:{name}"),
+            };
+            self.events.push(entry);
+            Ok(match drag_phase {
+                Some(phase) => TransitionOutcome::ok(json!({ "phase": phase.as_str() })),
+                None => TransitionOutcome::unit(),
+            })
+        }
+    }
+
+    fn host_call(session: &mut Session<HostProtoApp>, method: &str, params: Value) -> Value {
+        let request = json!({
+            "id": 1,
+            "token": "secret",
+            "method": method,
+            "params": params,
+        });
+        handle_line(session, "secret", &request.to_string()).0
+    }
+
+    #[test]
+    fn protocol_dispatches_structured_drag_window_and_composition_events() {
+        let mut session = Session::launch_as(7, Actor::test(), |_| HostProtoApp::new());
+        let response = host_call(
+            &mut session,
+            "drag",
+            json!({
+                "phase": "drop",
+                "payload": {
+                    "source_id": "card",
+                    "target_id": "column",
+                    "source_index": 1,
+                    "target_index": 0,
+                    "target_column": "done",
+                    "x": 12.5,
+                    "y": 48.0,
+                    "payload": "Card"
+                }
+            }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(response["result"]["result"], json!({ "phase": "drop" }));
+        assert_eq!(response["result"]["observation"]["rev"], 1);
+        assert_eq!(
+            session.state()["host_proto"]["events"][0],
+            "drag:drop:card:column"
+        );
+        assert_eq!(session.log()[0].command.label(), "drag:drop:card");
+
+        // Flat payload parameters are accepted as well as nested `payload`.
+        let response = host_call(
+            &mut session,
+            "drag",
+            json!({
+                "phase": "start",
+                "source_id": "card",
+                "source_index": 0,
+                "payload": "Card"
+            }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(
+            session.state()["host_proto"]["events"][1],
+            "drag:start:card:-"
+        );
+
+        let response = host_call(
+            &mut session,
+            "window_event",
+            json!({ "kind": "resize", "window_id": "main", "width": 800.0, "height": 600.0 }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        let response = host_call(
+            &mut session,
+            "text_composition",
+            json!({ "node": "input", "phase": "update", "text": "ni", "cursor": 2 }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        let response = host_call(
+            &mut session,
+            "text_composition",
+            json!({ "node": "input", "phase": "commit", "text": "你好" }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(
+            session.state()["host_proto"]["events"],
+            json!([
+                "drag:drop:card:column",
+                "drag:start:card:-",
+                "window:resize",
+                "text:update:input:ni",
+                "text:commit:input:你好"
+            ])
+        );
+        assert_eq!(session.rev(), 5);
+        assert_eq!(session.log().len(), 5);
+        assert!(session
+            .log()
+            .iter()
+            .all(|entry| matches!(entry.command, CommandRecord::HostEvent { .. })));
+
+        // Generic host_event accepts canonical and wrapped event objects; signals keep the
+        // legacy command shape.
+        let response = host_call(
+            &mut session,
+            "host_event",
+            json!({ "event": "window", "window": { "kind": "focus" } }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        let response = host_call(
+            &mut session,
+            "host_event",
+            json!({
+                "event": {
+                    "event": "text_composition",
+                    "composition": { "node": "input", "phase": "cancel" }
+                }
+            }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        let response = host_call(
+            &mut session,
+            "host_event",
+            json!({ "event": "signal", "name": "ping", "payload": {} }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(session.log().last().unwrap().command.label(), "signal:ping");
+        assert_eq!(
+            session.state()["host_proto"]["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            8
+        );
+
+        // Validation errors are structured and leave the session untouched.
+        let before_rev = session.rev();
+        let before_events = session.state()["host_proto"]["events"].clone();
+        let response = host_call(
+            &mut session,
+            "drag",
+            json!({ "phase": "bogus", "payload": { "source_id": "card" } }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "phase");
+        let response = host_call(
+            &mut session,
+            "drag",
+            json!({ "phase": "drop", "payload": { "source_id": "" } }),
+        );
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "source_id");
+        let response = host_call(
+            &mut session,
+            "drag",
+            json!({ "phase": "drop", "payload": { "source_id": "count" } }),
+        );
+        assert_eq!(response["error"]["code"], "node/action-not-allowed");
+        let response = host_call(&mut session, "window_event", json!({ "kind": "" }));
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "kind");
+        let response = host_call(
+            &mut session,
+            "text_composition",
+            json!({ "node": "missing", "phase": "update", "text": "x" }),
+        );
+        assert_eq!(response["error"]["code"], "node/unknown");
+        let response = host_call(
+            &mut session,
+            "text_composition",
+            json!({ "node": "input", "phase": "bogus", "text": "x" }),
+        );
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "composition");
+        assert_eq!(session.rev(), before_rev);
+        assert_eq!(session.state()["host_proto"]["events"], before_events);
     }
 
     #[test]
