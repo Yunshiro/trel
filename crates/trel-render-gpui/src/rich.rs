@@ -5,7 +5,9 @@
 //! structured blocks to GPUI elements; no HTML is ever emitted or interpreted.
 
 use gpui::{div, prelude::*, px, AnyElement, SharedString};
-use trel_render_html::markdown::{Block, Inline, ListItem as MdListItem, ListKind, TableAlignment};
+use trel_render_html::markdown::{
+    Block, ChatBlock, ChatStatus, Inline, ListItem as MdListItem, ListKind, TableAlignment,
+};
 
 use crate::components::render::styled_text;
 use crate::text::TypeScale;
@@ -322,7 +324,97 @@ fn render_block(block: &Block, theme: &ResolvedTheme, depth: usize) -> AnyElemen
             .h(px(1.0))
             .bg(theme.colors.hairline.to_gpui())
             .into_any_element(),
+        Block::Chat(chat) => render_chat_block(chat, theme),
     }
+}
+
+fn status_label(status: Option<ChatStatus>) -> Option<&'static str> {
+    status.map(ChatStatus::label)
+}
+
+fn render_chat_block(chat: &ChatBlock, theme: &ResolvedTheme) -> AnyElement {
+    let (kind, title, status, body, is_patch) = match chat {
+        ChatBlock::Reasoning(block) => (
+            "Reasoning",
+            block
+                .title
+                .clone()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "Reasoning".to_string()),
+            block.status,
+            block.content.clone(),
+            false,
+        ),
+        ChatBlock::ToolCall(block) => {
+            let title = match (block.name.as_deref(), block.id.as_deref()) {
+                (Some(name), Some(id)) => format!("{name} ({id})"),
+                (Some(name), None) => name.to_string(),
+                (None, Some(id)) => format!("Tool ({id})"),
+                (None, None) => "Tool call".to_string(),
+            };
+            ("Tool call", title, block.status, block.content.clone(), false)
+        }
+        ChatBlock::FilePatch(block) => {
+            let path = block
+                .path
+                .clone()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "File patch".to_string());
+            ("File patch", path, block.status, block.patch.clone(), true)
+        }
+    };
+    let mut header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(theme.spacing.xs))
+        .child(styled_text(
+            div().child(SharedString::from(format!("{kind}: {title}"))),
+            theme,
+            TypeScale::Label,
+            theme.colors.ink,
+        ));
+    if let Some(label) = status_label(status) {
+        let tone = match status {
+            Some(ChatStatus::Error) => theme.colors.ink,
+            Some(ChatStatus::Done) => theme.colors.ink_muted,
+            _ => theme.colors.accent_dot,
+        };
+        header = header.child(styled_text(
+            div().child(SharedString::from(label)),
+            theme,
+            TypeScale::Caption,
+            tone,
+        ));
+    }
+    let body: AnyElement = if is_patch {
+        let lines: Vec<AnyElement> = crate::syntax::highlight_code(&body, "diff")
+            .into_iter()
+            .map(|line| crate::syntax::render_code_line(&line, theme))
+            .collect();
+        div().flex().flex_col().children(lines).into_any_element()
+    } else {
+        styled_text(
+            div().child(SharedString::from(body)),
+            theme,
+            TypeScale::Small,
+            theme.colors.ink_secondary,
+        )
+        .into_any_element()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme.spacing.xs))
+        .w_full()
+        .rounded(px(theme.radii.md))
+        .border_1()
+        .border_color(theme.colors.hairline.to_hsla())
+        .bg(theme.colors.subtle.to_gpui())
+        .p(px(theme.spacing.sm))
+        .child(header)
+        .child(body)
+        .into_any_element()
 }
 
 fn table_cell(
