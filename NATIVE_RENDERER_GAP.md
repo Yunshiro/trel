@@ -11,7 +11,9 @@
 > 进展（2026-12-29，HEAD 见提交历史）：T0 原生 GPUI 骨架（32 角色、主题桥接、
 > mock-platform 测试）、Windows 回环 TCP 会话传输、RichText 结构化 Markdown 模型、
 > `trel-core` 瞬态交互状态/Action 扩展与 `CompiledProps` typed/compiled props 层
-> （3.1）已落地；其余条目仍在推进。
+> （3.1）、HTML/native 共享契约一致性测试、Windows headless mock-platform CI 作业、
+> `trel-bench` 基准套件（含基线）、原生渲染器使用/迁移指南与 0.x 版本兼容策略已落地；
+> 6.4 的真实 GPU/软件光栅像素渲染仍缺；其余条目仍在推进。
 >
 > 为什么放在根目录：`.gitignore` 忽略了 `/docs/`，因此本清单放在仓库根目录；
 > 如需移到 `docs/` 需先调整 `.gitignore`。
@@ -110,11 +112,11 @@
 
 - [~] **原生渲染快照测试/PNG 黄金截图流水线**：已有 GPUI mock-platform 布局/绘制与点击测试；GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`，PNG 黄金截图流水线仍缺
 - [~] **原生交互测试驱动**：已有 mock-platform 点击→`ActionEvent` 测试；鼠标拖拽/键盘/IME 事件驱动真实渲染器仍缺（`TestApp` 只驱动 `Session`）
-- [ ] **HTML 与原生一致性测试**：组件 token/schema 一致，主题变量在两端解析一致（现在 HTML 是视觉参考，原生是另一个实现，容易漂移）
-- [ ] **Windows CI 的图形/渲染作业**（GPU 或软件回退）
-- [~] **文档/示例/迁移说明**：已有 `crates/trel-render-gpui/README.md` 用法与 32 角色支持矩阵；完整迁移说明与示例仍缺
-- [ ] **性能基准**：启动时间、帧时间、长会话流式、大列表（仅有 `trel-runtime` 的 ignored 规模测试，无 `benches/` 与渲染基准）
-- [~] **版本与发布**：目前 0.1.0 未发布到 crates.io、无稳定 API；`trel-render-gpui` 已声明独立 `rust-version = "1.89"`，但整体版本锁定与兼容策略仍缺
+- [x] **HTML 与原生一致性测试**：新增 `crates/trel-contract-tests` 集成测试，校验 94 个 `Role` 在 schema、`Role::ALL`、HTML `data-node` 渲染路径与 GPUI `RenderKind`/`SUPPORTED_ROLES`/fallback 分区之间一致；校验 `trel-theme` 全部 token 名称/值经 CSS 变量（light/dark）到 GPUI `ResolvedTheme` 全字段（颜色/字体/圆角/间距/阴影/动效）一致，覆盖内置与自定义主题覆盖
+- [~] **Windows CI 的图形/渲染作业**（GPU 或软件回退）：已在 `windows-latest` 新增 `native-render-windows` 作业，headless mock platform 运行 `cargo test -p trel-render-gpui --locked`、`cargo test -p trel-contract-tests --locked` 与 `trel-bench --quick --only native` 冒烟（不需要 GPU/真实窗口）；真实 GPU 或软件光栅化像素/PNG 离屏作业仍缺（GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`）
+- [x] **文档/示例/迁移说明**：已有 `crates/trel-render-gpui/README.md`（用法与 32 角色支持矩阵）与 `examples/hello.rs`；新增根目录 `NATIVE_RENDERER_GUIDE.md` 覆盖原生用法、主题桥接、角色矩阵引用、从 HTML 预览迁移步骤与 T0 边界，并在 README/TESTING 中链接
+- [x] **性能基准**：新增 `crates/trel-bench`（仅 `std::time`，`cargo run -p trel-bench --release -- [--quick|--large|--only <name>]`）覆盖启动/GPUI 上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐与 GPUI mock-platform 帧绘制；用法、口径与基线记录在 `BENCHMARKS.md`（原 `trel-runtime` ignored 规模测试保留）
+- [x] **版本与发布**：新增 `VERSIONING.md`，明确 0.1.0 未发布/公共 alpha、workspace 统一版本、工作区 MSRV 1.85 与 `trel-render-gpui`（及依赖它的测试/基准）1.89+、git `rev`/`tag` 锁定、弃用/破坏性变更/发布检查清单；`trel-render-gpui` 已声明 `rust-version = "1.89"` 且 MSRV job 排除相关 crate（尚未首次打 tag/发布 crates.io）
 
 ## 建议的推进顺序
 

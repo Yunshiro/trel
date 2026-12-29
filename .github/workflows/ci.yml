@@ -22,7 +22,7 @@ jobs:
           cargo fmt
           -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui
           -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto
-          -p trel-macros -p trel-cli -- --check
+          -p trel-macros -p trel-cli -p trel-contract-tests -p trel-bench -- --check
 
   clippy:
     name: clippy
@@ -48,6 +48,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked --all-targets
 
+  native-render-windows:
+    name: native render (windows, headless mock platform)
+    runs-on: windows-latest
+    env:
+      # GPUI's TestAppContext uses its mock platform: no GPU device, headless
+      # renderer or visible desktop is created, so this job is safe on a
+      # software-only Windows runner. It deliberately does not claim GPU pixel
+      # rendering (GPUI 0.3.0 lacks PlatformHeadlessRenderer on Windows).
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: GPUI mock-platform layout/draw and action tests
+        run: cargo test -p trel-render-gpui --locked
+      - name: HTML/native shared contract consistency tests
+        run: cargo test -p trel-contract-tests --locked
+      - name: Headless native render smoke (bench binary, quick)
+        run: cargo run -p trel-bench --locked -- --quick --only native
+
   docs:
     name: rustdoc
     runs-on: ubuntu-latest
@@ -68,8 +88,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85.0
       - uses: Swatinem/rust-cache@v2
       # GPUI 0.3.0 tracks latest stable Rust (its dependency graph requires 1.89+),
-      # so the experimental native renderer is excluded from the 1.85 MSRV job.
-      - run: cargo check --workspace --all-targets --locked --exclude trel-render-gpui
+      # so the experimental native renderer and the test/bench crates that depend
+      # on it are excluded from the 1.85 MSRV job.
+      - run: >-
+          cargo check --workspace --all-targets --locked
+          --exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench
 
   example-and-scaffold:
     name: example + scaffold e2e

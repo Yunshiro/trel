@@ -5298,6 +5298,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "trel-bench"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "serde",
+ "serde_json",
+ "trel-core",
+ "trel-render-gpui",
+ "trel-render-html",
+ "trel-runtime",
+ "trel-theme",
+]
+
+[[package]]
 name = "trel-cli"
 version = "0.1.0"
 dependencies = [
@@ -5320,6 +5334,16 @@ dependencies = [
  "serde_json",
  "trel-core",
  "trel-spec",
+]
+
+[[package]]
+name = "trel-contract-tests"
+version = "0.1.0"
+dependencies = [
+ "trel-core",
+ "trel-render-gpui",
+ "trel-render-html",
+ "trel-theme",
 ]
 
 [[package]]

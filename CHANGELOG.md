@@ -83,6 +83,28 @@ All notable changes to this project are documented in this file.
   host as `ActionEvent`s. Tests cover mapping logic plus GPUI mock-platform
   layout/draw and click dispatch; GPUI 0.3.0 tracks latest stable Rust (currently
   requires Rust 1.89) so this crate is excluded from the workspace MSRV job.
+  Added `examples/hello.rs` and root guides `NATIVE_RENDERER_GUIDE.md`
+  (usage/migration/role-matrix reference), `VERSIONING.md` (0.x compatibility,
+  MSRV split and git/tag pinning policy) and `BENCHMARKS.md`.
+- HTML/native contract consistency tests: new `trel-contract-tests` integration
+  crate asserts that all 94 `Role`s are covered by the semantic schema, HTML
+  preview `data-node` hooks and GPUI `RenderKind` dispatch/fallback partition
+  (`Role::ALL`, `SUPPORTED_ROLES`, `supported_roles()`, `fallback_roles()` all
+  agree), and that every `trel-theme` token resolves identically across the
+  theme CSS variables emitted into HTML and the native GPUI `ResolvedTheme`
+  for light/dark built-in and custom themes (colors, fonts, radii, spacing,
+  shadows and motion). Like `trel-render-gpui`, this crate/tests need Rust 1.89+.
+- Runnable benchmarks: new `trel-bench` binary crate using `std::time` only
+  (no criterion dependency) covering session startup, GPUI mock-platform
+  context/window setup and frame draw, runtime transition and streaming-style
+  batch throughput, large-list tree diff/observe, and HTML render throughput.
+  Usage, methodology and baseline numbers are documented in `BENCHMARKS.md`.
+- Windows headless native-render CI job: `.github/workflows/ci.yml` adds
+  `native-render-windows` on `windows-latest` running
+  `cargo test -p trel-render-gpui --locked`, `cargo test -p trel-contract-tests
+  --locked` and a `trel-bench --quick --only native` smoke without creating a
+  GPU device or window; it does not claim real GPU pixel rendering or PNG
+  golden screenshots (GPUI 0.3.0 lacks `PlatformHeadlessRenderer` on Windows).
 - Deterministic session checkpoints: `Session::export_checkpoint` /
   `export_checkpoint_compact` / `restore_checkpoint` / `from_checkpoint` and
   file helpers `save_checkpoint` / `save_checkpoint_compact` /

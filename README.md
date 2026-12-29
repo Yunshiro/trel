@@ -289,7 +289,7 @@ cd examples/tasks
 
 ## 原生 GPU 渲染（trel-render-gpui，T0 实验）
 
-`crates/trel-render-gpui` 在 GPUI 0.3.0 上提供原生窗口渲染的 T0 骨架：读取同一份 `SemanticTree`，把 `trel-theme` 的颜色/字体/圆角/间距/阴影/动效 token 映射为 GPUI 类型，并渲染核心角色。它独立于 HTML 预览与 `trel` 门面 crate，不改变现有 `trel` 的依赖与行为。GPUI 0.3.0 跟踪最新 stable（其依赖图当前需要 Rust 1.89+，高于工作区其余部分的 1.85 MSRV）。
+`crates/trel-render-gpui` 在 GPUI 0.3.0 上提供原生窗口渲染的 T0 骨架：读取同一份 `SemanticTree`，把 `trel-theme` 的颜色/字体/圆角/间距/阴影/动效 token 映射为 GPUI 类型，并渲染核心角色。它独立于 HTML 预览与 `trel` 门面 crate，不改变现有 `trel` 的依赖与行为。GPUI 0.3.0 跟踪最新 stable（其依赖图当前需要 Rust 1.89+，高于工作区其余部分的 1.85 MSRV）。完整用法、迁移步骤与角色矩阵说明见 [NATIVE_RENDERER_GUIDE.md](NATIVE_RENDERER_GUIDE.md)，版本/兼容/MSRV 策略见 [VERSIONING.md](VERSIONING.md)，可运行基准见 [BENCHMARKS.md](BENCHMARKS.md)，可运行窗口示例为 `cargo run -p trel-render-gpui --example hello`。
 
 ```rust
 use trel_core::{Node, Role, SemanticTree};
@@ -309,7 +309,7 @@ run(tree, RenderOptions::default().title("Trel Demo").size(960.0, 640.0));
 
 字体族来自主题 `--font-display` / `--font-body` / `--font-mono`，并始终追加 CJK 回退：`Noto Sans SC`、`Noto Sans CJK SC`，在 Windows 追加 `Microsoft YaHei`（macOS 追加 `PingFang SC`）。类型比例、状态视觉与角色参数（Grid cols/gap、Padding 简写、Stack 对齐、Scroll 上限、Progress 百分比、Tag/Badge/Avatar 变体等）与 HTML 预览默认值保持一致。
 
-**角色支持矩阵**（`SUPPORTED_ROLES` / `RenderKind`，共 32 个；其余 62 个角色回退为通用虚线容器并保留角色名、标签与子节点）：
+**角色支持矩阵**（`SUPPORTED_ROLES` / `RenderKind`，当前基线共 32 个；其余 62 个角色回退为通用虚线容器并保留角色名、标签与子节点；`trel-contract-tests` 会校验 94 个 `Role` 的 schema/HTML/GPUI 分发覆盖与主题 token 一致性）：
 
 | 分类 | 已原生渲染的 Role |
 |---|---|
@@ -323,7 +323,7 @@ run(tree, RenderOptions::default().title("Trel Demo").size(960.0, 640.0));
 
 - 已映射 hover / pressed / selected / checked / focused / disabled / busy / invalid 等状态的视觉表现；输入控件为只读展示（不包含原生文本编辑、光标/选区、IME 或本地勾选状态），点击只通过 `on_action` 上报声明动作。
 - `Image` 仅渲染带 alt 文本的占位框，不加载 URL/本地文件；`Icon`/`IconButton` 使用单色文本字形，不打包 SVG 资源；`Progress` 的 `circular` 与不确定态仅为静态占位，动画未接入。
-- 只实现纯映射单测与 mock-platform 布局/绘制测试（`gpui::TestAppContext`，含点击触发 `ActionEvent`）；GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`，因此没有 PNG 像素快照黄金测试。语义角色/状态尚未映射为 GPUI/AccessKit 无障碍节点，`IconButton` 的 `Tooltip` 子节点暂不展示；`[css]` / `[component.<key>]` 扩展仍仅用于 HTML 预览。
+- 只实现纯映射单测与 mock-platform 布局/绘制测试（`gpui::TestAppContext`，含点击触发 `ActionEvent`）；GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`，因此没有 PNG 像素快照黄金测试。Windows CI 的 `native-render-windows` 作业在 `windows-latest` 上以 headless mock platform 运行 `cargo test -p trel-render-gpui --locked`、`trel-contract-tests` 与 `trel-bench --quick --only native` 冒烟（不创建 GPU 设备/真实窗口，不宣称 GPU 像素渲染）。语义角色/状态尚未映射为 GPUI/AccessKit 无障碍节点，`IconButton` 的 `Tooltip` 子节点暂不展示；`[css]` / `[component.<key>]` 扩展仍仅用于 HTML 预览。
 - 非核心角色（Table/Dialog/Drawer/Tabs/Combobox/Calendar/Map/WebView/Video 等）走 `RenderKind::Fallback`，不宣称原生支持；`trel_render_gpui::is_supported(role)` / `supported_roles()` 可查询。
 
 ## 工作区结构
@@ -334,7 +334,9 @@ run(tree, RenderOptions::default().title("Trel Demo").size(960.0, 640.0));
 | `trel-core` | `Uuid`、`Date`、`Action`、`Node`/`Role`/`NodeState`/`Origin` 语义树、`IntentSpec`、`Effect`、`TransitionOutcome`、`UserError`、94 角色组件 schema/校验、`CompiledProps` typed props 与类型化构建器 |
 | `trel-theme` | 设计 token TOML 模型（完整主题 / `extends = "light"` 覆盖与校验、`[dark.*]` 暗色覆盖、`[css]` 变量与 `[component.<key>]` 安全覆盖）、Geist Light/dark token 与 CSS 变量 |
 | `trel-render-html` | 语义树 → 自包含 HTML/CSS 渲染器（含交互脚本、公开结构化 Markdown 模型与组件画廊示例） |
-| `trel-render-gpui` | 实验性 T0 原生 GPUI 渲染器：主题 token 桥接、字体 CJK 回退、32 个核心 Role 与通用回退（只读输入、占位图片/图标；需要 Rust 1.89+） |
+| `trel-render-gpui` | 实验性 T0 原生 GPUI 渲染器：主题 token 桥接、字体 CJK 回退、32 个核心 Role 与通用回退（只读输入、占位图片/图标；需要 Rust 1.89+）；含 `examples/hello.rs` |
+| `trel-contract-tests` | HTML/native 共享契约一致性集成测试（94 Role schema/分发/HTML 覆盖、主题 token 在 `trel-theme` → HTML CSS 变量 → GPUI `ResolvedTheme` 的 light/dark 一致性；需要 Rust 1.89+） |
+| `trel-bench` | `std::time` 基准二进制 `trel-bench`：启动/GPUI 上下文、运行时转移与流式批次、大列表 diff/observe、HTML 渲染、GPUI mock-platform 帧绘制（需要 Rust 1.89+，用法见 [BENCHMARKS.md](BENCHMARKS.md)） |
 | `trel-spec` | `app.toml` 事实模型、校验诊断（`TREL-SPEC-*`）、`trel explain` 规则表 |
 | `trel-codegen` | 规格 → 可读 Rust 代码、能力清单、默认测试、规格指纹 |
 | `trel-runtime` | 对象安全 `App` trait、确定性 `Session`、虚拟时钟、Timer/Signal 效果、undo/redo、确定性检查点（`SessionCheckpoint`）、事件日志、观察 diff、状态查询 |
@@ -351,6 +353,13 @@ cargo test --workspace                # 全量测试（spec、codegen、runtime�
 # 重新生成组件画廊 / Drawer 预览
 cargo run -p trel-render-html --example gallery -- examples/tasks/previews/components.html
 cargo run -p trel-render-html --example gallery -- --drawer examples/tasks/previews/tasks-drawer.html
+
+# 原生 GPUI mock-platform 测试与 HTML/native 契约一致性测试
+cargo test -p trel-render-gpui --locked
+cargo test -p trel-contract-tests --locked
+
+# 性能基准（std::time，无额外基准框架依赖；用法与基线见 BENCHMARKS.md）
+cargo run -p trel-bench --release -- --quick
 
 # 在示例项目里走同一套门禁
 cd examples/tasks
@@ -373,7 +382,7 @@ cd examples/tasks
 - 会话协议为每个连接使用独立线程（请求串行进入同一会话线程），限制单行请求 1 MiB 并带 30 秒空闲超时，慢/空闲客户端不会阻塞其他客户端；CLI 的 RPC 也带 30 秒读写超时。大检查点恢复走受会话 token 保护的分块上传：`restore_begin { total_bytes }`（≤ 64 MiB，返回 `upload_id`）、`restore_chunk { upload_id, data }`（每块 ≤ 128 KiB 文本，保证转义后的请求行仍远低于 1 MiB）、`restore_commit { upload_id }`（解析后复用安全 `restore_checkpoint` 路径）与 `restore_abort { upload_id }`；每个会话同时只保留一个上传槽位（新 `restore_begin` 替换旧上传），空闲 60 秒或 commit 失败/成功后立即清理，所有方法都要求正确 token；小检查点仍可用内联 `restore { checkpoint }`。`trel restore FILE` 自动读取 ≤ 64 MiB 文件并按 UTF-8 边界分块上传（本地格式错误/超大文件在连接会话前报 `checkpoint/invalid`/`checkpoint/too-large`），Windows 上同样通过回环 TCP 传输执行，协议 dispatch 与分块逻辑也有跨平台单测。
 - `trel run` 先通过 `cargo build --bin` 构建，再直接启动会话二进制（记录真实 pid），会自动清理崩溃遗留的 `.trel/session.json` 与 socket / 端点 discovery 文件；`trel stop` 在 RPC 不可用时会按 pid 兜底终止（Unix 为 TERM/KILL，Windows 为 `tasklist`/`taskkill`）并清理陈旧文件。
 - 运行时保留最近 256 个 revision 的语义树快照用于 `observe --since`（更早的 revision 会返回 `validation/invalid`），事件日志保留最近 10,000 条，undo/redo 各保留最近 64 帧；检查点默认包含这些历史，`--compact` / `export_checkpoint_compact` / `history: false` 仅省略旧树快照（恢复后的未来行为仍完全一致，仅旧 revision 的 `observe --since` 不可用），仍保留有界日志与 undo/redo 栈，因此 compact 检查点仍可能超过单行 1 MiB；大检查点应通过 `trel restore FILE` 的自动分块上传（协议总上限 64 MiB，不再受 1 MiB 单行限制）或 `from_checkpoint_with_principal`/`from_checkpoint_file_with_principal` 恢复。
-- 尚未发布到 crates.io，请使用 git 依赖并通过 tag / `rev` 锁定版本。
+- 尚未发布到 crates.io，请使用 git 依赖并通过 tag / `rev` 锁定版本；0.x 未稳定 API、MSRV（工作区 1.85 / `trel-render-gpui` 及其测试与基准 1.89+）、兼容/弃用/发布策略见 [VERSIONING.md](VERSIONING.md)。
 
 ## 许可证
 

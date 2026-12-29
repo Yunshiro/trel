@@ -1,0 +1,20 @@
+[package]
+name = "trel-contract-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# Integration tests depend on trel-render-gpui, which tracks GPUI 0.3.0 and
+# requires Rust 1.89+ (newer than the rest of the workspace's 1.85 MSRV).
+rust-version = "1.89"
+publish = false
+repository.workspace = true
+description = "Cross-crate contract consistency tests for Trel renderers."
+
+[dev-dependencies]
+trel-core.workspace = true
+trel-theme.workspace = true
+trel-render-html.workspace = true
+trel-render-gpui.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "trel-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# Depends on trel-render-gpui (GPUI 0.3.0), which requires Rust 1.89+.
+rust-version = "1.89"
+publish = false
+repository.workspace = true
+description = "Runnable standard-library benchmark suite for Trel runtime, HTML and native GPUI renderers."
+
+[[bin]]
+name = "trel-bench"
+path = "src/main.rs"
+
+[dependencies]
+trel-core.workspace = true
+trel-theme.workspace = true
+trel-runtime.workspace = true
+trel-render-html.workspace = true
+trel-render-gpui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

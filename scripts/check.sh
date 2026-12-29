@@ -7,7 +7,7 @@ set -eu
 cargo fmt \
   -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui \
   -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto \
-  -p trel-macros -p trel-cli -- --check
+  -p trel-macros -p trel-cli -p trel-contract-tests -p trel-bench -- --check
 
 cargo clippy --workspace --all-targets --locked -- -D warnings
 # --all-targets also builds integration tests and examples, including the

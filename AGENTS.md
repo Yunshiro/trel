@@ -9,7 +9,9 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `crates/trel-core` — 语义树与公开模型（`Node`/`Role`/`NodeState`/`Action`/`Effect`/`IntentSpec` 等）
   - `crates/trel-theme` — 设计 token TOML 模型（完整自定义主题 / `extends = "light"` 部分覆盖与校验、每主题 `[dark.*]` 暗色覆盖、`[css]` 自定义变量与 `[component.<key>]` 安全组件覆盖）、Geist Light/dark token 与 `:root` CSS 变量
   - `crates/trel-render-html` — 语义树 → 自包含 HTML/CSS 渲染器（URL allowlist、交互脚本）；`examples/gallery.rs` 生成画廊与预览
-  - `crates/trel-render-gpui` — 实验性 T0 原生 GPUI 渲染器（GPUI 0.3.0）：主题 token 桥接、CJK 字体回退、32 个核心 Role 原生渲染与通用回退、只读输入/占位图片与图标、GPUI mock-platform 布局与点击测试；依赖图需要 Rust 1.89+，不参与 1.85 MSRV 检查
+  - `crates/trel-render-gpui` — 实验性 T0 原生 GPUI 渲染器（GPUI 0.3.0）：主题 token 桥接、CJK 字体回退、32 个核心 Role 原生渲染与通用回退、只读输入/占位图片与图标、`examples/hello.rs`、GPUI mock-platform 布局与点击测试；依赖图需要 Rust 1.89+，不参与 1.85 MSRV 检查
+  - `crates/trel-contract-tests` — HTML/native 共享契约一致性集成测试（94 个 Role 的 schema/dispatch/fallback、`Role::ALL` 覆盖、主题 token 在 `trel-theme` → HTML CSS 变量 → GPUI `ResolvedTheme` 的 light/dark 一致性）；依赖 `trel-render-gpui`，需要 Rust 1.89+
+  - `crates/trel-bench` — 可运行 `std::time` 基准套件二进制 `trel-bench`（启动/上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐、GPUI mock-platform 帧绘制）；依赖 `trel-render-gpui`，需要 Rust 1.89+
   - `crates/trel-spec` — `app.toml` 解析、校验诊断（`TREL-SPEC-*`）与 `explain` 规则
   - `crates/trel-codegen` — `app.toml` → 可读 Rust、`capabilities.json`、默认测试与规格指纹
   - `crates/trel-runtime` — `App` trait、确定性 `Session`、虚拟时钟、undo/redo、确定性检查点、Timer/Signal 效果、事件日志、观察 diff 与查询
@@ -17,9 +19,12 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `crates/trel-proto` — 本机逐行 JSON 会话协议（Unix domain socket / Windows 回环 TCP；每会话 token；含 redo/signal/checkpoint/restore 与分块 restore_begin/chunk/commit/abort）
   - `crates/trel-cli` — `trel` 二进制：`new/gen/check/test/bless/run/describe/tree/act/invoke/observe/expect/trace/wait/undo/redo/signal/checkpoint/restore/stop/preview/explain/catalog/docs`
   - `examples/tasks` — 示例应用（`table` + `form`）；细节见 `examples/tasks/AGENTS.md`
-  - `.github/workflows/ci.yml` — CI（rustfmt / clippy / 三平台测试 / rustdoc / MSRV / 示例与脚手架 e2e）
+  - `.github/workflows/ci.yml` — CI（rustfmt / clippy / 三平台测试 / Windows 原生 headless mock-platform 渲染作业 / rustdoc / MSRV / 示例与脚手架 e2e）
   - `scripts/check.sh` — 本地统一检查入口（fmt + clippy + 全量测试 + rustdoc + 示例门禁）
   - `TESTING.md` — 测试分层、跨平台注意事项与新增测试约定
+  - `BENCHMARKS.md` — `trel-bench` 用法、测量口径与基线结果
+  - `NATIVE_RENDERER_GUIDE.md` — `trel-render-gpui` 用法、角色矩阵引用与从 HTML 预览迁移的说明
+  - `VERSIONING.md` — 0.1.0 未稳定 API 的版本/兼容/MSRV/发布与弃用策略
 
 ## Commands
 
@@ -30,12 +35,15 @@ sh scripts/check.sh                    # 统一完整检查：fmt + clippy + 全
 cargo fetch --locked                   # 按 Cargo.lock 拉取依赖（构建/测试也会自动拉取）
 
 # 单独运行各项检查
-cargo fmt -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros -p trel-cli -- --check
+cargo fmt -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros -p trel-cli -p trel-contract-tests -p trel-bench -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --all-targets
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo build -p trel-cli --locked       # 构建 CLI → target/debug/trel
 (cd examples/tasks && ../../target/debug/trel check && ../../target/debug/trel test)
+
+cargo test -p trel-contract-tests --locked   # HTML/native 契约一致性
+cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 BENCHMARKS.md
 ```
 
 说明：`examples/tasks` 含必须与 `trel gen` 逐字节一致的生成代码，因此 rustfmt 只检查库/CLI crate（与 CI 一致），不要对生成文件跑 rustfmt。
@@ -45,12 +53,13 @@ cargo build -p trel-cli --locked       # 构建 CLI → target/debug/trel
 - 刷新组件画廊/预览：`cargo run -p trel-render-html --example gallery -- examples/tasks/previews/components.html`；Drawer 预览加 `-- --drawer examples/tasks/previews/tasks-drawer.html`。
 - 示例应用内：`cd examples/tasks` 后运行 `../../target/debug/trel gen` → `check` → `test`；更新语义快照前先审阅 diff，再运行 `../../target/debug/trel bless`。
 - 交互式预览：`trel run --headless --detach --seed 7` 后 `trel preview --serve --open --port 4173`（Windows 与 Unix 均可用；Windows 会话传输为仅回环 TCP）。
-- MSRV（Rust 1.85）与 `trel new` 脚手架 e2e 目前只在 CI 对应 job 运行；本地未安装 1.85 工具链时可跳过 MSRV（`trel-render-gpui` 依赖 GPUI 0.3.0，需 Rust 1.89+，MSRV job 用 `--exclude trel-render-gpui` 跳过）。
-- 原生 GPUI 渲染 T0 验证：`cargo test -p trel-render-gpui --locked`；在 Windows 上只有 GPUI mock-platform 布局/绘制测试，没有 PNG 像素快照（GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`）。
+- MSRV（Rust 1.85）与 `trel new` 脚手架 e2e 目前只在 CI 对应 job 运行；本地未安装 1.85 工具链时可跳过 MSRV（`trel-render-gpui` 依赖 GPUI 0.3.0，需 Rust 1.89+；`trel-contract-tests` 与 `trel-bench` 依赖它，MSRV job 用 `--exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench` 跳过）。
+- 原生 GPUI 渲染 T0 验证：`cargo test -p trel-render-gpui --locked` 与 `cargo test -p trel-contract-tests --locked`；Windows CI 另有 `native-render-windows` 作业运行 mock-platform 测试、契约一致性测试与 `trel-bench --quick --only native` 冒烟。该作业不创建 GPU 设备或真实窗口，只做 headless mock-platform 布局/绘制记录；在 Windows 上没有 PNG 像素快照（GPUI 0.3.0 不提供 `PlatformHeadlessRenderer`），不要宣称真实 GPU 像素渲染。
+- 基准：`cargo run -p trel-bench --release --`（可选 `--quick` / `--large` / `--only <子串>`），基线见 `BENCHMARKS.md`；基准不纳入默认 `cargo test`。
 
 ## 约定与非目标
 
-- 文档语言：根目录用户文档（README、COMPONENT_ROADMAP、本文件、`CONTRIBUTING.md`、`REVIEW.md`）使用中文；代码注释/doc comment、`CHANGELOG.md`、`examples/tasks/AGENTS.md` 使用英文。
+- 文档语言：根目录用户文档（README、COMPONENT_ROADMAP、BENCHMARKS、NATIVE_RENDERER_GUIDE、VERSIONING、本文件、`CONTRIBUTING.md`、`REVIEW.md`）使用中文；代码注释/doc comment、`CHANGELOG.md`、`examples/tasks/AGENTS.md` 使用英文。
 - `app.toml` 只声明事实（类型、枚举、表格列、表单字段、意图元信息）；逻辑放在 `src/rules.rs` 钩子中。不要绕过 intent 在钩子里写副作用。
 - 检查点恢复不采纳检查点声明的 `actor`/`principal`：已有会话保留当前身份并合并 taint（undo/redo 帧也不能清除已有 taint），新会话用 `from_checkpoint_*` 显式身份或安全默认；协议 `restore`/`restore_commit` 复用同一安全路径；`trel restore FILE` 自动分块上传（每块 ≤128 KiB、总量 ≤64 MiB、空闲 60s 清理）。
 - 不要手改生成文件：`examples/tasks/src/generated/**` 与 `examples/tasks/tests/generated_tasks.rs` 带有 `// @generated by trel-codegen ... do not edit by hand` 头；`examples/tasks/previews/**` 由 gallery/`trel preview` 生成。改动规格或生成器后运行 `trel gen`；`trel check` 会报告漂移（`TREL-GEN-0001/0002`）。

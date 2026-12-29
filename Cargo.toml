@@ -38,3 +38,4 @@ trel-runtime = { version = "0.1.0", path = "crates/trel-runtime" }
 trel-test = { version = "0.1.0", path = "crates/trel-test" }
 trel-proto = { version = "0.1.0", path = "crates/trel-proto" }
 trel-macros = { version = "0.1.0", path = "crates/trel-macros" }
+trel-render-gpui = { version = "0.1.0", path = "crates/trel-render-gpui" }
