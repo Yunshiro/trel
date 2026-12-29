@@ -15,16 +15,19 @@
 //!   [`send_named_pipe_activation`], [`SingleInstance::acquire_with_pipe`],
 //!   [`SingleInstance::forward_activation_auto`]).
 //! - **Notifications and taskbar** ([`flash_window`], [`TaskbarProgress`],
-//!   [`TrayIcon::show_notification`], [`show_toast`]): `FlashWindowEx`,
-//!   `ITaskbarList3` state/progress, tray balloon fallback, and best-effort
-//!   WinRT toast display for an explicit AppUserModelID.
+//!   [`TrayIcon::show_notification`], [`show_toast`], [`ToastActivator`],
+//!   [`ToastActivatorServer`], [`register_toast_activation`]): `FlashWindowEx`,
+//!   `ITaskbarList3` state/progress, tray balloon fallback, best-effort WinRT
+//!   toast display for an explicit AppUserModelID, COM click activation +
+//!   per-user HKCU registration helper, and bounded activation queue/parsing.
 //! - **Window detail helpers**: DPI awareness ([`enable_dpi_awareness`]),
 //!   dark title bar / caption color ([`set_dark_title_bar`]), IME
-//!   composition/candidate positioning and notification helpers
-//!   ([`set_ime_caret_position`], [`set_ime_composition_window`],
-//!   [`complete_ime_composition`], [`cancel_ime_composition`],
-//!   [`ime_composition_string`], [`decode_ime_message`]), and an `HDROP` path
-//!   helper ([`query_hdrop_paths`]).
+//!   composition/candidate positioning, font/result/candidate/open-status and
+//!   notification helpers ([`set_ime_caret_position`],
+//!   [`set_ime_composition_window`], [`set_ime_composition_font`],
+//!   [`ime_candidate_list`], [`ImeSession`], [`decode_ime_message`]), a minimal
+//!   TSF thread/document probe ([`TsfSession`]), and an `HDROP` path helper
+//!   ([`query_hdrop_paths`]).
 //! - **File drop and file dialogs**: OLE `IDropTarget` registration
 //!   ([`FileDropTarget`], [`FileDropEvent`]) plus `IFileOpenDialog` /
 //!   `IFileSaveDialog` wrappers ([`show_open_dialog`], [`show_save_dialog`]).
@@ -50,7 +53,9 @@ pub mod menu;
 pub mod notifications;
 pub mod single_instance;
 pub mod taskbar;
+pub mod toast_activation;
 pub mod tray;
+pub mod tsf;
 pub mod uia;
 pub mod window;
 pub mod window_style;
@@ -80,9 +85,13 @@ pub use file_dialog::{
 };
 pub use hotkey::{Hotkey, HotkeyEvent, HotkeyManager, Modifiers};
 pub use ime::{
-    cancel_ime_composition, complete_ime_composition, decode_ime_message, ime_caret_bounds,
-    ime_composition_string, set_ime_caret_from_bounds, set_ime_caret_position,
-    set_ime_composition_window, ImeCaretBounds, ImeMessage,
+    cancel_ime_composition, complete_ime_composition, convert_ime_composition, decode_ime_message,
+    ime_candidate_list, ime_caret_bounds, ime_composition_font, ime_composition_string,
+    ime_is_open, ime_result_string, parse_ime_candidate_list, revert_ime_composition,
+    set_ime_caret_from_bounds, set_ime_caret_position, set_ime_composition_font,
+    set_ime_composition_window, set_ime_open_status, validate_ime_composition_font,
+    ImeCandidateList, ImeCaretBounds, ImeCompositionFont, ImeMessage, ImeSession, ImeSessionEvent,
+    IME_GCS_COMPATTR, IME_GCS_COMPSTR, IME_GCS_CURSORPOS, IME_GCS_RESULTSTR,
 };
 pub use menu::{MenuItem, TrayMenu};
 pub use notifications::{
@@ -95,7 +104,15 @@ pub use single_instance::{
     PIPE_ACTIVATION_TIMEOUT_MS, PIPE_FRAME_HEADER_LEN,
 };
 pub use taskbar::{TaskbarProgress, TaskbarState};
+pub use toast_activation::{
+    canonical_clsid, parse_toast_activation_arguments, query_toast_activation,
+    register_toast_activation, validate_clsid, RegisteredToastActivator, ToastActivation,
+    ToastActivationQueue, ToastActivationRegistration, ToastActivator, ToastActivatorServer,
+    MAX_TOAST_ACTIVATIONS, MAX_TOAST_ACTIVATION_ARGUMENTS, MAX_TOAST_ACTIVATION_ARGUMENTS_LEN,
+    MAX_TOAST_USER_INPUT,
+};
 pub use tray::{TrayEvent, TrayIcon, TrayOptions, DEFAULT_TRAY_CALLBACK_MESSAGE};
+pub use tsf::{TsfDocumentInfo, TsfSession};
 pub use uia::{UiaActionRequest, UiaBridge};
 pub use window::WindowHandle;
 pub use window_style::{

@@ -44,6 +44,12 @@ gpui_renderer_wgpu = { version = "=0.3.0", optional = true }
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [[example]]
 name = "gpu_snapshots"
 path = "examples/gpu_snapshots.rs"

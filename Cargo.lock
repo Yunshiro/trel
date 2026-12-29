@@ -5457,6 +5457,7 @@ dependencies = [
  "trel-render-html",
  "trel-theme",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

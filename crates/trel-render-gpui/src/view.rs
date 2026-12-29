@@ -720,8 +720,7 @@ impl TrelView {
         flags: WindowFlags,
     ) -> Result<(), PlatformError> {
         self.window_flags = flags;
-        crate::native::set_always_on_top(window, flags.always_on_top)?;
-        crate::native::set_skip_taskbar(window, flags.skip_taskbar)?;
+        crate::native::apply_window_flags_to_window(window, flags)?;
         if flags.hide_on_blur && !window.is_window_active() {
             crate::native::set_window_visible(window, false)?;
         }
@@ -782,8 +781,7 @@ impl TrelView {
         self.window_flags = flags;
         // Best-effort: the mock platform has no HWND; real Windows applies the
         // Win32 flags and non-Windows returns Unsupported.
-        let _ = crate::native::set_always_on_top(window, flags.always_on_top);
-        let _ = crate::native::set_skip_taskbar(window, flags.skip_taskbar);
+        let _ = crate::native::apply_window_flags_to_window(window, flags);
         if self.ole_drop_enabled && !self.ole_attach_attempted {
             self.attach_ole_drop_from_window(window);
         }

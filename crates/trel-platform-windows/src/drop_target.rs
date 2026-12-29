@@ -596,4 +596,245 @@ mod tests {
         };
         assert!(unsafe { object.GetData(&bad_format) }.is_err());
     }
+
+    #[cfg(windows)]
+    fn synthetic_hdrop_data_object(paths: &[&str]) -> windows::Win32::System::Com::IDataObject {
+        use std::mem::ManuallyDrop;
+        use windows::core::{implement, BOOL, HRESULT};
+        use windows::Win32::Foundation::E_NOTIMPL;
+        use windows::Win32::System::Com::{
+            IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, FORMATETC,
+            STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+        };
+        use windows::Win32::System::Memory::{
+            GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+        };
+
+        #[repr(C)]
+        struct DropFilesRaw {
+            p_files: u32,
+            pt_x: i32,
+            pt_y: i32,
+            f_nc: i32,
+            f_wide: i32,
+        }
+
+        #[implement(IDataObject)]
+        struct TestDataObject {
+            units: Vec<u16>,
+        }
+
+        impl IDataObject_Impl for TestDataObject_Impl {
+            fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+                let format = unsafe { &*format };
+                if format.cfFormat != CF_HDROP as u16 {
+                    return Err(windows::core::Error::from(E_NOTIMPL));
+                }
+                let header_size = std::mem::size_of::<DropFilesRaw>();
+                let total = header_size + self.units.len() * 2;
+                let hglobal = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total) }
+                    .map_err(|error| windows::core::Error::from(error.code()))?;
+                let ptr = unsafe { GlobalLock(hglobal) } as *mut u8;
+                if ptr.is_null() {
+                    return Err(windows::core::Error::from(E_NOTIMPL));
+                }
+                let header = DropFilesRaw {
+                    p_files: header_size as u32,
+                    pt_x: 120,
+                    pt_y: 240,
+                    f_nc: 0,
+                    f_wide: 1,
+                };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        &header as *const DropFilesRaw as *const u8,
+                        ptr,
+                        header_size,
+                    );
+                    std::ptr::copy_nonoverlapping(
+                        self.units.as_ptr() as *const u8,
+                        ptr.add(header_size),
+                        self.units.len() * 2,
+                    );
+                    let _ = GlobalUnlock(hglobal);
+                }
+                let medium = STGMEDIUM {
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    u: STGMEDIUM_0 { hGlobal: hglobal },
+                    pUnkForRelease: ManuallyDrop::new(None),
+                };
+                Ok(medium)
+            }
+
+            fn GetDataHere(
+                &self,
+                _format: *const FORMATETC,
+                _medium: *mut STGMEDIUM,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+
+            fn QueryGetData(&self, _format: *const FORMATETC) -> HRESULT {
+                HRESULT(E_NOTIMPL.0)
+            }
+
+            fn GetCanonicalFormatEtc(
+                &self,
+                _input: *const FORMATETC,
+                _output: *mut FORMATETC,
+            ) -> HRESULT {
+                HRESULT(E_NOTIMPL.0)
+            }
+
+            fn SetData(
+                &self,
+                _format: *const FORMATETC,
+                _medium: *const STGMEDIUM,
+                _release: BOOL,
+            ) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+
+            fn EnumFormatEtc(&self, _direction: u32) -> windows::core::Result<IEnumFORMATETC> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+
+            fn DAdvise(
+                &self,
+                _format: *const FORMATETC,
+                _flags: u32,
+                _sink: windows::core::Ref<IAdviseSink>,
+            ) -> windows::core::Result<u32> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+
+            fn DUnadvise(&self, _connection: u32) -> windows::core::Result<()> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+
+            fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+                Err(windows::core::Error::from(E_NOTIMPL))
+            }
+        }
+
+        let mut units = Vec::new();
+        for path in paths {
+            units.extend(path.encode_utf16());
+            units.push(0);
+        }
+        units.push(0);
+        TestDataObject { units }.into()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drop_target_callback_receives_files_and_client_positions() {
+        use std::sync::{Arc, Mutex};
+        use windows::Win32::Foundation::POINTL;
+        use windows::Win32::System::Ole::{
+            IDropTarget, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE,
+        };
+        use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let target: IDropTarget = imp::DropTargetCom::create(Box::new(move |event| {
+            sink.lock().expect("event lock").push(event);
+        }));
+        let object = synthetic_hdrop_data_object(&["C:\\Temp\\drop-a.txt", "C:\\Temp\\b b.bin"]);
+        let empty_object = synthetic_hdrop_data_object(&[]);
+        let keys = MODIFIERKEYS_FLAGS(0);
+
+        // Non-file/empty drags are rejected with DROPEFFECT_NONE and no events.
+        let mut effect = DROPEFFECT_COPY;
+        unsafe {
+            target
+                .DragEnter(&empty_object, keys, POINTL { x: 1, y: 2 }, &mut effect)
+                .expect("DragEnter non-file");
+        }
+        assert_eq!(effect, DROPEFFECT_NONE);
+        unsafe {
+            target
+                .DragOver(keys, POINTL { x: 3, y: 4 }, &mut effect)
+                .expect("DragOver non-file");
+        }
+        assert_eq!(effect, DROPEFFECT_NONE);
+        assert!(events.lock().expect("events").is_empty());
+
+        // Enter advertises copy and reports paths + client point.
+        effect = DROPEFFECT_NONE;
+        unsafe {
+            target
+                .DragEnter(&object, keys, POINTL { x: 30, y: 40 }, &mut effect)
+                .expect("DragEnter files");
+        }
+        assert_eq!(effect, DROPEFFECT_COPY);
+        // Over advertises copy|move and reports updated coordinates.
+        effect = DROPEFFECT_NONE;
+        unsafe {
+            target
+                .DragOver(keys, POINTL { x: 31, y: 41 }, &mut effect)
+                .expect("DragOver files");
+        }
+        assert_eq!(effect, DROPEFFECT_COPY | DROPEFFECT_MOVE);
+        // Drop commits paths at the final coordinates.
+        effect = DROPEFFECT_NONE;
+        unsafe {
+            target
+                .Drop(&object, keys, POINTL { x: 55, y: 66 }, &mut effect)
+                .expect("Drop files");
+        }
+        assert_eq!(effect, DROPEFFECT_COPY);
+        // A Drop without a preceding DragEnter still extracts paths.
+        effect = DROPEFFECT_NONE;
+        unsafe {
+            target
+                .Drop(&object, keys, POINTL { x: 7, y: 8 }, &mut effect)
+                .expect("second Drop");
+        }
+        assert_eq!(effect, DROPEFFECT_COPY);
+
+        // Enter then Leave emits Leave; a second Leave is a no-op.
+        effect = DROPEFFECT_NONE;
+        unsafe {
+            target
+                .DragEnter(&object, keys, POINTL { x: 9, y: 10 }, &mut effect)
+                .expect("re-enter");
+        }
+        unsafe { target.DragLeave().expect("DragLeave") };
+        unsafe { target.DragLeave().expect("second DragLeave") };
+
+        let events = events.lock().expect("events lock");
+        let expected_paths = vec![
+            PathBuf::from("C:\\Temp\\drop-a.txt"),
+            PathBuf::from("C:\\Temp\\b b.bin"),
+        ];
+        assert_eq!(
+            *events,
+            vec![
+                FileDropEvent::Enter {
+                    paths: expected_paths.clone(),
+                    x: 30,
+                    y: 40,
+                },
+                FileDropEvent::Over { x: 31, y: 41 },
+                FileDropEvent::Drop {
+                    paths: expected_paths.clone(),
+                    x: 55,
+                    y: 66,
+                },
+                FileDropEvent::Drop {
+                    paths: expected_paths.clone(),
+                    x: 7,
+                    y: 8,
+                },
+                FileDropEvent::Enter {
+                    paths: expected_paths,
+                    x: 9,
+                    y: 10,
+                },
+                FileDropEvent::Leave,
+            ]
+        );
+    }
 }

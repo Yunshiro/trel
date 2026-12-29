@@ -161,7 +161,7 @@ pub fn stop_flash(window: WindowHandle) -> Result<(), PlatformError> {
 /// Maximum length of an AppUserModelID in characters (Win32 limit).
 pub const MAX_APP_USER_MODEL_ID_LEN: usize = 128;
 
-fn validate_app_user_model_id(app_id: &str) -> Result<(), PlatformError> {
+pub(crate) fn validate_app_user_model_id(app_id: &str) -> Result<(), PlatformError> {
     if app_id.trim().is_empty() {
         return Err(PlatformError::invalid_input(
             "toast",

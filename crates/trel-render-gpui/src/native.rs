@@ -11,6 +11,20 @@
 use gpui::{Bounds, Pixels, Window};
 use trel_platform_windows::{ImeCaretBounds, PlatformError, WindowHandle, WindowStyleState};
 
+use crate::windows::WindowFlags;
+
+/// Extracts a Trel window handle from a raw-window-handle value. Returns `None`
+/// for non-Win32 handles.
+#[cfg(windows)]
+pub fn window_handle_from_raw(raw: raw_window_handle::RawWindowHandle) -> Option<WindowHandle> {
+    match raw {
+        raw_window_handle::RawWindowHandle::Win32(handle) => {
+            Some(WindowHandle::from_raw(handle.hwnd.get()))
+        }
+        _ => None,
+    }
+}
+
 /// Extracts the native Win32 window handle from a GPUI window, if the
 /// platform exposes one (the GPUI mock platform does not).
 pub fn window_handle(window: &Window) -> Option<WindowHandle> {
@@ -33,6 +47,22 @@ pub fn window_handle(window: &Window) -> Option<WindowHandle> {
         let _ = window;
         None
     }
+}
+
+/// Applies topmost and skip-taskbar flags to a raw window handle.
+pub fn apply_window_flags(handle: WindowHandle, flags: WindowFlags) -> Result<(), PlatformError> {
+    trel_platform_windows::set_always_on_top(handle, flags.always_on_top)?;
+    trel_platform_windows::set_skip_taskbar(handle, flags.skip_taskbar)?;
+    Ok(())
+}
+
+/// Applies topmost and skip-taskbar flags to a GPUI window's HWND.
+pub fn apply_window_flags_to_window(
+    window: &Window,
+    flags: WindowFlags,
+) -> Result<(), PlatformError> {
+    let handle = platform_handle(window, "window_flags")?;
+    apply_window_flags(handle, flags)
 }
 
 /// Returns the raw `HWND` value for a GPUI window, if available.
