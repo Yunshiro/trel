@@ -43,6 +43,7 @@ fn main() {
             direction: None,
             lang: None,
             strict_props: true,
+            submit_on_enter: false,
         };
         render_document(&confirm_tree(), &options)
     } else if sheet_mode {
@@ -60,6 +61,7 @@ fn main() {
             direction: None,
             lang: None,
             strict_props: true,
+            submit_on_enter: false,
         };
         render_document(&sheet_tree(), &options)
     } else if drawer_mode {
@@ -77,6 +79,7 @@ fn main() {
             direction: None,
             lang: None,
             strict_props: true,
+            submit_on_enter: false,
         };
         render_document(&drawer_tree(), &options)
     } else {
@@ -94,6 +97,7 @@ fn main() {
             direction: None,
             lang: None,
             strict_props: true,
+            submit_on_enter: false,
         };
         render_document(&gallery_tree(), &options)
     };

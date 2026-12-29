@@ -7,7 +7,7 @@
 //! control, state and disabled/selected/checked flag comes straight from the semantic nodes.
 
 use std::fmt::Write as _;
-use trel_core::{validate_tree_props, Node, PropIssue, Role, SemanticTree};
+use trel_core::{validate_tree_props, Action, Node, PropIssue, Role, SemanticTree};
 
 mod components;
 mod css;
@@ -62,6 +62,12 @@ pub struct RenderOptions {
     /// Defaults to false so legacy callers keep tolerant rendering. Use
     /// [`render_document_checked`] to receive the `PropIssue` list directly.
     pub strict_props: bool,
+    /// When true (and `interactive` is also true), Enter on a focused single-line
+    /// editable field submits the node's preferred `press`/`click` action instead of
+    /// blurring, and in a textarea plain Enter or Cmd/Ctrl+Enter submits while
+    /// Shift+Enter inserts a newline. IME composition is respected. Defaults to false
+    /// to preserve the historical interactive-preview Enter behavior.
+    pub submit_on_enter: bool,
 }
 
 impl Default for RenderOptions {
@@ -80,6 +86,7 @@ impl Default for RenderOptions {
             direction: None,
             lang: None,
             strict_props: false,
+            submit_on_enter: false,
         }
     }
 }
@@ -160,6 +167,67 @@ pub fn render_prop_diagnostics_html(issues: &[PropIssue]) -> String {
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Invalid component props · Trel preview</title>\n<style>body{{font-family:system-ui,sans-serif;margin:2rem;color:#111;background:#fff}}h1{{font-size:1.25rem}}ul{{padding-left:1.25rem}}li{{margin:.35rem 0;font-family:ui-monospace,monospace;font-size:.85rem}}</style>\n</head>\n<body>\n<main class=\"prop-diagnostics\" data-trel-prop-diagnostics=\"true\" role=\"alert\">\n<h1>Invalid component props</h1>\n<p>{} issue(s) found while validating the semantic tree against component schemas.</p>\n<ul>\n{items}</ul>\n</main>\n</body>\n</html>\n",
         issues.len()
     )
+}
+
+/// JSON-escapes a string for embedding in an inline script free-form JSON blob.
+fn json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", ch as u32);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Serializes the opt-in submit actions (`press` preferred over `click`) for editable
+/// nodes that the interactive client should submit on Enter. Mirrors the native
+/// renderer's `preferred_action(node, &[Action::Press, Action::Click])` plus editable
+/// focus eligibility (enabled and not read-only).
+fn submit_actions_json(tree: &SemanticTree) -> String {
+    let mut out = String::from("{");
+    let mut first = true;
+    for (node, _) in tree.flatten() {
+        if !matches!(
+            node.role,
+            Role::TextInput
+                | Role::Textarea
+                | Role::Search
+                | Role::NumberInput
+                | Role::MaskedInput
+                | Role::OtpInput
+        ) {
+            continue;
+        }
+        if !node.state.enabled || node.state.read_only {
+            continue;
+        }
+        let Some(action) = [Action::Press, Action::Click]
+            .into_iter()
+            .find(|action| node.actions.contains(action))
+        else {
+            continue;
+        };
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        out.push_str(&json_string(&node.id));
+        out.push(':');
+        out.push_str(&json_string(action.as_str()));
+    }
+    out.push('}');
+    out
 }
 
 fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> String {
@@ -332,7 +400,15 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
         (false, true) => "trel trel--dark",
         (false, false) => "trel",
     };
-    let _ = writeln!(html, "<body class=\"{body_class}\">");
+    let submit_attrs = if options.interactive && options.submit_on_enter {
+        format!(
+            r#" data-trel-submit-on-enter="true" data-trel-submit-actions="{}""#,
+            escape_html(&submit_actions_json(tree))
+        )
+    } else {
+        String::new()
+    };
+    let _ = writeln!(html, "<body class=\"{body_class}\"{submit_attrs}>");
     let _ = writeln!(
         html,
         r#"<main class="page" data-node="{}">"#,

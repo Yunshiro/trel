@@ -449,7 +449,14 @@ undoable = true
     // Live preview uses the same session transport and keeps its Host/token checks.
     let mut preview = PreviewProcess(
         Command::new(trel_bin())
-            .args(["--json", "preview", "--serve", "--port", "0"])
+            .args([
+                "--json",
+                "preview",
+                "--serve",
+                "--port",
+                "0",
+                "--submit-on-enter",
+            ])
             .current_dir(project)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -481,6 +488,10 @@ undoable = true
     );
     assert!(ok_response.contains("text/html"));
     assert!(ok_response.contains("Trel"));
+    assert!(
+        ok_response.contains("data-trel-submit-on-enter=\"true\""),
+        "--submit-on-enter must be wired into live preview HTML: {ok_response}"
+    );
 
     let bad_host = http_request(
         port,

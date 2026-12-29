@@ -2153,3 +2153,130 @@ fn interactive_client_covers_new_widget_keyboard_state_and_robustness_hooks() {
     assert!(live.contains("document.addEventListener('pointerout'"));
     assert!(live.contains("data-trel-popover-open"));
 }
+
+#[test]
+fn submit_on_enter_defaults_false_and_keeps_legacy_enter_behavior() {
+    assert!(!RenderOptions::default().submit_on_enter);
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screen", Role::Screen, "Demo").child(
+                node("title", Role::TextInput, "Title")
+                    .value("Draft")
+                    .actions(&[Action::SetText, Action::Press]),
+            ),
+        ),
+    );
+    let legacy = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(legacy.contains(r#"<body class="trel is-live">"#));
+    assert!(!legacy.contains("data-trel-submit-on-enter=\"true\""));
+    assert!(!legacy.contains("data-trel-submit-actions=\""));
+    assert!(legacy.contains("target.blur();"));
+    assert!(legacy.contains("submitOnEnter"));
+
+    // Non-interactive pages never emit the interactive submit configuration, even when
+    // the option is set, because there is no client script to honor it.
+    let static_html = render_document(
+        &tree,
+        &RenderOptions {
+            submit_on_enter: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(!static_html.contains("data-trel-submit-on-enter"));
+    assert!(!static_html.contains("data-trel-submit-actions"));
+    assert!(!static_html.contains("<script>"));
+}
+
+#[test]
+fn submit_on_enter_emits_press_preferred_action_map_for_editable_nodes() {
+    let mut read_only = node("readonly", Role::TextInput, "Locked")
+        .value("fixed")
+        .actions(&[Action::Press]);
+    read_only.state.read_only = true;
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo").child(
+        node("screen", Role::Screen, "Demo").children(vec![
+                // Both declared: press wins over click regardless of declaration order.
+                node("prefer-press", Role::TextInput, "Press first")
+                    .value("draft")
+                    .actions(&[Action::Click, Action::Press]),
+                node("click-fallback", Role::TextInput, "Fallback")
+                    .value("x")
+                    .actions(&[Action::Click]),
+                node("search", Role::Search, "Search")
+                    .value("query")
+                    .actions(&[Action::SetText, Action::Press]),
+                node("number", Role::NumberInput, "Count")
+                    .value("3")
+                    .actions(&[Action::SetValue, Action::Click]),
+                node("masked", Role::MaskedInput, "Phone")
+                    .value("")
+                    .actions(&[Action::SetText, Action::Click]),
+                node("otp", Role::OtpInput, "Code")
+                    .value("")
+                    .actions(&[Action::SetText, Action::Press]),
+                node("notes", Role::Textarea, "Notes")
+                    .value("line")
+                    .actions(&[Action::SetText, Action::Press]),
+                node("no-action", Role::TextInput, "Plain")
+                    .value("x")
+                    .actions(&[Action::SetText]),
+                node("disabled", Role::TextInput, "Locked")
+                    .value("x")
+                    .actions(&[Action::Press])
+                    .enabled(false),
+                read_only,
+                // Non-editable roles are excluded from Enter submit.
+                node("tag", Role::TagInput, "Tags").actions(&[Action::Press]),
+                node("area-repeat", Role::Textarea, "Echo").actions(&[Action::Click]),
+            ]),
+    ));
+    let html = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            submit_on_enter: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(html.contains("data-trel-submit-on-enter=\"true\""));
+    assert!(html.contains(r#"data-trel-submit-actions="{&quot;prefer-press&quot;:&quot;press&quot;,&quot;click-fallback&quot;:&quot;click&quot;,&quot;search&quot;:&quot;press&quot;,&quot;number&quot;:&quot;click&quot;,&quot;masked&quot;:&quot;click&quot;,&quot;otp&quot;:&quot;press&quot;,&quot;notes&quot;:&quot;press&quot;,&quot;area-repeat&quot;:&quot;click&quot;}">"#));
+    assert!(!html.contains("&quot;no-action&quot;"));
+    assert!(!html.contains("&quot;disabled&quot;"));
+    assert!(!html.contains("&quot;readonly&quot;"));
+    assert!(!html.contains("&quot;tag&quot;"));
+}
+
+#[test]
+fn interactive_client_covers_submit_on_enter_ime_and_textarea_guards() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+    let live = render_document(
+        &tree,
+        &RenderOptions {
+            interactive: true,
+            ..RenderOptions::default()
+        },
+    );
+    assert!(live.contains("data-trel-submit-on-enter"));
+    assert!(live.contains("data-trel-submit-actions"));
+    assert!(live.contains("function readSubmitConfig()"));
+    assert!(live.contains("JSON.parse(raw)"));
+    assert!(live.contains("function isComposingEnter(event, target)"));
+    assert!(live.contains("event.isComposing || event.keyCode === 229 || event.which === 229"));
+    assert!(live.contains("document.addEventListener('compositionstart'"));
+    assert!(live.contains("document.addEventListener('compositionend'"));
+    assert!(live.contains("function flushDraftForSubmit(target, node)"));
+    assert!(live.contains("function submitNodeOnEnter(target)"));
+    assert!(live.contains("enqueueAction(node, editAction, value);"));
+    assert!(live.contains("enqueue(() => postAction(node, action));"));
+    assert!(
+        live.contains("const wantsNewline = event.shiftKey && !event.metaKey && !event.ctrlKey;")
+    );
+    assert!(live.contains("target.matches('textarea.textarea[data-node]')"));
+    assert!(live.contains("target.matches('.trel-command-input, .trel-tag-field')"));
+}

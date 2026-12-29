@@ -309,6 +309,10 @@ enum Command {
         /// Document language for the preview (lang attribute, e.g. en | zh | ar)
         #[arg(long)]
         lang: Option<String>,
+        /// In the interactive preview, Enter submits the focused input's press/click action
+        /// (textarea: plain Enter or Cmd/Ctrl+Enter submits, Shift+Enter inserts a newline)
+        #[arg(long)]
+        submit_on_enter: bool,
     },
     /// Explain a diagnostic or runtime error code
     Explain { code: String },
@@ -423,8 +427,19 @@ fn run(cli: Cli) -> i32 {
             theme_file,
             rtl,
             lang,
+            submit_on_enter,
         } => cmd_preview(
-            &project, out, open, serve, port, pretty, theme, theme_file, rtl, lang,
+            &project,
+            out,
+            open,
+            serve,
+            port,
+            pretty,
+            theme,
+            theme_file,
+            rtl,
+            lang,
+            submit_on_enter,
         ),
         Command::Describe { budget } => {
             let mut params = Map::new();
@@ -1038,6 +1053,7 @@ fn cmd_preview(
     theme_file: Option<PathBuf>,
     rtl: bool,
     lang: Option<String>,
+    submit_on_enter: bool,
 ) -> i32 {
     let direction = if rtl { Some("rtl".to_string()) } else { None };
     let theme_flag = match normalize_theme_flag(theme.as_deref()) {
@@ -1071,6 +1087,7 @@ fn cmd_preview(
             theme_tokens,
             direction,
             lang,
+            submit_on_enter,
         );
     }
     let snapshot = match session_call(project, "snapshot", json!({}), pretty) {
@@ -1095,6 +1112,7 @@ fn cmd_preview(
         theme_tokens,
         direction,
         lang,
+        submit_on_enter,
         ..trel_render_html::RenderOptions::default()
     };
     let html = trel_render_html::render_document(&tree, &options);
@@ -1270,6 +1288,7 @@ fn render_live_html(
     theme_tokens: &Option<trel_theme::Theme>,
     direction: &Option<String>,
     lang: &Option<String>,
+    submit_on_enter: bool,
 ) -> Result<String, String> {
     let snapshot = match client::rpc(project, "snapshot", json!({})) {
         Ok(value) => value,
@@ -1294,6 +1313,7 @@ fn render_live_html(
         theme_tokens: theme_tokens.clone(),
         direction: direction.clone(),
         lang: lang.clone(),
+        submit_on_enter,
         ..trel_render_html::RenderOptions::default()
     };
     Ok(trel_render_html::render_document(&tree, &options))
@@ -1357,6 +1377,7 @@ fn serve_preview(
     theme_tokens: Option<trel_theme::Theme>,
     direction: Option<String>,
     lang: Option<String>,
+    submit_on_enter: bool,
 ) -> i32 {
     let addr = format!("127.0.0.1:{port}");
     let listener = match std::net::TcpListener::bind(&addr) {
@@ -1406,6 +1427,7 @@ fn serve_preview(
                 &theme_tokens,
                 &direction,
                 &lang,
+                submit_on_enter,
             );
         });
     }
@@ -1422,6 +1444,7 @@ fn handle_preview_connection(
     theme_tokens: &Option<trel_theme::Theme>,
     direction: &Option<String>,
     lang: &Option<String>,
+    submit_on_enter: bool,
 ) -> std::io::Result<()> {
     use std::io::Read;
     use std::time::Duration;
@@ -1484,7 +1507,15 @@ fn handle_preview_connection(
     let path_only = path.split('?').next().unwrap_or("/");
     match (method.as_str(), path_only) {
         ("GET", "/") => {
-            match render_live_html(project, token, theme, theme_tokens, direction, lang) {
+            match render_live_html(
+                project,
+                token,
+                theme,
+                theme_tokens,
+                direction,
+                lang,
+                submit_on_enter,
+            ) {
                 Ok(html) => http_respond(
                     &mut stream,
                     "200 OK",
@@ -1563,7 +1594,16 @@ fn handle_preview_connection(
                     json!({ "code": "preview/session", "message": message }),
                 ),
             };
-            let html = render_live_html(project, token, theme, theme_tokens, direction, lang).ok();
+            let html = render_live_html(
+                project,
+                token,
+                theme,
+                theme_tokens,
+                direction,
+                lang,
+                submit_on_enter,
+            )
+            .ok();
             let response = action_response_value(ok, payload, html);
             http_respond(
                 &mut stream,

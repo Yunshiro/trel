@@ -37,6 +37,11 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
 
   // Dirty text/range controls keyed by data-node: { value, committed }.
   const pending = new Map();
+  // Opt-in Enter-to-submit configuration emitted by RenderOptions::submit_on_enter.
+  // submitActions maps editable node ids to their preferred press/click action.
+  let submitOnEnter = false;
+  let submitActions = Object.create(null);
+  let composingTarget = null;
   // Locator for the control that opened the current modal.
   let lastTrigger = null;
   let lastModalKey = null;
@@ -105,6 +110,52 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       existing.committed = true;
     }
     return existing;
+  }
+
+  function readSubmitConfig() {
+    submitOnEnter = false;
+    submitActions = Object.create(null);
+    const body = document.body;
+    if (!body || body.getAttribute('data-trel-submit-on-enter') !== 'true') return;
+    submitOnEnter = true;
+    const raw = body.getAttribute('data-trel-submit-actions');
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        Object.keys(parsed).forEach((node) => {
+          const action = parsed[node];
+          if (action === 'press' || action === 'click') submitActions[node] = action;
+        });
+      }
+    } catch (error) {
+      submitActions = Object.create(null);
+    }
+  }
+
+  function isComposingEnter(event, target) {
+    if (event.isComposing || event.keyCode === 229 || event.which === 229) return true;
+    return !!(composingTarget && target && composingTarget === target);
+  }
+
+  function flushDraftForSubmit(target, node) {
+    const editAction = target.getAttribute('data-trel-action');
+    if (editAction !== 'set-text' && editAction !== 'set-value') return;
+    const entry = pending.get(node);
+    if (!entry) return;
+    const value = target.value;
+    if (entry.committed && String(entry.value) === String(value)) return;
+    setPendingValue(node, value, true);
+    enqueueAction(node, editAction, value);
+  }
+
+  function submitNodeOnEnter(target) {
+    const node = target.getAttribute('data-node');
+    if (!node || isDisabledControl(target)) return;
+    const action = submitActions[node];
+    if (action !== 'press' && action !== 'click') return;
+    flushDraftForSubmit(target, node);
+    enqueue(() => postAction(node, action));
   }
 
   function clearError() {
@@ -1058,6 +1109,12 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     const beforeKey = modalKey(activeModal());
     if (doc.title) document.title = doc.title;
     if (doc.body.className !== document.body.className) document.body.className = doc.body.className;
+    for (const attr of ['data-trel-submit-on-enter', 'data-trel-submit-actions']) {
+      const value = doc.body.getAttribute(attr);
+      if (value === null) document.body.removeAttribute(attr);
+      else document.body.setAttribute(attr, value);
+    }
+    readSubmitConfig();
     morphChildren(document.body, doc.body);
     restoreNativeState(nativeSnap);
     syncSliderOutputs();
@@ -2207,10 +2264,23 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
       openUploadPicker(target);
       return;
     }
-    if (event.key === 'Enter' && target.matches('input.input[data-node]')) {
-      event.preventDefault();
-      target.blur();
-      return;
+    if (event.key === 'Enter' && target.matches('input.input[data-node], textarea.textarea[data-node]')) {
+      if (submitOnEnter) {
+        if (target.matches('.trel-command-input, .trel-tag-field')) return;
+        if (isComposingEnter(event, target)) return;
+        if (target.matches('textarea.textarea[data-node]')) {
+          const wantsNewline = event.shiftKey && !event.metaKey && !event.ctrlKey;
+          if (wantsNewline) return;
+        }
+        event.preventDefault();
+        submitNodeOnEnter(target);
+        return;
+      }
+      if (target.matches('input.input[data-node]')) {
+        event.preventDefault();
+        target.blur();
+        return;
+      }
     }
     if (target.matches('.trel-cal-day, .trel-cal-nav') && handleDatePickerKeys(event, target)) return;
     if (target.matches('.trel-rating .trel-star') && handleRatingKeys(event, target)) return;
@@ -2344,6 +2414,14 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     }
   });
 
+  document.addEventListener('compositionstart', (event) => {
+    composingTarget = event.target || document.activeElement || null;
+  });
+
+  document.addEventListener('compositionend', (event) => {
+    if (!composingTarget || composingTarget === event.target) composingTarget = null;
+  });
+
   document.addEventListener('paste', (event) => {
     const target = event.target;
     if (target && target.matches && target.matches('.trel-otp')) handleOtpPaste(event, target);
@@ -2414,6 +2492,7 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     submitUpload(upload, event.dataTransfer && event.dataTransfer.files);
   });
 
+  readSubmitConfig();
   initInteractiveState();
   applyModalState({ beforeKey: null, focusSnap: null });
 })();"##;

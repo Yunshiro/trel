@@ -381,7 +381,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel expect state '<query>'` / `trel expect node <id> --value V` — assertions
 - `trel trace --last 5`, `trel wait`, `trel undo`, `trel redo`, `trel signal <name> '<json>'`, `trel checkpoint [--out FILE] [--compact]`, `trel restore FILE`, `trel stop`
 - `trel preview [--out FILE] [--open] [--theme light|dark|auto] [--theme-file FILE]` — render the current semantic tree as a self-contained HTML preview (project theme tokens, built-in Geist Light, `--theme dark` or `auto`)
-- `trel preview --serve [--port 4173] [--open]` — interactive preview on loopback; clicks and typing drive the live session
+- `trel preview --serve [--port 4173] [--open] [--submit-on-enter]` — interactive preview on loopback; clicks and typing drive the live session (opt-in Enter submits the focused input's press/click action)
 - `trel catalog [topic]`, `trel docs query <term>`, `trel explain <code>`
 
 ## Workflow

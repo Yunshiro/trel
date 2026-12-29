@@ -2020,6 +2020,124 @@ function runGalleryScenario(galleryPath) {
   }
 }
 
+
+test('legacy Enter blurs single-line inputs without submitting', async () => {
+  const html = '<!DOCTYPE html><html><body>' +
+    '<input class="input" data-node="field" data-trel-action="set-text" value="x">' +
+    '</body></html>';
+  const env = createClient(html, { fetch: () => jsonResponse({ ok: true }) });
+  const field = env.document.querySelector('[data-node="field"]');
+  field.focus();
+  assert.strictEqual(env.document.activeElement, field);
+  const enter = fire(field, 'keydown', { key: 'Enter' });
+  assert.strictEqual(enter.defaultPrevented, true);
+  assert.strictEqual(env.document.activeElement, env.document.body, 'legacy Enter blurs the input');
+  await settle();
+  assert.strictEqual(env.requests.length, 0, 'legacy Enter does not send a submit action');
+});
+
+test('submit_on_enter submits press/click, flushes drafts, honors IME and textarea modifiers', async () => {
+  const html = '<!DOCTYPE html><html><body data-trel-submit-on-enter="true" ' +
+    'data-trel-submit-actions="{&quot;msg&quot;:&quot;press&quot;,&quot;fallback&quot;:&quot;click&quot;,' +
+    '&quot;notes&quot;:&quot;press&quot;}">' +
+    '<input class="input" data-node="msg" data-trel-action="set-text" value="init">' +
+    '<input class="input" data-node="fallback" data-trel-action="set-text" value="x">' +
+    '<input class="input" data-node="none" data-trel-action="set-text" value="x">' +
+    '<textarea class="textarea" data-node="notes" data-trel-action="set-text">line1</textarea>' +
+    '<button class="btn" type="button" data-node="outside" data-trel-action="click">Outside</button>' +
+    '</body></html>';
+  const env = createClient(html, { fetch: () => jsonResponse({ ok: true }) });
+  const msg = env.document.querySelector('[data-node="msg"]');
+  msg.focus();
+  setValueAndFire(msg, 'hello', ['input']);
+  const enter = fire(msg, 'keydown', { key: 'Enter' });
+  assert.strictEqual(enter.defaultPrevented, true, 'Enter is intercepted');
+  assert.strictEqual(env.document.activeElement, msg, 'Enter keeps focus (no blur)');
+  await settle();
+  assert.deepStrictEqual(
+    env.requests.map((request) => request.body),
+    [
+      { node: 'msg', action: 'set-text', arg: 'hello' },
+      { node: 'msg', action: 'press' }
+    ],
+    'draft value reaches the session before the preferred press action'
+  );
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(env.requests[1].body, 'arg'), false);
+
+  // Click fallback and no-action behavior.
+  env.requests.length = 0;
+  const fallback = env.document.querySelector('[data-node="fallback"]');
+  fallback.focus();
+  const fallbackEnter = fire(fallback, 'keydown', { key: 'Enter' });
+  assert.strictEqual(fallbackEnter.defaultPrevented, true);
+  assert.strictEqual(env.document.activeElement, fallback);
+  await settle();
+  assert.deepStrictEqual(env.requests.map((request) => request.body), [
+    { node: 'fallback', action: 'click' }
+  ]);
+
+  env.requests.length = 0;
+  const none = env.document.querySelector('[data-node="none"]');
+  none.focus();
+  const noneEnter = fire(none, 'keydown', { key: 'Enter' });
+  assert.strictEqual(noneEnter.defaultPrevented, true, 'enabled Enter still suppresses legacy blur');
+  assert.strictEqual(env.document.activeElement, none, 'no action keeps focus');
+  await settle();
+  assert.strictEqual(env.requests.length, 0, 'node without press/click is a no-op');
+
+  // IME composition: event.isComposing/keyCode 229 and compositionstart/end tracking.
+  env.requests.length = 0;
+  msg.focus();
+  const composingEnter = fire(msg, 'keydown', { key: 'Enter', isComposing: true });
+  assert.strictEqual(composingEnter.defaultPrevented, false);
+  const imeKeyCodeEnter = fire(msg, 'keydown', { key: 'Enter', keyCode: 229 });
+  assert.strictEqual(imeKeyCodeEnter.defaultPrevented, false);
+  fire(msg, 'compositionstart');
+  const trackedEnter = fire(msg, 'keydown', { key: 'Enter' });
+  assert.strictEqual(trackedEnter.defaultPrevented, false);
+  assert.strictEqual(env.document.activeElement, msg);
+  await settle();
+  assert.strictEqual(env.requests.length, 0, 'IME Enter never submits');
+  fire(msg, 'compositionend');
+  const afterIme = fire(msg, 'keydown', { key: 'Enter' });
+  assert.strictEqual(afterIme.defaultPrevented, true);
+  await settle();
+  assert.deepStrictEqual(env.requests.map((request) => request.body), [
+    { node: 'msg', action: 'press' }
+  ]);
+
+  // Textarea: Shift+Enter inserts a newline (not intercepted); plain Enter and
+  // Cmd/Ctrl+Enter submit without a newline and keep focus.
+  env.requests.length = 0;
+  const notes = env.document.querySelector('[data-node="notes"]');
+  notes.focus();
+  const shiftEnter = fire(notes, 'keydown', { key: 'Enter', shiftKey: true });
+  assert.strictEqual(shiftEnter.defaultPrevented, false, 'Shift+Enter keeps native newline');
+  await settle();
+  assert.strictEqual(env.requests.length, 0);
+
+  setValueAndFire(notes, 'line1\nline2', ['input']);
+  const notesEnter = fire(notes, 'keydown', { key: 'Enter' });
+  assert.strictEqual(notesEnter.defaultPrevented, true);
+  assert.strictEqual(env.document.activeElement, notes);
+  await settle();
+  assert.deepStrictEqual(env.requests.map((request) => request.body), [
+    { node: 'notes', action: 'set-text', arg: 'line1\nline2' },
+    { node: 'notes', action: 'press' }
+  ]);
+
+  env.requests.length = 0;
+  const metaEnter = fire(notes, 'keydown', { key: 'Enter', metaKey: true });
+  assert.strictEqual(metaEnter.defaultPrevented, true, 'Cmd+Enter submits textarea');
+  const ctrlEnter = fire(notes, 'keydown', { key: 'Enter', ctrlKey: true });
+  assert.strictEqual(ctrlEnter.defaultPrevented, true, 'Ctrl+Enter submits textarea');
+  await settle();
+  assert.deepStrictEqual(env.requests.map((request) => request.body), [
+    { node: 'notes', action: 'press' },
+    { node: 'notes', action: 'press' }
+  ]);
+});
+
 async function main() {
   const args = process.argv.slice(2);
   let galleryPath = null;
