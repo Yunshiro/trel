@@ -269,15 +269,53 @@ All other 31 roles map to `RenderKind::Fallback` and render a generic dashed con
 that keeps the role name, label/value text and children. Use `is_supported(role)`,
 `supported_roles()` and `fallback_roles()` to inspect coverage.
 
+## Software fallback snapshots and interaction driver
+
+`src/snapshot.rs` provides a deterministic, CPU-only **software fallback snapshot**
+pipeline (not a GPUI scene or GPU frame capture):
+
+- `render_paint_list(&tree, &options)` walks a representative subset of roles with
+  resolved `RenderOptions` theme tokens (light/dark/custom) into an integer-coordinate
+  `PaintList`; `PaintList::rasterize()` produces an RGBA8 `SnapshotImage` using 4x
+  subpixel coverage for rounded rectangles/circles; `SnapshotImage::encode_png()` writes
+  standard PNG bytes with an in-crate fixed-Huffman/LZ77 deflate, CRC-32 and Adler-32
+  implementation, and `sha256_hex` is implemented in-crate as well (no new
+  dependencies).
+- Text is font-independent: a built-in 5x7 dot-matrix font for ASCII (lowercase maps to
+  uppercase) and deterministic 7x7 block patterns for non-ASCII/CJK scalars, with fixed
+  integer metrics (`6px` ASCII advance, `7px` CJK glyph cell at scale 1). The snapshot
+  does not do GPUI text shaping, fallback-font selection, platform font metrics,
+  anti-aliased glyph rasterization, UAX #29 line breaking, shadows, gradients, SVG
+  paths, virtual scrolling or animations. Logical pixels map 1:1 to image pixels.
+- Golden fixtures live in `tests/snapshots/` (`dashboard_light`, `dashboard_dark`,
+  `dashboard_custom_theme`, `form_states_light`, `chinese_text_light`) with a
+  `manifest.txt` of dimensions/byte counts/SHA-256 hashes. `tests/snapshots.rs` verifies
+  PNG bytes, manifest lines and SHA-256, plus determinism; `tests/snapshots/README.md`
+  documents the exact scope.
+- Verify: `cargo test -p trel-render-gpui --test snapshots --locked` or
+  `cargo run -p trel-render-gpui --example snapshots --locked`.
+  Regenerate after reviewing the diff:
+  `UPDATE_SNAPSHOTS=1 cargo test -p trel-render-gpui --test snapshots --locked` or
+  `cargo run -p trel-render-gpui --example snapshots --locked -- --update`.
+
+`tests/support/mod.rs` exposes a reusable `Driver` around `TestAppContext` /
+`VisualTestContext` (activate, draw, bounds-based click/right-click/drag, wheel,
+keystrokes, virtual clock, tree updates and state queries). `tests/interaction_driver.rs`
+uses it to cover pointer drag/reorder and threshold/cancel, virtual-list wheel
+Pixels/Lines/clamping with no built-in inertia, keyboard navigation/focus trap/roving
+tabs, IME composition with surrogate pairs and unmark/commit, context-menu overlay
+dismissal/keyboard actions, external file drop sequences and `pick_files` callbacks.
+
 ## Known limits
 
 - GPUI 0.3.0 does not provide `PlatformHeadlessRenderer` on Windows, so there is no
-  PNG pixel-snapshot test here. Tests cover pure mapping/editing/overlay/scroll/drag/
-  animation logic plus GPUI mock-platform layout/draw, clicks, keyboard dispatch,
-  clipboard, focus traps, IME handler calls, wheel events, drag/drop, right-click
-  context menus, hover/toast timers and external file drops (`TestAppContext` /
-  `VisualTestContext`). Real OS IME candidate-window placement, real GPU pixels and
-  real OS drag/drop are not exercised by mock tests.
+  real GPU/offscreen frame PNG capture here. Tests cover pure mapping/editing/overlay/
+  scroll/drag/animation logic plus GPUI mock-platform layout/draw, clicks, keyboard
+  dispatch, clipboard, focus traps, IME handler calls, wheel events, drag/drop,
+  right-click context menus, hover/toast timers, external file drops and file-dialog
+  callbacks (`TestAppContext` / `VisualTestContext`) and the CPU software snapshot
+  goldens described above. Real OS IME candidate-window placement, real GPU frame
+  pixels and real OS drag/drop are not exercised by mock tests.
 - Text editing uses Unicode scalar/value navigation rather than full UAX #29 grapheme
   cluster, line-break or bidi shaping logic; spellcheck/suggestions are disabled via
   `TextInputConfiguration`; there is no multi-cursor or rich-text editing.

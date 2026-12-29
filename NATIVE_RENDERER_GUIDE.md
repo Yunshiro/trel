@@ -28,7 +28,9 @@ trel-render-gpui = { path = "../trel/crates/trel-render-gpui" }
 - `trel-render-gpui` 是独立的 workspace 成员，不改变 `trel` 门面 crate 的依赖与 HTML
   默认行为。如果你的应用已经直接依赖 GPUI，请保持与 `gpui = "0.3.0"` 兼容。
 - 可运行的最小窗口示例：`cargo run -p trel-render-gpui --example hello`（需要真实桌面窗口；
-  CI/无显示器环境使用 mock-platform 测试与 `trel-bench`）。
+  CI/无显示器环境使用 mock-platform 测试、`tests/snapshots/` 软件回退快照 golden 与
+  `trel-bench`；快照可用 `cargo run -p trel-render-gpui --example snapshots --locked` 校验，
+  `-- --update` 重新生成，见 `crates/trel-render-gpui/tests/snapshots/README.md`）。
 
 ## 2. 最小用法
 
@@ -183,10 +185,17 @@ assert!(is_supported(Role::Button));
    延迟与 Toast 可选自动消失已接入，但 HoverCard 无离开宽限期、Toast 无悬停暂停。
 6. **验证与回归**：以 HTML 预览作为视觉参考时，运行 `cargo test -p trel-contract-tests --locked`
    校验角色/主题契约；用 `cargo test -p trel-render-gpui --locked` 验证 mock-platform 布局/绘制、
-   交互、虚拟滚动、拖拽、动画纯函数与计时器行为；用
+   交互、虚拟滚动、拖拽、动画纯函数与计时器行为（含 `interaction_driver` 交互驱动测试）；用
+   `cargo test -p trel-render-gpui --test snapshots --locked` 或
+   `cargo run -p trel-render-gpui --example snapshots --locked` 校验 `tests/snapshots/` 的
+   确定性 CPU 软件回退快照 golden（5 张 PNG + SHA-256 `manifest.txt`；代表性子集的整数几何
+   paint-list 光栅化、固定 5x7 ASCII 点阵与 7x7 CJK 占位块，**不是 GPUI 场景或 GPU 帧捕获**，
+   也不使用真实字体整形/阴影/SVG/虚拟滚动/动画；有意修改后用 `UPDATE_SNAPSHOTS=1` 或
+   `--example snapshots -- --update` 重生成并审阅 diff）；用
    `cargo run -p trel-bench --release -- --quick` 检查启动/运行时/HTML/原生 mock 帧基线
-   （见 [BENCHMARKS.md](BENCHMARKS.md)）。Windows CI 的 `native-render-windows` 作业只运行
-   headless mock-platform 测试与冒烟，不产生真实 GPU/PNG 像素结果。
+   （见 [BENCHMARKS.md](BENCHMARKS.md)）。Windows CI 的 `native-render-windows` 作业在
+   `UPDATE_SNAPSHOTS=0` 下运行 headless mock-platform/交互驱动测试、软件快照 golden 校验、
+   契约测试与冒烟，不创建 GPU/真实窗口，不产生真实 GPU 帧或真实窗口像素结果。
 
 ## 5. 已知限制与后续
 
@@ -197,6 +206,9 @@ assert!(is_supported(Role::Button));
   高级 data grid（列拖拽/分组/导出）未实现。
 - 拖拽与外部文件拖入为渲染器本地边界，未接入原生 OLE `IDropTarget`/OS 拖出；多窗口
   不支持置顶/跳过任务栏/失焦隐藏（GPUI 0.3 `WindowOptions` 无对应字段），无窗口状态持久化。
-- 无 PNG 黄金截图流水线：GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`；现有
-  原生测试验证纯逻辑与 mock-platform 布局/绘制/交互。
+- 无真实 GPU/离屏帧 PNG 截图流水线：GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`；
+  现有的 `tests/snapshots/` golden 来自独立的确定性 CPU 软件回退光栅化器（代表性 Role 子集、
+  固定点阵/占位块文本、无阴影/渐变/SVG/虚拟滚动/动画），只用于主题 token 与布局/绘制意图的
+  软件回归，不等同于真实窗口或 GPU 像素验证；真实原生测试仍以纯逻辑与 mock-platform 布局/
+  绘制/交互为主。
 - 其他缺口与推进顺序见 [NATIVE_RENDERER_GAP.md](NATIVE_RENDERER_GAP.md)。

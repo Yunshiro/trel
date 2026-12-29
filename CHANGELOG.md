@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Native renderer snapshot + interaction test pipeline (`NATIVE_RENDERER_GAP.md` 6.1/6.2/6.4,
+  software fallback only): `trel-render-gpui::snapshot` adds a deterministic CPU paint-list
+  rasterizer for a representative role subset (integer geometry, 4x subpixel coverage for
+  rounded rects/circles, fixed 5x7 ASCII dot-matrix and 7x7 CJK block glyphs with
+  font-independent metrics) with an in-crate fixed-Huffman/LZ77 PNG encoder and SHA-256
+  implementation (no new dependencies). Five golden fixtures (light, dark, custom theme,
+  form states, Chinese text blocks) and a SHA-256 `manifest.txt` live in
+  `crates/trel-render-gpui/tests/snapshots/`; `tests/snapshots.rs` verifies bytes, hashes and
+  determinism, `examples/snapshots.rs` verifies/updates them, and `UPDATE_SNAPSHOTS=1` or
+  `--example snapshots -- --update` regenerates goldens. This is explicitly a CPU software
+  fallback snapshot, not a GPUI scene/GPU frame capture. Added reusable `tests/support/mod.rs`
+  (`Driver` for mock-platform click/right-click/drag/wheel/keyboard/IME/clock/tree helpers) and
+  `tests/interaction_driver.rs` covering pointer drag threshold/cancel/structured reorder,
+  virtual-list wheel Pixels/Lines/clamping and absence of built-in inertia, keyboard
+  navigation/roving tabs/focus trap/Escape restore, IME surrogate-pair composition and
+  commit/unmark, context-menu local open/dismiss/keyboard action, and external file drop
+  Entered/Pending/Submit/Exited plus `pick_files` selected/cancelled callbacks. Updated the
+  `native-render-windows` CI job to run mock-platform/interaction tests, `interaction_driver`
+  and software snapshot golden verification with `UPDATE_SNAPSHOTS=0` (no GPU/display) and
+  refreshed README/AGENTS/TESTING/NATIVE_RENDERER_GUIDE/GAP docs; also applied a pre-existing
+  rustfmt fix in `trel-render-gpui/src/rich.rs` so the package fmt gate passes.
 - Persistent storage (`NATIVE_RENDERER_GAP.md` 4.4): `app.store` now accepts `memory`
   (default, unchanged) and `sqlite` with an optional project-relative `app.store_path`
   (`.sqlite3`/`.sqlite`/`.db`, default `.trel/store.sqlite3`; absolute paths, drive/scheme

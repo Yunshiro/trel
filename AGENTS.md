@@ -9,7 +9,7 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `crates/trel-core` — 语义树与公开模型（`Node`/`Role`/`NodeState`/`Action`/`Effect`/`IntentSpec` 等）
   - `crates/trel-theme` — 设计 token TOML 模型（完整自定义主题 / `extends = "light"` 部分覆盖与校验、每主题 `[dark.*]` 暗色覆盖、`[css]` 自定义变量与 `[component.<key>]` 安全组件覆盖）、Geist Light/dark token 与 `:root` CSS 变量
   - `crates/trel-render-html` — 语义树 → 自包含 HTML/CSS 渲染器（URL allowlist、交互脚本）；`examples/gallery.rs` 生成画廊与预览
-  - `crates/trel-render-gpui` — 实验性 T0 原生 GPUI 渲染器（GPUI 0.3.0）：主题 token 桥接、CJK 字体回退、32 个核心 Role 原生渲染与通用回退、只读输入/占位图片与图标、`examples/hello.rs`、GPUI mock-platform 布局与点击测试；依赖图需要 Rust 1.89+，不参与 1.85 MSRV 检查
+  - `crates/trel-render-gpui` — 实验性 T0 原生 GPUI 渲染器（GPUI 0.3.0）：主题 token 桥接、CJK 字体回退、32 个核心 Role 原生渲染与通用回退、只读输入/占位图片与图标、`examples/hello.rs`、GPUI mock-platform 布局与点击测试、确定性 CPU 软件回退快照（`snapshot` 模块、`examples/snapshots.rs`、`tests/snapshots/` 的 PNG/SHA-256 golden，非 GPU 帧捕获）与可复用交互驱动（`tests/support/mod.rs`、`tests/interaction_driver.rs`）；依赖图需要 Rust 1.89+，不参与 1.85 MSRV 检查
   - `crates/trel-platform-windows` — 独立 Windows 平台集成原语 crate：托盘图标/菜单、全局快捷键、单实例（命名互斥量 + 窗口消息激活转发 + 可选命名管道 `NamedPipeActivationServer`/`acquire_with_pipe`/`forward_activation_auto`）、托盘气泡/WinRT toast 展示/窗口闪烁/任务栏进度、DPI/深色标题栏/IME 定位与 `ImmNotifyIME`/组合串/消息分类辅助、OLE 文件拖入（`FileDropTarget`：`IDropTarget` + `CF_HDROP`）、文件打开/保存对话框（`IFileOpenDialog`/`IFileSaveDialog`）、语义树→AccessKit 映射与 Windows UIA 桥接；`cfg(windows)` 实现，非 Windows 目标可编译并返回 `ErrorKind::Unsupported`
   - `crates/trel-contract-tests` — HTML/native 共享契约一致性集成测试（94 个 Role 的 schema/dispatch/fallback、`Role::ALL` 覆盖、主题 token 在 `trel-theme` → HTML CSS 变量 → GPUI `ResolvedTheme` 的 light/dark 一致性）；依赖 `trel-render-gpui`，需要 Rust 1.89+
   - `crates/trel-bench` — 可运行 `std::time` 基准套件二进制 `trel-bench`（启动/上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐、GPUI mock-platform 帧绘制）；依赖 `trel-render-gpui`，需要 Rust 1.89+
@@ -23,7 +23,7 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `crates/trel-cli` — `trel` 二进制：`new/gen/check/test/bless/run/describe/tree/act/invoke/observe/expect/trace/wait/undo/redo/signal/checkpoint/restore/stop/preview/explain/catalog/docs`
   - `examples/tasks` — 示例应用（`table` + `form`，`store = "memory"`）；细节见 `examples/tasks/AGENTS.md`
   - `examples/tasks-sqlite` — 持久化示例应用（`store = "sqlite"`、`store_path = "data/tasks.sqlite3"`，生成存储钩子与跨重启测试）
-  - `.github/workflows/ci.yml` — CI（rustfmt / clippy / 三平台测试 / Windows 原生 headless mock-platform 渲染作业 / rustdoc / MSRV / 示例与脚手架 e2e）
+  - `.github/workflows/ci.yml` — CI（rustfmt / clippy / 三平台测试 / Windows 原生 headless mock-platform 渲染作业（含交互驱动测试与软件快照 golden 校验）/ rustdoc / MSRV / 示例与脚手架 e2e）
   - `scripts/check.sh` — 本地统一检查入口（fmt + clippy + 全量测试 + rustdoc + 示例门禁）
   - `TESTING.md` — 测试分层、跨平台注意事项与新增测试约定
   - `BENCHMARKS.md` — `trel-bench` 用法、测量口径与基线结果
@@ -58,7 +58,7 @@ cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 BE
 - 示例应用内：`cd examples/tasks` 后运行 `../../target/debug/trel gen` → `check` → `test`；更新语义快照前先审阅 diff，再运行 `../../target/debug/trel bless`。
 - 交互式预览：`trel run --headless --detach --seed 7` 后 `trel preview --serve --open --port 4173`（Windows 与 Unix 均可用；Windows 会话传输为仅回环 TCP）。
 - MSRV（Rust 1.85）与 `trel new` 脚手架 e2e 目前只在 CI 对应 job 运行；本地未安装 1.85 工具链时可跳过 MSRV（`trel-render-gpui` 依赖 GPUI 0.3.0，需 Rust 1.89+；`trel-contract-tests` 与 `trel-bench` 依赖它，MSRV job 用 `--exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench` 跳过）。
-- 原生 GPUI 渲染 T0 验证：`cargo test -p trel-render-gpui --locked` 与 `cargo test -p trel-contract-tests --locked`；Windows CI 另有 `native-render-windows` 作业运行 mock-platform 测试、契约一致性测试与 `trel-bench --quick --only native` 冒烟。该作业不创建 GPU 设备或真实窗口，只做 headless mock-platform 布局/绘制记录；在 Windows 上没有 PNG 像素快照（GPUI 0.3.0 不提供 `PlatformHeadlessRenderer`），不要宣称真实 GPU 像素渲染。
+- 原生 GPUI 渲染 T0 验证：`cargo test -p trel-render-gpui --locked`（含 `tests/interaction_driver.rs` 与 `tests/snapshots.rs`）与 `cargo test -p trel-contract-tests --locked`；软件快照 golden 可用 `cargo run -p trel-render-gpui --example snapshots --locked` 校验，更新先审阅 diff 再运行 `UPDATE_SNAPSHOTS=1 cargo test -p trel-render-gpui --test snapshots --locked` 或 `--example snapshots -- --update`。Windows CI 的 `native-render-windows` 作业在 `UPDATE_SNAPSHOTS=0` 下运行 mock-platform 布局/绘制与交互测试、`interaction_driver`、软件快照 golden 校验、契约一致性测试与 `trel-bench --quick --only native` 冒烟。该作业不创建 GPU 设备或真实窗口，只做 headless mock-platform 布局/绘制记录；`tests/snapshots/` 是确定性 CPU 软件回退光栅化快照（不是 GPUI/GPU 帧捕获，文本为固定点阵/占位块），Windows 上仍无真实 GPU 像素帧捕获（GPUI 0.3.0 不提供 `PlatformHeadlessRenderer`），不要宣称真实 GPU 像素渲染。
 - 基准：`cargo run -p trel-bench --release --`（可选 `--quick` / `--large` / `--only <子串>`），基线见 `BENCHMARKS.md`；基准不纳入默认 `cargo test`。
 - Windows 平台原语验证：`cargo test -p trel-platform-windows --locked`，以及 `cargo check -p trel-platform-windows --target x86_64-unknown-linux-gnu --all-targets --locked` 验证非 Windows 的 `Unsupported` 桩可编译。
 
@@ -71,7 +71,7 @@ cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 BE
 - `Cargo.lock` 仅在 manifest 变更时更新；所有检查命令使用 `--locked`。
 - 生成代码必须可读且 clippy-clean；Windows 上注意 CRLF/LF 归一化（漂移检查、语义快照与规格测试已处理）。Windows 上静态与会话 CLI 命令均可用：会话协议在 Unix 使用用户私有 Unix domain socket，在 Windows 使用仅绑定 `127.0.0.1` 的回环 TCP 与临时端点 discovery 文件；两平台都保留每会话 token 鉴权、1 MiB 请求行、30 秒超时与分批恢复上限。
 - 高风险路径统一列在 `REVIEW.md`。
-- 非目标/已知边界：0.x 默认仍交付语义树 → HTML/CSS 预览层；`trel-render-gpui` 是独立的实验性 T0/T1 原生 GPUI 渲染器（49 个核心 Role、原生可编辑输入/IME 路径、焦点/浮层、内联 SVG 图标、mock-platform 测试、依赖需 Rust 1.89+），不做完整原生文本整形/多光标引擎、虚拟滚动、拖拽状态机与 PNG 黄金截图流水线；`trel-platform-windows` 的 OLE 拖入仅处理 `CF_HDROP` 文件（复制语义，不提供拖出源/虚拟文件）、WinRT toast 仅展示不实现点击激活、命名管道仅在 `acquire_with_pipe`/`forward_activation_auto` 中启用（默认 API 保持 `WM_COPYDATA`）、IME 仅提供 IMM32 辅助而不实现完整 TSF/候选 UI，且无 macOS/Linux 原生实现（非 Windows 目标仅提供返回 `Unsupported` 的可编译桩）；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 支持 `memory`（默认，生成输出保持不变）与 `sqlite`（`trel-store`/`trel-store-sqlite`，安全项目相对 `store_path`，`TREL_STORE_PATH` 覆盖；仅持久化记录行、整集合事务替换、无迁移/加密），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
+- 非目标/已知边界：0.x 默认仍交付语义树 → HTML/CSS 预览层；`trel-render-gpui` 是独立的实验性 T0/T1 原生 GPUI 渲染器（63 个原生 Role、原生可编辑输入/IME 路径、焦点/浮层、虚拟滚动/拖拽状态机、内联 SVG 图标、mock-platform 测试与确定性 CPU 软件回退快照、依赖需 Rust 1.89+），不做完整原生文本整形/多光标引擎、真实 GPU 帧捕获/PNG 离屏截图流水线；`trel-platform-windows` 的 OLE 拖入仅处理 `CF_HDROP` 文件（复制语义，不提供拖出源/虚拟文件）、WinRT toast 仅展示不实现点击激活、命名管道仅在 `acquire_with_pipe`/`forward_activation_auto` 中启用（默认 API 保持 `WM_COPYDATA`）、IME 仅提供 IMM32 辅助而不实现完整 TSF/候选 UI，且无 macOS/Linux 原生实现（非 Windows 目标仅提供返回 `Unsupported` 的可编译桩）；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 支持 `memory`（默认，生成输出保持不变）与 `sqlite`（`trel-store`/`trel-store-sqlite`，安全项目相对 `store_path`，`TREL_STORE_PATH` 覆盖；仅持久化记录行、整集合事务替换、无迁移/加密），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
 
 ## Lightweight workflow
 

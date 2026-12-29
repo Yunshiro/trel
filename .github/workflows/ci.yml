@@ -56,15 +56,24 @@ jobs:
     env:
       # GPUI's TestAppContext uses its mock platform: no GPU device, headless
       # renderer or visible desktop is created, so this job is safe on a
-      # software-only Windows runner. It deliberately does not claim GPU pixel
-      # rendering (GPUI 0.3.0 lacks PlatformHeadlessRenderer on Windows).
+      # software-only Windows runner. It deliberately does not claim GPU frame
+      # capture (GPUI 0.3.0 lacks PlatformHeadlessRenderer on Windows); the
+      # snapshot test covers the deterministic CPU software fallback rasterizer
+      # and its committed PNG/SHA-256 goldens, and never regenerates them in CI.
       RUST_BACKTRACE: "1"
+      UPDATE_SNAPSHOTS: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: GPUI mock-platform layout/draw and action tests
-        run: cargo test -p trel-render-gpui --locked
+      - name: GPUI mock-platform layout/draw and interaction tests
+        run: >-
+          cargo test -p trel-render-gpui --locked --lib
+          --test mock_render --test interaction --test advanced
+      - name: Native interaction driver tests (drag/wheel/keyboard/IME/overlay/files)
+        run: cargo test -p trel-render-gpui --test interaction_driver --locked
+      - name: Software snapshot golden tests (verify committed PNGs and SHA-256 manifest)
+        run: cargo test -p trel-render-gpui --test snapshots --locked
       - name: HTML/native shared contract consistency tests
         run: cargo test -p trel-contract-tests --locked
       - name: Headless native render smoke (bench binary, quick)

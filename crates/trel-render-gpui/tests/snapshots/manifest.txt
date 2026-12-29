@@ -1,0 +1,7 @@
+# trel-render-gpui deterministic software snapshots (not GPU frame captures)
+# name width height bytes sha256
+dashboard_light 320 340 6701 9f96e12eec373e6d7d5c9e83e70cda75a822791aea38da4b96a809b7bc4d4438
+dashboard_dark 320 340 6671 80f3a5eb34c36b1c220ab187c3190ed7aace0b67828e2deedeee0b1436a377d5
+dashboard_custom_theme 320 340 6686 551b3162852bc9e2874a1f000177fb94c407b5b68ff1ea40f486b9605e20e60b
+form_states_light 300 460 8499 73a3614b11aa7ce5b0ed367ebccafd9beac6158bd77fe1846c9b38440839dbdc
+chinese_text_light 300 180 3096 0d47ecf03ce5feb2b5dc3eef38da7a40ba1288806afce1e5bb26fca6a52b4e3f

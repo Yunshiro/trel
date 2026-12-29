@@ -44,6 +44,7 @@ pub mod interaction;
 pub mod layout;
 pub mod overlay;
 pub mod rich;
+pub mod snapshot;
 mod state;
 pub mod syntax;
 pub mod text;

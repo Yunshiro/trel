@@ -29,7 +29,9 @@
 > 任务栏进度、DPI/深色标题栏、IME 定位/通知/组合串/消息分类辅助、OLE 文件拖入
 > 目标（`IDropTarget`/`CF_HDROP`）、打开/保存文件对话框（`IFileOpenDialog`/
 > `IFileSaveDialog`）、语义树→AccessKit 映射与 Windows UIA 桥接，非 Windows 目标为
-> 可编译的 `Unsupported` 桩）已落地；6.4 的真实 GPU/软件光栅像素渲染仍缺；其余条目仍在推进。
+> 可编译的 `Unsupported` 桩）已落地；本轮新增确定性 CPU 软件回退快照/PNG golden 流水线、
+> 可复用原生交互测试驱动与 Windows headless CI 分步校验；6.4 的真实 GPU 帧抓取/真实窗口像素
+> 仍缺（软件快照不是 GPU 帧捕获）；其余条目仍在推进。
 >
 > 为什么放在根目录：`.gitignore` 忽略了 `/docs/`，因此本清单放在仓库根目录；
 > 如需移到 `docs/` 需先调整 `.gitignore`。
@@ -80,7 +82,8 @@
 - **修正（已有测试基础）**：HTML 稳定快照与字节级测试已存在
   （`crates/trel-render-html/tests/html_stability.rs`、`interactive_js.rs`、`role_safety_matrix.rs`），
   示例应用有 `trel bless` 管理的语义快照；原生侧已有 mock-platform 布局/绘制与交互测试，
-  仍缺离屏/PNG 快照、主题/契约一致性测试与性能基准。
+  现已补确定性 CPU 软件回退快照（paint-list 光栅化 → PNG + SHA-256 golden，见
+  `trel-render-gpui::snapshot`）、主题/契约一致性测试与性能基准；真实 GPUI/GPU 离屏帧捕获仍缺。
 
 ---
 
@@ -135,10 +138,10 @@
 
 ## 6. 测试、工具与工程化（P0/P1）
 
-- [~] **原生渲染快照测试/PNG 黄金截图流水线**：已有 GPUI mock-platform 布局/绘制与点击测试；GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`，PNG 黄金截图流水线仍缺
-- [~] **原生交互测试驱动**：已有 mock-platform 点击→`ActionEvent`、键盘、IME handler、滚轮事件、指针拖拽→`on_drag_drop`、右键 ContextMenu、HoverCard/Toast 计时、滑块/分页值回调、外部文件拖放与虚拟列表/表格仅渲染可见行测试；真实 OS 鼠标/触控板/IME 候选窗与真实 GPU 交互仍缺（`TestApp` 只驱动 `Session`）
+- [~] **原生渲染快照测试/PNG 黄金截图流水线**：已实现确定性的**软件回退快照**（非 GPU 帧捕获）（`trel-render-gpui` 的 `snapshot` 模块：整数几何 paint-list + 4x 子像素覆盖率 CPU 光栅化器 + crate 内固定 Huffman/LZ77 PNG 编码器 + crate 内 SHA-256；无新增依赖，1 逻辑像素 = 1 图像像素，固定 5x7 ASCII 点阵与 7x7 CJK 占位块、不依赖字体整形/平台字体度量），在 `crates/trel-render-gpui/tests/snapshots/` 维护 5 张 golden PNG（light/dark/自定义主题/表单状态/中文文本块）与 `manifest.txt`（尺寸/字节数/SHA-256），`tests/snapshots.rs` 校验字节、manifest 与确定性，`UPDATE_SNAPSHOTS=1` 或 `cargo run -p trel-render-gpui --example snapshots -- --update` 重新生成；CI 以 `UPDATE_SNAPSHOTS=0` 校验不回写。**边界**：这是 CPU 软件回退快照而非 GPUI 场景/GPU 帧捕获，仅覆盖代表性 Role 子集（布局/文本/按钮/输入/勾选开关/标签/进度/卡片/列表/浮层等），不覆盖阴影/渐变/SVG/虚拟滚动/动画，不做真实字体渲染与省略号/复杂换行；GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`，Linux/macOS 的真实离屏帧捕获路径尚未接入
+- [~] **原生交互测试驱动**：新增可复用 `tests/support/mod.rs`（`Driver`：激活窗口、帧绘制、按节点边界点击/拖拽/右键、滚轮、键盘、虚拟时钟推进、文本/焦点/拖拽/虚拟统计查询）与 `tests/interaction_driver.rs`，覆盖指针拖拽阈值/取消/结构化重排载荷与树不变、虚拟列表滚轮 Pixels/Lines/双向夹紧/无内置惯性（虚拟时钟推进不改变偏移）、键盘 Tab/Shift-Tab/roving 标签/Home/End/Space/Enter/模态焦点陷阱与 Escape 恢复、IME composition UTF-16 代理对替换/标记区间/候选窗 bounds/失焦取消/提交、右键 ContextMenu 本地打开/Escape/点击外部关闭与宿主展开菜单键盘导航/动作、Upload 节点外部文件 Entered/Pending/Submit/Exited 拖放与 `pick_files` 选择/取消回调；另有既有 mock-platform 测试覆盖 HoverCard/Toast 计时、滑块/分页值回调、虚拟滚动窗口化。真实 OS 鼠标/触控板/IME 候选窗与真实 GPU 交互仍缺（`TestApp` 只驱动 `Session`）
 - [x] **HTML 与原生一致性测试**：新增 `crates/trel-contract-tests` 集成测试，校验 94 个 `Role` 在 schema、`Role::ALL`、HTML `data-node` 渲染路径与 GPUI `RenderKind`/`SUPPORTED_ROLES`/fallback 分区之间一致；校验 `trel-theme` 全部 token 名称/值经 CSS 变量（light/dark）到 GPUI `ResolvedTheme` 全字段（颜色/字体/圆角/间距/阴影/动效）一致，覆盖内置与自定义主题覆盖
-- [~] **Windows CI 的图形/渲染作业**（GPU 或软件回退）：已在 `windows-latest` 新增 `native-render-windows` 作业，headless mock platform 运行 `cargo test -p trel-render-gpui --locked`、`cargo test -p trel-contract-tests --locked` 与 `trel-bench --quick --only native` 冒烟（不需要 GPU/真实窗口）；真实 GPU 或软件光栅化像素/PNG 离屏作业仍缺（GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`）
+- [~] **Windows CI 的图形/渲染作业**（GPU 或软件回退）：`windows-latest` 的 `native-render-windows` 作业在 `UPDATE_SNAPSHOTS=0` 下分步运行 mock-platform 布局/绘制与交互测试、新 `interaction_driver` 交互驱动、软件快照 golden 校验（5 张 PNG + SHA-256 manifest）、`trel-contract-tests` 与 `trel-bench --quick --only native` 冒烟（均不需要 GPU/真实窗口/显示器）；真实 GPU 或 D3D11/WARP 离屏帧抓取作业仍缺（GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`，现有软件快照不经过 GPU）
 - [x] **文档/示例/迁移说明**：已有 `crates/trel-render-gpui/README.md`（用法、63 角色支持矩阵、虚拟滚动/动画/拖拽/多窗口边界）与 `examples/hello.rs`；根目录 `NATIVE_RENDERER_GUIDE.md` 覆盖原生用法、主题桥接、角色矩阵引用、从 HTML 预览迁移步骤与当前边界，并在 README/TESTING 中链接
 - [x] **性能基准**：新增 `crates/trel-bench`（仅 `std::time`，`cargo run -p trel-bench --release -- [--quick|--large|--only <name>]`）覆盖启动/GPUI 上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐与 GPUI mock-platform 帧绘制；用法、口径与基线记录在 `BENCHMARKS.md`（原 `trel-runtime` ignored 规模测试保留）
 - [x] **版本与发布**：新增 `VERSIONING.md`，明确 0.1.0 未发布/公共 alpha、workspace 统一版本、工作区 MSRV 1.85 与 `trel-render-gpui`（及依赖它的测试/基准）1.89+、git `rev`/`tag` 锁定、弃用/破坏性变更/发布检查清单；`trel-render-gpui` 已声明 `rust-version = "1.89"` 且 MSRV job 排除相关 crate（尚未首次打 tag/发布 crates.io）

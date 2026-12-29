@@ -352,7 +352,13 @@ fn render_chat_block(chat: &ChatBlock, theme: &ResolvedTheme) -> AnyElement {
                 (None, Some(id)) => format!("Tool ({id})"),
                 (None, None) => "Tool call".to_string(),
             };
-            ("Tool call", title, block.status, block.content.clone(), false)
+            (
+                "Tool call",
+                title,
+                block.status,
+                block.content.clone(),
+                false,
+            )
         }
         ChatBlock::FilePatch(block) => {
             let path = block
