@@ -46,6 +46,7 @@ trel-platform-macos.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+tokio.workspace = true
 trel-runtime.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

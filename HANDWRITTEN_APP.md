@@ -551,11 +551,15 @@ impl App for CounterApp {
 
 ## 2. 异步宿主：后台事件 → 前台 `Session::signal_batch`
 
-完整可运行示例见本仓库
-[`crates/trel-render-gpui/examples/async_host.rs`](crates/trel-render-gpui/examples/async_host.rs)。
+完整可运行示例：
+
+- [`crates/trel-render-gpui/examples/async_host.rs`](crates/trel-render-gpui/examples/async_host.rs)：用 `std::sync::mpsc` 模拟后台 producer 线程的最小版本；
+- [`crates/trel-render-gpui/examples/opencode_sse_host.rs`](crates/trel-render-gpui/examples/opencode_sse_host.rs) + [`crates/trel-render-gpui/examples/support/opencode_sse.rs`](crates/trel-render-gpui/examples/support/opencode_sse.rs)：真实 tokio 多线程 runtime（后台线程）上的 HTTP/1.1 SSE 客户端与 OpenCode 事件映射，经有界 `tokio::sync::mpsc` 进入前台 `Session::signal_batch`（见 2.7）。
 
 ```sh
 cargo run -p trel-render-gpui --example async_host
+# 默认连接 http://127.0.0.1:4096/event，可用 TREL_SSE_URL 覆盖
+TREL_SSE_URL=http://127.0.0.1:4096/event cargo run -p trel-render-gpui --example opencode_sse_host
 ```
 
 ### 2.1 线程与所有权模型
@@ -833,6 +837,18 @@ GPUI 回调 → push 到 Rc<RefCell<VecDeque<RendererEvent>>>
 
 虽然回调运行在 UI 线程、技术上可以 `Rc<RefCell<Session>>.borrow_mut()`，但在回调里直接执行
 转换会嵌套 GPUI 事件处理且拿不到 `Context<TrelView>` 发布视图，因此仍建议统一走队列。
+
+### 2.7 真实 tokio + OpenCode SSE 示例与测试
+
+[`examples/opencode_sse_host.rs`](crates/trel-render-gpui/examples/opencode_sse_host.rs) 是 2.2 管线的真实网络版本，共享辅助在 [`examples/support/opencode_sse.rs`](crates/trel-render-gpui/examples/support/opencode_sse.rs)（子目录不会被 Cargo 当作独立 example），集成测试在 [`tests/opencode_sse_host.rs`](crates/trel-render-gpui/tests/opencode_sse_host.rs)。
+
+- **线程 / 运行时**：`spawn_sse_host` 在独立 `std` 线程中创建 tokio 多线程 runtime（`worker_threads(2)`）并运行 `run_sse_client_loop`；GPUI 主线程继续拥有 `Session`（`Rc<RefCell<_>>`）与 `TrelView`。停止由 `AtomicBool` stop 标志、前台 receiver 被丢弃（有界 channel 关闭）触发，运行时退出时 `shutdown_timeout(200ms)`，不阻塞 UI 线程；窗口关闭（`update` 返回 `Err`）或点击 Stop 按钮都会设置 stop。
+- **HTTP/SSE 客户端**：只用 `tokio::net::TcpStream` 发送 `GET ... HTTP/1.1`、`Accept: text/event-stream`、`Connection: close`，支持 `Transfer-Encoding: chunked`、`Content-Length` 与连接关闭定界，保留与响应头同包到达的 body 字节，拒绝非 200 或非 `text/event-stream` 响应。仅支持明文 `http://`（不做 TLS，不引入 reqwest/hyper 等额外依赖）。URL 由 `TREL_SSE_URL` 配置，默认 `http://127.0.0.1:4096/event`。
+- **增量 SSE 解析**（`SseParser`）：按字节缓冲，支持任意 chunk 边界（含被切开的 UTF-8 码点）、`\n`/`\r\n`/`\r`、`event:`、多行 `data:` 以 `\n` 连接、`id:`、`retry:`、`:` 注释、空行派发与 `[DONE]` 哨兵；单行上限 64 KiB、单事件 `data` 上限 256 KiB，超限事件被丢弃并在下一个派发边界恢复，畸形 UTF-8 不会 panic。
+- **OpenCode 映射**（`OpenCodeDecoder`）：`message.part.delta` 的 `properties.delta` 作为增量（`field` 存在时必须为 `"text"`）；`message.part.updated` 的 `properties.part.text`（`part.type == "text"`）按**累计全文**处理——按 part id 记忆已发送文本，只输出新后缀为 `stream.delta`，重复累计文本为空操作，非前缀重写发 `stream.replace`，更旧的前缀快照被忽略；同时带 `properties.delta` 时以累计 `part.text` 差分为准（避免双计），仅缺失/未变化时才补 delta；若刚由 updated 发出的后缀又作为紧邻的 `message.part.delta` 重复到达，一次性丢弃以避免双追加。`session.idle`、`message.completed`、`[DONE]` → `stream.done`；`session.error` → `stream.error`（提取 `error.data.message`/`error.message`/`error.name`/`properties.message`，截断到 512 字符）；未知事件、非 text part、错误字段类型与畸形 JSON 一律忽略。信号载荷在 `text` 之外附带可选的 `part_id`/`message_id`/`session_id`。无状态的 `opencode_event_to_signals` 把 updated 映射为 `stream.snapshot`（无历史可差分），流式宿主应使用 `OpenCodeDecoder`。
+- **重连 / 退避**：`run_sse_client_loop` 在连接结束或出错后按 `ReconnectBackoff` 重连（默认 500ms 起、指数翻倍、上限 30s）；SSE `retry:` 成为新的基准延迟并夹在 10ms..=上限；收到有效事件后重置指数退避。`[DONE]` 清空 decoder 并按退避重连，避免忙循环；无效 URL 只打印一次错误并结束后台任务。
+- **前台 tick、批处理与回滚**：16ms tick 从容量 256 的有界 channel 最多 `try_recv` 64 条，合并成一次 `Session::signal_batch`（运行时上限 256）。成功或失败都只重建并发布一次树；`Err` 时运行时已原子回滚整批，示例打印错误并重新发布未变的 `session.tree()`，避免宿主缓存与 Session 漂移。`TrelView::set_tree` 始终在 GPUI 主线程调用；动作回调仍走队列并在前台 tick 执行 `Session::act`。
+- **测试**：`tests/opencode_sse_host.rs` 覆盖解析器（逐字节切分、拆开的 UTF-8、CRLF/LF、多行 data、注释、retry、`[DONE]`、超限恢复）、映射与累计去重、退避与 URL 校验，以及本地 `tokio::net::TcpListener` mock HTTP 服务器（chunked 与 close-delimited）：后台 tokio runtime 写入被拆成多次小写入的 SSE 事件，经 tokio channel 到测试/GPUI 主线程的真实 `Session<StreamApp>` 与 `Driver`/`TrelView`，验证流式文本恰好追加一次、`set_tree` 更新可见树、事件按 `64 + 7` 分批、失败批次回滚且重新发布后聚焦输入框的本地草稿与 IME 组合仍保留；另一个测试验证 close-delimited 断线后凭 `retry:` 重连，并在累计文本包含已发送前缀时只续传新后缀。
 
 ---
 
@@ -1691,7 +1707,9 @@ let with_bounds = build_tree_with_bounds(&tree, |node_id| {
 | 文件 | 内容 |
 |---|---|
 | [`crates/trel-render-gpui/examples/session_counter.rs`](crates/trel-render-gpui/examples/session_counter.rs) | 最小 `CounterApp` + `Session::launch` + `RenderOptions::on_action`/`on_text_change` 队列 + 前台循环 + `TrelView::set_tree`。 |
-| [`crates/trel-render-gpui/examples/async_host.rs`](crates/trel-render-gpui/examples/async_host.rs) | 后台 producer 线程通过 `std::sync::mpsc` 发送 `SignalEvent`，前台 16ms tick 合并成批调用 `Session::signal_batch`，失败回滚并重发 `session.tree()`；含 Stop 按钮与 `StreamApp`。 |
+| [`crates/trel-render-gpui/examples/async_host.rs`](crates/trel-render-gpui/examples/async_host.rs) | 模拟后台 producer 线程通过 `std::sync::mpsc` 发送 `SignalEvent`，前台 16ms tick 合并成批调用 `Session::signal_batch`，失败回滚并重发 `session.tree()`；含 Stop 按钮与 `StreamApp`。 |
+| [`crates/trel-render-gpui/examples/opencode_sse_host.rs`](crates/trel-render-gpui/examples/opencode_sse_host.rs) + [`crates/trel-render-gpui/examples/support/opencode_sse.rs`](crates/trel-render-gpui/examples/support/opencode_sse.rs) | 真实 tokio 多线程 runtime（后台线程）+ 最小 HTTP/1.1 SSE 客户端（chunked/Content-Length/close、重连退避、`retry:`、`[DONE]`）+ OpenCode 事件到 `stream.delta`/`stream.replace`/`stream.done`/`stream.error` 的映射，经有界 tokio mpsc 到前台 64 条批次 `Session::signal_batch`；`TREL_SSE_URL` 配置 URL，默认 `http://127.0.0.1:4096/event`。 |
+| [`crates/trel-render-gpui/tests/opencode_sse_host.rs`](crates/trel-render-gpui/tests/opencode_sse_host.rs) | SSE 解析/映射/退避纯测试 + 本地 `tokio::net::TcpListener` mock chunked/close-delimited SSE 端到端：真实 `Session` + `TrelView::set_tree` 流式追加、64+7 分批、失败批次回滚、聚焦输入草稿/IME 保留与 `retry:` 重连续传。 |
 | [`crates/trel-render-gpui/tests/runtime_integration.rs`](crates/trel-render-gpui/tests/runtime_integration.rs) | mock-platform 端到端：`on_action`、`on_text_change`（跳过 composing）、`set_tree`、undo/redo 与 Session 树一致。 |
 | [`crates/trel-render-gpui/tests/input_contracts.rs`](crates/trel-render-gpui/tests/input_contracts.rs) | Enter 提交/Shift+Enter/IME 组合守卫、macOS 行/文档编辑键、流式 `set_tree` 保持草稿/焦点/IME 的 mock 测试。 |
 | [`crates/trel-render-gpui/tests/a11y_integration.rs`](crates/trel-render-gpui/tests/a11y_integration.rs) | 激活 GPUI 内置 AccessKit 并校验 Trel 语义节点发布到 `debug_a11y_tree_json`。 |
@@ -1709,13 +1727,16 @@ let with_bounds = build_tree_with_bounds(&tree, |node_id| {
 # 交互式示例（需要桌面显示环境）
 cargo run -p trel-render-gpui --example session_counter
 cargo run -p trel-render-gpui --example async_host
+cargo run -p trel-render-gpui --example opencode_sse_host
 
-# 编译检查新增示例（使用工作区已构建依赖与 Cargo.lock）
+# 编译检查示例（使用工作区已构建依赖与 Cargo.lock）
 cargo check -p trel-render-gpui --example async_host --locked
+cargo check -p trel-render-gpui --example opencode_sse_host --locked
 
 # 运行时与渲染器集成测试（不需要 GPU/显示器）
 cargo test -p trel-runtime --locked
 cargo test -p trel-render-gpui --test runtime_integration --locked
+cargo test -p trel-render-gpui --test opencode_sse_host --locked
 cargo test -p trel-render-gpui --locked
 
 # 契约一致性

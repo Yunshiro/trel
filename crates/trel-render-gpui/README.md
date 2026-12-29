@@ -569,10 +569,23 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
 platform. `examples/session_counter.rs` is the runnable native version of the same
 pattern.
 `examples/async_host.rs` adds a background producer thread/channel feeding batched
-`Session::signal_batch` updates; `examples/board_drag.rs` demonstrates the 3-column
-kanban drag recipe; `examples/chat_stream.rs` streams tokens into a 1000-message
-virtualized `List` + `RichText` chat. Matching tests live in `tests/input_contracts.rs`,
-`tests/a11y_integration.rs`, `tests/board_drag.rs`, and `tests/chat_stream.rs`.
+`Session::signal_batch` updates. `examples/opencode_sse_host.rs` is the real async
+host version: a tokio multi-thread runtime on a background thread runs a minimal
+HTTP/1.1 SSE client (`examples/support/opencode_sse.rs`) against an OpenCode-style
+`/event` stream (`TREL_SSE_URL`, default `http://127.0.0.1:4096/event`), parses and
+maps `message.part.delta` / cumulative `message.part.updated` / completion / error
+events into `SignalEvent`s over a bounded `tokio::sync::mpsc` channel, reconnects
+with bounded exponential backoff and SSE `retry:` hints, and drains at most 64
+events per ~16ms tick into `Session::signal_batch` (republishing `session.tree()`
+after success or atomic rollback; `TrelView::set_tree` stays on the GPUI thread).
+Only plain `http://` is supported (no TLS/hyper/reqwest). `examples/board_drag.rs`
+demonstrates the 3-column kanban drag recipe; `examples/chat_stream.rs` streams
+tokens into a 1000-message virtualized `List` + `RichText` chat. Matching tests live
+in `tests/input_contracts.rs`, `tests/a11y_integration.rs`, `tests/board_drag.rs`,
+`tests/chat_stream.rs`, and `tests/opencode_sse_host.rs` (SSE parser/mapping plus a
+local `tokio::net::TcpListener` mock chunked/close-delimited SSE server feeding a
+real `Session` + `TrelView`, including focused draft/IME preservation across
+streamed `set_tree` updates and reconnect/resume).
 
 ## Known limits
 

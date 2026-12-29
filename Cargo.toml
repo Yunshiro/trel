@@ -36,6 +36,14 @@ block2 = { version = "0.6.2", default-features = false }
 accesskit = "0.24"
 accesskit_windows = "0.34"
 unicode-segmentation = "1.14"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "time",
+    "sync",
+    "io-util",
+] }
 windows = { version = "0.62", default-features = false }
 windows-core = "0.62"
 windows-sys = { version = "0.61", default-features = false }
