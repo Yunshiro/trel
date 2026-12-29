@@ -30,25 +30,41 @@ All notable changes to this project are documented in this file.
   decoding plus message polling), global hotkeys (`Hotkey::parse` specs such as
   `Ctrl+Shift+Space`, `HotkeyManager` on `RegisterHotKey`/`UnregisterHotKey` with
   `WM_HOTKEY` dispatch/polling), single-instance guard (named mutex with RAII
-  release plus hidden-window `WM_COPYDATA` activation forwarding), tray balloon
-  notifications/flash window/taskbar progress (`FlashWindowEx`, `ITaskbarList3`
-  state and progress with balanced COM lifecycle), and Windows detail helpers
-  (DPI awareness and window/system DPI, `DwmSetWindowAttribute` dark title bar and
-  caption color, IMM32 IME composition/candidate caret positioning, and `HDROP`
-  path extraction). Also adds pure semantic tree → AccessKit mapping covering all
-  94 roles, state flags, declared actions, numeric values, live regions and
-  optional bounds, plus a Windows UI Automation bridge built on
+  release plus hidden-window `WM_COPYDATA` activation forwarding, plus an
+  optional named-pipe transport: `NamedPipeActivationServer` /
+  `send_named_pipe_activation` / `named_pipe_path` with bounded framed payloads
+  and timeouts, `SingleInstance::acquire_with_pipe`,
+  `forward_pipe_activation` and `forward_activation_auto` with `WM_COPYDATA`
+  fallback), tray balloon notifications/flash window/taskbar progress
+  (`FlashWindowEx`, `ITaskbarList3` state and progress with balanced COM
+  lifecycle), best-effort WinRT toast display (`show_toast`/`toast_xml` via
+  `Windows.UI.Notifications` with explicit AppUserModelID and pure XML escaping;
+  no PowerShell spawning; display only, no activation wiring), OLE external file
+  drop (`FileDropTarget`/`FileDropEvent` implementing `IDropTarget`, extracting
+  `CF_HDROP` paths from `IDataObject`, RAII `RevokeDragDrop`/OLE init balance,
+  copy effect only), file open/save dialogs (`show_open_dialog`/
+  `show_save_dialog` over `IFileOpenDialog`/`IFileSaveDialog` with multiselect,
+  folder picking, filters, titles, default extensions, initial folder/name,
+  cancel as `Ok(None)` and structured errors), and Windows detail helpers (DPI
+  awareness and window/system DPI, `DwmSetWindowAttribute` dark title bar and
+  caption color, IMM32 composition/candidate positioning, `ImmNotifyIME`
+  complete/cancel, composition string query, pure `WM_IME_*` message decoding,
+  and `HDROP` path extraction). Also adds pure semantic tree → AccessKit mapping
+  covering all 94 roles, state flags, declared actions, numeric values, live
+  regions and optional bounds, plus a Windows UI Automation bridge built on
   `accesskit_windows` (`UiaBridge` handling `WM_GETOBJECT`, tree updates, focus
   and action callbacks). Non-Windows targets compile the same API with
-  `ErrorKind::Unsupported` stubs; documented boundaries remain for full OLE
-  `IDropTarget` registration (only `query_hdrop_paths` helper), WinRT toast
-  activation (tray balloon fallback only), named-pipe activation forwarding
-  (window-message forwarding is used), and full IME composition/TSF handling
-  (positioning helper only). Tests cover parsing/errors/mapping plus Windows
-  hidden-window smoke tests for hotkeys, tray (graceful when Explorer is absent),
-  flash, DPI, taskbar COM, single instance and AccessKit UIA activation. Added
-  `accesskit_windows`, `windows`, and `windows-sys` workspace dependencies for this
-  crate.
+  `ErrorKind::Unsupported` stubs; documented boundaries remain for WinRT toast
+  activation/COM activator registration, default window-message single-instance
+  compatibility (named pipe is opt-in), OLE drop-target scope (files only,
+  copy semantics, no drag source/virtual files), real-desktop-only file-dialog
+  and OLE tests, and full TSF text services/candidate UI/composition editing
+  (IMM32 hooks only). Tests cover parsing/errors/mapping plus Windows hidden-window
+  smoke tests for hotkeys, tray (graceful when Explorer is absent), flash, DPI,
+  taskbar COM, single instance and AccessKit UIA activation, synthetic `IDataObject`
+  HDROP extraction, OLE registration/revocation, and real named-pipe
+  roundtrip/timeout/missing-server paths. Added `accesskit_windows`, `windows`,
+  `windows-core`, and `windows-sys` workspace dependencies for this crate.
 - Core semantic model extensions: `NodeState` adds opt-in transient interaction
   state fields `hovered`, `pressed`, `dragging` and `drop_target` (default `false`,
   omitted from JSON when false, and old JSON without them still deserializes).

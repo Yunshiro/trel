@@ -15,9 +15,11 @@ under `cfg(windows)`. On non-Windows targets platform operations return
 |---|---|---|
 | Tray icon & menu | `TrayIcon`, `TrayOptions`, `TrayMenu`, `MenuItem`, `TrayEvent` | `Shell_NotifyIconW` add/modify/delete, `TrackPopupMenuEx` context menu, `NIF_INFO` balloon, callback decoding (`handle_message`) and message-queue polling (`poll_events` / `poll_event` / `drain_events`). |
 | Global hotkeys | `Hotkey`, `Modifiers`, `HotkeyManager`, `HotkeyEvent` | Parses specs such as `Ctrl+Shift+Space` (case-insensitive, aliases for arrows/navigation/media-free keys, F1–F24, Numpad0–9), registers with `RegisterHotKey` + `MOD_NOREPEAT`, dispatches `WM_HOTKEY` via `handle_message` or `poll_events`, unregisters on drop. |
-| Single instance | `SingleInstance` | Owns a named mutex `Local\Trel.SingleInstance.<name>` and a hidden activation window. Secondary launches call `forward_activation(name, payload)` (`WM_COPYDATA`); the primary reads payloads with `try_recv_activation` / `drain_activations`. Dropping releases the mutex and window. |
-| Notifications / flash / taskbar | `Notification`, `NotificationKind`, `flash_window`, `stop_flash`, `FlashOptions`, `TaskbarProgress`, `TaskbarState` | Tray balloon notification fallback (`TrayIcon::show_notification`, `NIF_INFO`), `FlashWindowEx`, and `ITaskbarList3` state/progress via COM. `TaskbarProgress` clears progress and balances COM initialization on drop. |
-| Window details | `enable_dpi_awareness`, `enable_per_monitor_dpi_awareness_v2`, `window_dpi`, `system_dpi`, `scale_factor`, `set_dark_title_bar`, `set_caption_color`, `Rgb`, `set_ime_caret_position`, `query_hdrop_paths` | `SetProcessDpiAwarenessContext`, `GetDpiForWindow`/`GetDpiForSystem`, `DwmSetWindowAttribute` (dark title bar with pre-20H1 attribute fallback and caption color), IMM32 composition/candidate caret positioning, HDROP path extraction. |
+| Single instance | `SingleInstance`, `NamedPipeActivationServer`, `send_named_pipe_activation`, `named_pipe_path` | Owns a named mutex `Local\Trel.SingleInstance.<name>` and a hidden activation window. Secondary launches call `forward_activation(name, payload)` (`WM_COPYDATA`); the primary reads payloads with `try_recv_activation` / `drain_activations`. Optional named-pipe transport: `SingleInstance::acquire_with_pipe` starts a background listener over `\\.\pipe\Trel.SingleInstance.<name>`, `forward_pipe_activation` / `forward_activation_auto` send framed payloads, and `NamedPipeActivationServer` + `send_named_pipe_activation` expose the server/client primitives directly. Dropping releases the mutex, window and pipe listener. |
+| Notifications / flash / taskbar | `Notification`, `NotificationKind`, `flash_window`, `stop_flash`, `FlashOptions`, `show_toast`, `toast_xml`, `TaskbarProgress`, `TaskbarState` | Tray balloon notification fallback (`TrayIcon::show_notification`, `NIF_INFO`), best-effort WinRT toast display (`show_toast`, `Windows.UI.Notifications`, requires an AppUserModelID; no activation wiring), `FlashWindowEx`, and `ITaskbarList3` state/progress via COM. `TaskbarProgress` clears progress and balances COM initialization on drop. |
+| Window details | `enable_dpi_awareness`, `enable_per_monitor_dpi_awareness_v2`, `window_dpi`, `system_dpi`, `scale_factor`, `set_dark_title_bar`, `set_caption_color`, `Rgb`, `set_ime_caret_position`, `set_ime_composition_window`, `complete_ime_composition`, `cancel_ime_composition`, `ime_composition_string`, `decode_ime_message`, `ImeMessage`, `query_hdrop_paths` | `SetProcessDpiAwarenessContext`, `GetDpiForWindow`/`GetDpiForSystem`, `DwmSetWindowAttribute` (dark title bar with pre-20H1 attribute fallback and caption color), IMM32 composition/candidate positioning, `ImmNotifyIME` complete/cancel, composition string query, pure `WM_IME_*` message decoding, HDROP path extraction. |
+| OLE file drop | `FileDropTarget`, `FileDropEvent`, `query_hdrop_paths`, `CF_HDROP` | Registers an OLE `IDropTarget` on a host window via `RegisterDragDrop`, extracts dropped file paths from `CF_HDROP` (`IDataObject::GetData`), emits `Enter` / `Over` / `Leave` / `Drop` callbacks, and revokes + balances `OleInitialize` on drop. `Drop` accepts files as copy (`DROPEFFECT_COPY`); non-file drags are ignored. |
+| File dialogs | `show_open_dialog`, `show_save_dialog`, `OpenDialogOptions`, `SaveDialogOptions`, `FileFilter`, `FileDialogResult` | Wraps `IFileOpenDialog` / `IFileSaveDialog` (`FOS_ALLOWMULTISELECT`, `FOS_PICKFOLDERS`, filters, titles, default extension, initial folder/name, overwrite prompt), validates options before creating the dialog, returns `Ok(None)` on cancel and structured Win32/HRESULT errors otherwise. |
 | Accessibility / UIA | `map_semantic_tree`, `map_semantic_tree_with_bounds`, `map_role`, `map_action`, `AccessibilityTree`, `UiaBridge`, `UiaActionRequest` | Pure `trel-core::SemanticTree` → `accesskit::TreeUpdate` mapping (all 94 roles, state flags, actions, numeric values, live regions, deterministic pre-order node ids) plus `accesskit_windows::Adapter` wiring for `WM_GETOBJECT`, tree updates, focus changes and action callbacks. |
 
 ## Quick usage
@@ -87,9 +89,15 @@ fn main() -> Result<(), PlatformError> {
 - **Single instance**: names are 1–128 bytes and may not contain control
   characters, `\` or `/`. Activation payloads are limited to 32 KiB and the
   primary keeps at most 32 queued payloads; payloads are untrusted local input.
-  Cross-thread/cross-process forwarding needs the primary to be pumping messages
-  (send timeout is 2 seconds). Forwarding uses `WM_COPYDATA` rather than a named
-  pipe server.
+  Cross-thread/cross-process `WM_COPYDATA` forwarding needs the primary to be
+  pumping messages (send timeout is 2 seconds). The named-pipe transport uses
+  framed payloads (8-byte magic + little-endian length header, same 32 KiB cap),
+  rejects remote clients, and bounds connects/reads/sends with the caller's
+  timeout (default 2 seconds). `acquire_with_pipe` binds the pipe before
+  returning and reuses the listening handle between timeouts; `forward_activation_auto`
+  tries the pipe and falls back to `WM_COPYDATA`, so primaries created with
+  `acquire` remain compatible. Pipes are local IPC, not a security boundary:
+  validate payloads on the primary.
 - **Taskbar progress** creates COM on the calling thread (`COINIT_APARTMENTTHREADED`
   with `COINIT_DISABLE_OLE1DDE`), tolerates `RPC_E_CHANGED_MODE`, calls `HrInit`,
   and releases the `ITaskbarList3` interface before calling `CoUninitialize`.
@@ -106,22 +114,44 @@ fn main() -> Result<(), PlatformError> {
   setting returns `ERROR_ACCESS_DENIED` as a structured Win32 error.
 - **Dark title bar / caption color** require DWM composition and a supported
   Windows 10/11 version; unsupported DWM attributes return `ErrorKind::HResult`.
-- **IME helper** positions the IMM32 composition window at the caret and sets a
-  candidate exclusion rectangle using screen coordinates. It is a positioning
-  helper only; composition event handling/TSF remains the host's responsibility.
-- **File drop** is a documented boundary: the crate does not register a native
-  OLE `IDropTarget`/`IDataObject`. `query_hdrop_paths` reads paths from an
-  `HDROP` the host already obtained (it does not call `DragFinish`).
+- **IME helpers** position the IMM32 composition/candidate windows, call
+  `ImmNotifyIME` (`CPS_COMPLETE` / `CPS_CANCEL`), read the composition string
+  (`GCS_COMPSTR`), and classify `WM_IME_*` messages with `decode_ime_message`.
+  They are low-level IMM32 hooks only; full composition editing, candidate UI
+  rendering and TSF text services remain the host's responsibility.
+- **OLE file drop**: `FileDropTarget::register` initializes OLE as a
+  single-threaded apartment on the calling thread (and balances
+  `OleUninitialize` on drop); a thread already initialized as multithreaded
+  fails with `RPC_E_CHANGED_MODE`. The host must run a message loop on that
+  thread for OLE drag events. Only `CF_HDROP` payloads are accepted and the
+  target reports `DROPEFFECT_COPY`; `query_hdrop_paths` still reads an `HDROP`
+  the host already obtained without calling `DragFinish`.
+- **File dialogs** are modal UI and require a desktop/display; all options are
+  validated before `IFileOpenDialog`/`IFileSaveDialog` is created, cancel
+  returns `Ok(None)`, and COM initialization is balanced on every path.
+- **Toasts**: `show_toast` uses WinRT `Windows.UI.Notifications` with an
+  explicit AppUserModelID (the host must register a matching shortcut/AUMID);
+  unknown IDs surface as structured HRESULT errors. The crate does not spawn
+  PowerShell or any child process. `TrayIcon::show_notification` remains the
+  tray-balloon fallback that needs no AUMID.
 - **Platform calls** return `ErrorKind::Unsupported` on non-Windows targets.
   `ErrorKind::Win32(u32)` carries raw `GetLastError()` codes and
-  `ErrorKind::HResult(i32)` carries COM/DWM HRESULTs.
+  `ErrorKind::HResult(i32)` carries COM/DWM/HRESULT codes.
 
 ## Limitations and boundaries
 
-- No WinRT toast activation; `TrayIcon::show_notification` is the tray balloon
-  fallback that works without an AppUserModelID or installed shortcut.
-- No named-pipe single-instance listener (window-message activation only).
-- No full OLE drag-and-drop target registration (HDROP helper only).
+- WinRT toast **activation** (click callbacks, COM activator registration) is
+  not implemented; display only, with tray balloon fallback when no AUMID is
+  available.
+- File dialogs and OLE drag/drop deliver real desktop UI/events only; headless
+  tests cover validation, HDROP parsing, helper encoding and hidden-window
+  registration/revocation where the desktop allows.
+- The OLE drop target handles files (`CF_HDROP`) with copy semantics only; it
+  does not implement custom in-process drag sources, `IDataObject` serving or
+  shell-wide virtual-file formats.
+- Full TSF text services, candidate window rendering and composition editing
+  remain host responsibilities; the crate provides IMM32 positioning/query/
+  notify hooks and message classification.
 - No macOS/Linux native implementations; non-Windows builds are compiling
   unsupported stubs.
 - Tray icons require a running Explorer taskbar; the tray smoke test accepts the
@@ -135,6 +165,11 @@ cargo check -p trel-platform-windows --target x86_64-unknown-linux-gnu --all-tar
 ```
 
 Tests cover hotkey parsing, menu validation, tray event decoding, single-instance
-name/payload validation and RAII roundtrip, taskbar state/arg validation, AccessKit
+name/payload validation and RAII roundtrip, named-pipe frame encoding/path
+validation plus Windows pipe roundtrip/timeout/missing-server tests, taskbar
+state/arg validation, file-dialog filter/extension/option validation, toast XML
+escaping/AUMID validation, IME message decoding and validation, AccessKit
 role/action/state/bounds mapping for all 94 roles, UIA action mapping, and Windows
-smoke tests using a hidden top-level window where the environment supports them.
+smoke tests using a hidden top-level window where the environment supports them
+(including OLE registration/revocation and HDROP extraction from a synthetic
+`IDataObject`).

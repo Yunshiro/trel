@@ -19,9 +19,11 @@
 > HTML/native 共享契约一致性测试、Windows headless mock-platform CI 作业、
 > `trel-bench` 基准套件（含基线）、原生渲染器使用/迁移指南与 0.x 版本兼容策略，
 > 以及 Windows 平台集成 crate `trel-platform-windows`（托盘/菜单、全局快捷键、
-> 单实例与激活转发、通知/闪烁/任务栏进度、DPI/深色标题栏/IME 定位辅助、HDROP
-> 路径辅助、语义树→AccessKit 映射与 Windows UIA 桥接，非 Windows 目标为可编译的
-> `Unsupported` 桩）已落地；6.4 的真实 GPU/软件光栅像素渲染仍缺；其余条目仍在推进。
+> 单实例与激活转发（含可选命名管道）、通知/托盘气泡/WinRT toast 展示/闪烁/
+> 任务栏进度、DPI/深色标题栏、IME 定位/通知/组合串/消息分类辅助、OLE 文件拖入
+> 目标（`IDropTarget`/`CF_HDROP`）、打开/保存文件对话框（`IFileOpenDialog`/
+> `IFileSaveDialog`）、语义树→AccessKit 映射与 Windows UIA 桥接，非 Windows 目标为
+> 可编译的 `Unsupported` 桩）已落地；6.4 的真实 GPU/软件光栅像素渲染仍缺；其余条目仍在推进。
 >
 > 为什么放在根目录：`.gitignore` 忽略了 `/docs/`，因此本清单放在仓库根目录；
 > 如需移到 `docs/` 需先调整 `.gitignore`。
@@ -94,7 +96,7 @@
 - [~] **浮层定位**：Dialog/Drawer/BottomSheet/ConfirmDialog/CommandPalette/Toast/PopupMenu/ContextMenu/Popover/HoverCard/Tooltip 已有原生渲染，锚点定位使用 GPUI `anchored`（翻转 + 窗口边距 clamp，`overlay::place_overlay` 纯函数单测）、点击外部/Escape 关闭、z-order 与模态遮罩；仍缺 HoverCard 悬停延迟、ContextMenu 右键触发与浮层级联菜单等细节
 - [ ] **虚拟滚动/列表窗口化**：现在 HTML 层是 CSS `content-visibility: auto` + 分页切片（Table 分页）；聊天记录这种变高列表必须做真正的窗口化，并处理滚动锚定
 - [ ] **原生拖拽**：看板卡片拖拽需要指针拖拽状态机、放置目标高亮、排序/跨列重排。模型侧已支持 `NodeState.dragging`/`drop_target` 瞬态状态与 `Action::Drag`（行/列表项/卡片/列头/滚动条/上传），但 `Action::Drag` 仍只有一个字符串参数（`crates/trel-core/src/action.rs`），结构化多参数拖拽载荷与原生状态机仍未实现
-- [~] **原生剪贴板、文件对话框、外部文件拖入**（按需）：输入框已接入 GPUI 剪贴板（Ctrl/Cmd+A/C/X/V）；文件对话框与外部文件拖入仍缺
+- [~] **原生剪贴板、文件对话框、外部文件拖入**（按需）：输入框已接入 GPUI 剪贴板（Ctrl/Cmd+A/C/X/V）；`trel-platform-windows` 已提供文件打开/保存对话框安全封装（`show_open_dialog`/`show_save_dialog`，`IFileOpenDialog`/`IFileSaveDialog`，多选/过滤器/默认扩展名/取消与结构化错误，纯选项校验可跨平台测试）及 OLE 外部文件拖入目标（`FileDropTarget`/`FileDropEvent`：`RegisterDragDrop`、`IDropTarget`、`CF_HDROP` 路径提取、复制语义、RAII 注销）；仍缺 GPUI 渲染器内直接消费这些事件/对话框的交互接线（由宿主调用平台 crate）以及真实桌面端 e2e
 
 ## 3. `trel-core` 模型扩展（P1）
 
@@ -117,10 +119,10 @@
 - [x] **Windows 会话/CLI 支持**：Unix 保留私有 Unix domain socket，Windows 使用仅绑定 `127.0.0.1` 的回环 TCP（端点写入临时 discovery 文件），保留每会话 token、超时、1 MiB 行上限与分块 restore 限制；已新增 `transport_roundtrip.rs` 与 `session_e2e.rs` 真实会话/CLI 端到端测试
 - [x] **托盘图标、托盘菜单**：`trel-platform-windows` 的 `TrayIcon`/`TrayMenu` 已实现 `Shell_NotifyIconW` 增删改、`NIF_INFO` 托盘气泡、`TrackPopupMenuEx` 原生右键菜单、回调消息解码（`handle_message`）与消息队列轮询（`poll_events`/`poll_event`/`drain_events`）；菜单元数据校验（非零、16 位、唯一 id）与事件解码有跨平台测试，Windows 隐藏窗口冒烟覆盖添加/更新/删除/事件（无 Explorer 会话接受结构化失败）
 - [x] **全局快捷键**（快记入口，P0）：`Hotkey` 解析 `Ctrl+Shift+Space` 等规范（修饰键别名、F1–F24、Numpad、命名键、错误路径），`HotkeyManager` 使用 `RegisterHotKey`（带 `MOD_NOREPEAT`）/`UnregisterHotKey`，支持 `WM_HOTKEY` 回调解码与 `PeekMessageW` 轮询、结构化 Win32 错误与 Drop 自动注销；Windows 冒烟测试验证注册/重复注册失败/消息分发/注销
-- [x] **单实例**（P1）：`SingleInstance` 使用 `Local\Trel.SingleInstance.<name>` 命名互斥量与隐藏顶层窗口，二次启动经 `WM_COPYDATA` 转发激活载荷（≤32 KiB、有界队列、`SendMessageTimeoutW` 2s），Drop 销毁窗口并释放互斥量；名称/载荷校验与 Windows 互斥量/激活往返/RAII 重新获取测试已覆盖。边界：采用窗口消息而非命名管道转发，主实例需运行消息循环
-- [x] **系统通知 / 闪烁 / 任务栏进度**（P1）：`TrayIcon::show_notification` 提供 `NIF_INFO` 托盘气泡回退（标题/正文/级别/静默时段），`flash_window`/`stop_flash` 封装 `FlashWindowEx`，`TaskbarProgress` 通过 `ITaskbarList3` 设置状态与进度（COM 初始化/释放配对、Drop 清除进度）；Windows 冒烟测试覆盖闪烁、DPI 与任务栏 COM 生命周期
-- [~] **Windows 细节**：已完成 `trel-platform-windows` 内的 DPI 感知/窗口与系统 DPI/缩放、`DwmSetWindowAttribute` 深色标题栏（旧版属性回退）与标题颜色、IME 组合窗/候选窗定位辅助（IMM32）、`HDROP` 路径读取辅助，以及纯语义树→AccessKit 映射（全部 94 角色、状态/动作/数值/实时区域/可选边界）与基于 `accesskit_windows` 的 UIA 桥接（`WM_GETOBJECT`、树/焦点更新、动作回调映射）；微软雅黑回退已在主题/GPUI 字体栈中存在。**仍缺**：原生 OLE `IDropTarget`/`IDataObject` 注册（仅提供 `query_hdrop_paths` 边界）、TSF/IME 组合事件与候选窗完整集成（当前仅定位辅助）、打包字体文件、真实窗口的截图/无障碍端到端测试
-- [~] **多平台一致性**：macOS/Linux 后续（P2）；`trel-platform-windows` 现已在非 Windows 目标提供可编译且返回 `ErrorKind::Unsupported` 的 API 桩（解析/模型/AccessKit 映射保持跨平台），但尚无 macOS/Linux 原生平台实现
+- [x] **单实例**（P1）：`SingleInstance` 使用 `Local\Trel.SingleInstance.<name>` 命名互斥量与隐藏顶层窗口，二次启动经 `WM_COPYDATA` 转发激活载荷（≤32 KiB、有界队列、`SendMessageTimeoutW` 2s），Drop 销毁窗口并释放互斥量；新增可选命名管道传输：`NamedPipeActivationServer`（`CreateNamedPipeW`/`ConnectNamedPipe` 重叠 I/O、`PIPE_REJECT_REMOTE_CLIENTS`、8 字节魔数+长度帧头、≤32 KiB 载荷、可配置超时与句柄复用）与 `send_named_pipe_activation`，`SingleInstance::acquire_with_pipe` 在后台线程监听同一边界队列，`forward_pipe_activation`/`forward_activation_auto` 优先走管道并回退 `WM_COPYDATA`；名称/载荷/帧校验与 Windows 互斥量/`WM_COPYDATA`/命名管道往返/超时/缺失服务端/RAII 重新获取测试已覆盖。边界：默认 `acquire` 仍保持兼容的窗口消息转发，主实例需运行消息循环；管道为本地 IPC，载荷仍视为不可信输入
+- [x] **系统通知 / 闪烁 / 任务栏进度**（P1）：`TrayIcon::show_notification` 提供 `NIF_INFO` 托盘气泡回退（标题/正文/级别/静默时段），`show_toast`/`toast_xml` 通过 WinRT `Windows.UI.Notifications` 尽力展示 toast（显式 AppUserModelID、纯 XML 转义/AUMID 校验、不启动 PowerShell、不接线点击激活），`flash_window`/`stop_flash` 封装 `FlashWindowEx`，`TaskbarProgress` 通过 `ITaskbarList3` 设置状态与进度（COM 初始化/释放配对、Drop 清除进度）；Windows 冒烟测试覆盖闪烁、DPI 与任务栏 COM 生命周期
+- [~] **Windows 细节**：已完成 `trel-platform-windows` 内的 DPI 感知/窗口与系统 DPI/缩放、`DwmSetWindowAttribute` 深色标题栏（旧版属性回退）与标题颜色、OLE 文件拖入目标（`FileDropTarget`：`RegisterDragDrop`/`RevokeDragDrop`、`IDropTarget`、`IDataObject::GetData` 读取 `CF_HDROP`、`Enter`/`Over`/`Leave`/`Drop` 回调、OLE 初始化配对，仅文件复制语义）、文件打开/保存对话框封装（`show_open_dialog`/`show_save_dialog`，`IFileOpenDialog`/`IFileSaveDialog`，多选/文件夹选择/过滤器/默认扩展名/取消与结构化错误）、IME 组合窗/候选窗定位（IMM32）、`ImmNotifyIME` 完成/取消、`ImmSetCompositionWindow`、组合串读取与纯 `WM_IME_*` 消息分类辅助、`HDROP` 路径读取辅助，以及纯语义树→AccessKit 映射（全部 94 角色、状态/动作/数值/实时区域/可选边界）与基于 `accesskit_windows` 的 UIA 桥接（`WM_GETOBJECT`、树/焦点更新、动作回调映射）；微软雅黑回退已在主题/GPUI 字体栈中存在。**仍缺**：WinRT toast 点击激活/COM 激活器注册、完整 TSF 文本服务与候选窗渲染/组合编辑（当前为 IMM32 辅助，宿主/TSF 仍负责）、OLE 拖出源与虚拟文件、文件对话框与 OLE 的真实桌面 e2e、打包字体文件、真实窗口的截图/无障碍端到端测试
+- [~] **多平台一致性**：macOS/Linux 后续（P2）；`trel-platform-windows` 现已在非 Windows 目标提供可编译且返回 `ErrorKind::Unsupported` 的 API 桩（解析/模型/文件名校验/帧编码/IME 消息分类/AccessKit 映射保持跨平台），新增文件对话框、OLE 拖入、命名管道、toast、IME 扩展 API 均有 `Unsupported` 桩测试，但尚无 macOS/Linux 原生平台实现
 
 ## 6. 测试、工具与工程化（P0/P1）
 
