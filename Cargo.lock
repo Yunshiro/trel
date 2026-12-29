@@ -5445,6 +5445,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "trel-core",
+ "trel-render-html",
  "trel-theme",
 ]
 

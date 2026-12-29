@@ -8,9 +8,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{Bounds, FocusHandle, Pixels};
+use gpui::{Bounds, FocusHandle, Pixels, Point};
 
+use crate::drag::DragState;
 use crate::interaction::EditBuffer;
+use crate::virtual_scroll::VirtualListState;
 
 /// Cached geometry of the focused input's last paint, used for IME candidate
 /// positioning and mouse hit testing.
@@ -29,6 +31,11 @@ pub(crate) struct ViewState {
     pub focused: Option<String>,
     pub edits: HashMap<String, EditBuffer>,
     pub dismissed: HashSet<String>,
+    /// Overlays opened locally (for example ContextMenu from a right click)
+    /// even when the host tree marks them `expanded=false`.
+    pub forced_open: HashSet<String>,
+    /// Right-click screen position used to anchor a locally opened ContextMenu.
+    pub context_anchors: HashMap<String, Point<Pixels>>,
     pub previous_focus: Option<String>,
     pub known_modal: Option<String>,
     pub hovered: Option<String>,
@@ -36,6 +43,18 @@ pub(crate) struct ViewState {
     pub palette_selection: HashMap<String, usize>,
     pub anchor_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     pub input_layouts: Rc<RefCell<HashMap<String, InputLayoutCache>>>,
+    pub virtual_lists: Rc<RefCell<HashMap<String, VirtualListState>>>,
+    pub drag: DragState,
+    /// HoverCard ids whose hover delay has elapsed.
+    pub hover_cards: HashSet<String>,
+    /// Anchor id currently hovered (for cancelling stale hover timers).
+    pub hover_anchor: Option<String>,
+    /// Toast ids for which an auto-dismiss timer has been scheduled.
+    pub toast_scheduled: HashSet<String>,
+    /// Local preview values for sliders/pagination/date pickers until host sync.
+    pub value_previews: HashMap<String, String>,
+    /// Slider node currently receiving pointer drag updates.
+    pub slider_drag: Option<String>,
 }
 
 impl ViewState {
@@ -45,6 +64,8 @@ impl ViewState {
             focused: None,
             edits: HashMap::new(),
             dismissed: HashSet::new(),
+            forced_open: HashSet::new(),
+            context_anchors: HashMap::new(),
             previous_focus: None,
             known_modal: None,
             hovered: None,
@@ -52,6 +73,13 @@ impl ViewState {
             palette_selection: HashMap::new(),
             anchor_bounds: Rc::new(RefCell::new(HashMap::new())),
             input_layouts: Rc::new(RefCell::new(HashMap::new())),
+            virtual_lists: Rc::new(RefCell::new(HashMap::new())),
+            drag: DragState::default(),
+            hover_cards: HashSet::new(),
+            hover_anchor: None,
+            toast_scheduled: HashSet::new(),
+            value_previews: HashMap::new(),
+            slider_drag: None,
         }
     }
 

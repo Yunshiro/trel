@@ -8,15 +8,17 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui::{
-    anchored, div, point, prelude::*, px, relative, size, AnyElement, App, Bounds, ClipboardItem,
-    Context, Div, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, IntoElement,
-    KeyDownEvent, MouseButton, Pixels, Point, SharedString, Stateful, TextInputAction,
+    anchored, div, point, prelude::*, px, relative, size, AnimationExt, AnyElement, App, Bounds,
+    ClipboardItem, Context, Div, ElementInputHandler, Entity, EntityInputHandler, FocusHandle,
+    IntoElement, KeyDownEvent, MouseButton, Pixels, Point, SharedString, Stateful, TextInputAction,
     TextInputConfiguration, TextRun, UTF16Selection, Window,
 };
 use trel_core::{Action, Node, Role};
 
+use crate::animation::{gpui_animation, MotionSpec, MotionSpeed};
 use crate::components::dispatch::RenderKind;
 use crate::components::render::{
     button_label, field_error, field_header, field_options, hoverable, is_primary_heuristic,
@@ -27,6 +29,7 @@ use crate::components::stateful_editor::{
     build_input_runs, caret_offset, char_index_to_byte, display_text_for, hit_test_text_index,
     InputVisualStyle,
 };
+use crate::drag::{hit_test_drop_target, DragDropEvent};
 use crate::focus;
 use crate::icons;
 use crate::interaction::{apply_edit_key, byte_to_utf16, utf16_range_to_byte, EditBuffer, EditKey};
@@ -36,6 +39,7 @@ use crate::state::{InputLayoutCache, ViewState};
 use crate::text::TypeScale;
 use crate::theme::{Color, ResolvedTheme};
 use crate::view::TrelView;
+use crate::virtual_scroll::VirtualScrollOptions;
 
 /// Borrowed context for stateful node rendering.
 pub(crate) struct RenderCtx<'a> {
@@ -46,9 +50,10 @@ pub(crate) struct RenderCtx<'a> {
     pub cx: &'a mut App,
     pub on_action: Option<&'a ActionCallback>,
     pub allow_local_images: bool,
+    pub virtual_scroll: VirtualScrollOptions,
 }
 
-fn emit_click_listener(
+pub(crate) fn emit_click_listener(
     element: Stateful<Div>,
     ctx: &RenderCtx<'_>,
     node: &Node,
@@ -71,7 +76,7 @@ fn emit_click_listener(
     })
 }
 
-fn focus_mouse_binding(
+pub(crate) fn focus_mouse_binding(
     element: Stateful<Div>,
     view: Entity<TrelView>,
     id: String,
@@ -85,7 +90,7 @@ fn focus_mouse_binding(
     })
 }
 
-fn with_focus_ring<E: Styled>(element: E, focused: bool, theme: &ResolvedTheme) -> E {
+pub(crate) fn with_focus_ring<E: Styled>(element: E, focused: bool, theme: &ResolvedTheme) -> E {
     if focused {
         element
             .border_color(theme.colors.focus_ring.to_hsla())
@@ -95,9 +100,28 @@ fn with_focus_ring<E: Styled>(element: E, focused: bool, theme: &ResolvedTheme) 
     }
 }
 
+/// Applies a short pressed-state feedback animation driven by the semantic
+/// `pressed` mirror and theme motion tokens. GPUI handles reduced motion by
+/// resolving one-shot animations to their end state.
+fn press_motion<E: Styled + IntoElement + 'static>(
+    element: E,
+    node: &Node,
+    theme: &ResolvedTheme,
+) -> AnyElement {
+    let spec = MotionSpec::from_tokens(&theme.motion, MotionSpeed::Fast);
+    let pressed = node.state.pressed;
+    element
+        .with_animation(
+            format!("{}::press::{}", node.id, pressed),
+            gpui_animation(spec),
+            move |el, t| el.opacity(if pressed { 0.82 + 0.18 * t } else { 1.0 }),
+        )
+        .into_any_element()
+}
+
 /// A zero-size-in-flow absolute canvas that records the node's bounds so
 /// anchored overlays can attach to the right element.
-fn bounds_probe(ctx: &RenderCtx<'_>, id: &str) -> AnyElement {
+pub(crate) fn bounds_probe(ctx: &RenderCtx<'_>, id: &str) -> AnyElement {
     let map = ctx.state.anchor_bounds.clone();
     let view_id = ctx.view.entity_id();
     let node_id = id.to_string();
@@ -126,7 +150,7 @@ fn bounds_probe(ctx: &RenderCtx<'_>, id: &str) -> AnyElement {
     .into_any_element()
 }
 
-fn probeable<E: ParentElement>(element: E, ctx: &RenderCtx<'_>, id: &str) -> E {
+pub(crate) fn probeable<E: ParentElement>(element: E, ctx: &RenderCtx<'_>, id: &str) -> E {
     element.child(bounds_probe(ctx, id))
 }
 
@@ -137,14 +161,48 @@ pub(crate) fn render_view(
     window: &mut Window,
     cx: &mut Context<TrelView>,
 ) -> AnyElement {
+    if view.reduced_motion {
+        cx.set_reduce_motion(true);
+    }
     view.state.sync_focus_from_window(window);
 
     // Reset local dismissal when the host removes an overlay or collapses it
     // with `expanded = false`, so re-opening later shows it again.
     let present = focus::overlay_ids(&view.tree.root);
-    view.state.dismissed.retain(|id| present.contains(id));
+    let all_ids: HashSet<String> = view
+        .tree
+        .root
+        .flatten()
+        .into_iter()
+        .map(|(node, _)| node.id.clone())
+        .collect();
+    view.state.dismissed.retain(|id| all_ids.contains(id));
+    view.state.forced_open.retain(|id| all_ids.contains(id));
+    view.state.hover_cards.retain(|id| all_ids.contains(id));
+    view.state
+        .context_anchors
+        .retain(|id, _| present.contains(id) && all_ids.contains(id));
+    view.state.toast_scheduled.retain(|id| all_ids.contains(id));
+    view.state
+        .value_previews
+        .retain(|id, _| all_ids.contains(id));
+    view.state
+        .virtual_lists
+        .borrow_mut()
+        .retain(|id, _| all_ids.contains(id));
+    if let Some(anchor) = view.state.hover_anchor.clone() {
+        if !all_ids.contains(&anchor) {
+            view.state.hover_anchor = None;
+        }
+    }
+    if let Some(source) = view.state.drag.source_id().map(str::to_string) {
+        if !all_ids.contains(&source) {
+            view.state.drag.cancel();
+        }
+    }
     for (node, _) in view.tree.root.flatten() {
         if (focus::is_modal_role(node.role) || focus::is_popup_role(node.role))
+            && node.role != Role::ContextMenu
             && node.state.expanded == Some(false)
         {
             view.state.dismissed.remove(&node.id);
@@ -155,7 +213,8 @@ pub(crate) fn render_view(
     // editable, so re-adding a node starts from its semantic-tree value.
     let mut editable_ids: HashSet<&str> = HashSet::new();
     for (node, _) in view.tree.root.flatten() {
-        if (matches!(node.role, Role::TextInput | Role::Textarea) && focus::is_editable(node))
+        if matches!(node.role, Role::TextInput | Role::Textarea | Role::Search)
+            && focus::is_editable(node)
             || node.role == Role::CommandPalette
         {
             editable_ids.insert(node.id.as_str());
@@ -170,7 +229,9 @@ pub(crate) fn render_view(
 
     // Initialize/sync text drafts with the semantic tree values.
     for (node, _) in view.tree.root.flatten() {
-        if matches!(node.role, Role::TextInput | Role::Textarea) && focus::is_editable(node) {
+        if matches!(node.role, Role::TextInput | Role::Textarea | Role::Search)
+            && focus::is_editable(node)
+        {
             let value = node.value.clone().unwrap_or_default();
             let entry = view
                 .state
@@ -225,6 +286,7 @@ pub(crate) fn render_view(
         }
     }
 
+    view.schedule_toast_timers(window, cx);
     let entity = cx.entity();
     let TrelView {
         tree,
@@ -232,6 +294,7 @@ pub(crate) fn render_view(
         state,
         on_action,
         allow_local_images,
+        virtual_scroll,
         ..
     } = view;
     let mut ctx = RenderCtx {
@@ -242,6 +305,7 @@ pub(crate) fn render_view(
         cx,
         on_action: on_action.as_ref(),
         allow_local_images: *allow_local_images,
+        virtual_scroll: *virtual_scroll,
     };
     render_window(&tree.root, &mut ctx)
 }
@@ -347,6 +411,9 @@ impl TrelView {
             self.state.palette_selection.remove(id);
         }
         self.state.dismissed.insert(id.to_string());
+        self.state.forced_open.remove(id);
+        self.state.context_anchors.remove(id);
+        self.state.hover_cards.remove(id);
         if matches!(
             node.role,
             Role::Dialog | Role::Drawer | Role::BottomSheet | Role::ConfirmDialog
@@ -400,7 +467,7 @@ impl TrelView {
                 matches!(
                     node.role,
                     Role::PopupMenu | Role::ContextMenu | Role::Popover | Role::HoverCard
-                ) && !focus::is_hidden(node, &self.state.dismissed)
+                ) && node_visible(&self.tree.root, node, &self.state)
             })
             .map(|(node, _)| node.id.clone())
             .next_back();
@@ -411,17 +478,322 @@ impl TrelView {
         false
     }
 
-    pub(crate) fn hover_node(&mut self, id: &str, hovered: bool, cx: &mut Context<Self>) {
-        let next = if hovered {
-            Some(id.to_string())
-        } else if self.state.hovered.as_deref() == Some(id) {
-            None
-        } else {
+    pub(crate) fn hover_node(
+        &mut self,
+        id: &str,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        if hovered || self.state.hovered.as_deref() == Some(id) {
+            let next = if hovered { Some(id.to_string()) } else { None };
+            if self.state.hovered != next {
+                self.state.hovered = next;
+                changed = true;
+            }
+        }
+        let attached: Vec<(String, Duration)> =
+            if !hovered && self.state.hover_anchor.as_deref() != Some(id) {
+                Vec::new()
+            } else {
+                self.tree
+                    .root
+                    .flatten()
+                    .into_iter()
+                    .filter(|(node, _)| {
+                        node.role == Role::HoverCard
+                            && focus::hover_card_trigger(&self.tree.root, &node.id).as_deref()
+                                == Some(id)
+                    })
+                    .map(|(node, _)| {
+                        let delay = node
+                            .parse_props()
+                            .u32("delay")
+                            .map(|ms| Duration::from_millis(u64::from(ms)))
+                            .unwrap_or(self.hover_card_delay);
+                        (node.id.clone(), delay)
+                    })
+                    .collect()
+            };
+        if hovered {
+            self.state.hover_anchor = Some(id.to_string());
+            for (card_id, delay) in attached {
+                if self.state.hover_cards.contains(&card_id) {
+                    continue;
+                }
+                if delay.is_zero() {
+                    self.state.hover_cards.insert(card_id);
+                    changed = true;
+                    continue;
+                }
+                let anchor = id.to_string();
+                cx.spawn_in(window, async move |weak, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = weak.update(cx, |view, cx| {
+                        if view.state.hover_anchor.as_deref() == Some(anchor.as_str())
+                            && view.tree.find(&card_id).is_some()
+                            && view.state.hover_cards.insert(card_id.clone())
+                        {
+                            view.state.dismissed.remove(&card_id);
+                            view.state.forced_open.insert(card_id);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        } else if self.state.hover_anchor.as_deref() == Some(id) {
+            self.state.hover_anchor = None;
+            for (card_id, _) in attached {
+                if self.state.hover_cards.remove(&card_id) {
+                    changed = true;
+                }
+                self.state.forced_open.remove(&card_id);
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn node_at_position(&self, position: Point<Pixels>) -> Option<String> {
+        let bounds_map = self.state.anchor_bounds.borrow();
+        let x = position.x.as_f32();
+        let y = position.y.as_f32();
+        let mut best: Option<(f32, String)> = None;
+        for (node, _) in self.tree.root.flatten() {
+            if let Some(bounds) = bounds_map.get(&node.id) {
+                let width = bounds.size.width.as_f32();
+                let height = bounds.size.height.as_f32();
+                if width <= 0.0 || height <= 0.0 {
+                    continue;
+                }
+                let left = bounds.origin.x.as_f32();
+                let top = bounds.origin.y.as_f32();
+                if x >= left && x <= left + width && y >= top && y <= top + height {
+                    let area = width * height;
+                    if best
+                        .as_ref()
+                        .map(|(best_area, _)| area < *best_area)
+                        .unwrap_or(true)
+                    {
+                        best = Some((area, node.id.clone()));
+                    }
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    pub(crate) fn right_click(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let clicked = self
+            .node_at_position(position)
+            .unwrap_or_else(|| self.tree.root.id.clone());
+        let Some(menu_id) = focus::context_menu_for_click(&self.tree.root, &clicked) else {
             return;
         };
-        if self.state.hovered != next {
-            self.state.hovered = next;
+        self.state.forced_open.insert(menu_id.clone());
+        self.state.dismissed.remove(&menu_id);
+        self.state.context_anchors.insert(menu_id, position);
+        cx.notify();
+    }
+
+    pub(crate) fn begin_drag(
+        &mut self,
+        node_id: &str,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.tree.find(node_id) else {
+            return;
+        };
+        if !crate::drag::is_drag_source(node) {
+            return;
+        }
+        self.state.drag.begin(node_id, position);
+        cx.notify();
+    }
+
+    pub(crate) fn drag_pointer_moved(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.state.drag.is_active() {
+            return;
+        }
+        let threshold = self.drag_threshold;
+        let mut changed = self.state.drag.pointer_moved(position, threshold);
+        if self.state.drag.is_dragging() {
+            let bounds_map = self.state.anchor_bounds.borrow();
+            let source = self.state.drag.source_id().map(str::to_string);
+            let candidates: Vec<(String, crate::overlay::Rect)> = self
+                .tree
+                .root
+                .flatten()
+                .into_iter()
+                .filter(|(node, _)| {
+                    crate::drag::is_drop_target_role(node.role) || node.state.drop_target
+                })
+                .filter_map(|(node, _)| {
+                    bounds_map.get(&node.id).map(|bounds| {
+                        (
+                            node.id.clone(),
+                            crate::overlay::Rect::new(
+                                bounds.origin.x.as_f32(),
+                                bounds.origin.y.as_f32(),
+                                bounds.size.width.as_f32(),
+                                bounds.size.height.as_f32(),
+                            ),
+                        )
+                    })
+                })
+                .collect();
+            let target = hit_test_drop_target(position, &candidates, source.as_deref());
+            changed |= self.state.drag.set_target(target);
+        }
+        if changed {
             cx.notify();
+        }
+    }
+
+    pub(crate) fn drag_pointer_released(&mut self, cx: &mut Context<Self>) {
+        if !self.state.drag.is_active() {
+            return;
+        }
+        if let Some((source, target)) = self.state.drag.finish() {
+            if let Some(event) = DragDropEvent::from_tree(&self.tree.root, &source, &target) {
+                if let Some(callback) = &self.on_drag_drop {
+                    callback(event);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        if self.state.drag.is_active() {
+            self.state.drag.cancel();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn scroll_node_by(&mut self, node_id: &str, delta_y: f32, cx: &mut Context<Self>) {
+        let mut lists = self.state.virtual_lists.borrow_mut();
+        if let Some(state) = lists.get_mut(node_id) {
+            state.scroll_by(delta_y);
+            drop(lists);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_control_value(
+        &mut self,
+        node_id: &str,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(role) = self.tree.find(node_id).map(|node| node.role) else {
+            return;
+        };
+        self.state
+            .value_previews
+            .insert(node_id.to_string(), value.clone());
+        if let Some(callback) = &self.on_value_change {
+            callback(crate::components::ValueChangeEvent {
+                node_id: node_id.to_string(),
+                role,
+                value: value.clone(),
+            });
+        }
+        if let Some(node) = self.tree.find(node_id) {
+            if node.state.enabled {
+                if let Some(action) = preferred_action(node, &[Action::SetValue, Action::Click]) {
+                    self.emit_action_event(ActionEvent {
+                        node_id: node_id.to_string(),
+                        role,
+                        action,
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn begin_slider_drag(&mut self, node_id: &str, value: f32, cx: &mut Context<Self>) {
+        self.state.slider_drag = Some(node_id.to_string());
+        self.set_control_value(node_id, crate::components::extra::format_number(value), cx);
+    }
+
+    pub(crate) fn update_slider_drag(&mut self, node_id: &str, value: f32, cx: &mut Context<Self>) {
+        if self.state.slider_drag.as_deref() == Some(node_id) {
+            self.set_control_value(node_id, crate::components::extra::format_number(value), cx);
+        }
+    }
+
+    pub(crate) fn end_slider_drag(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        if self.state.slider_drag.as_deref() == Some(node_id) {
+            self.state.slider_drag = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn handle_files_dropped(&mut self, paths: Vec<std::path::PathBuf>) {
+        if let Some(callback) = &self.on_files_dropped {
+            callback(crate::components::FilesDroppedEvent { paths });
+        }
+    }
+
+    fn expire_toast(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        self.state.toast_scheduled.remove(node_id);
+        let Some(node) = self.tree.find(node_id) else {
+            return;
+        };
+        if node.role != Role::Toast || !node.state.enabled || self.state.dismissed.contains(node_id)
+        {
+            return;
+        }
+        self.state.dismissed.insert(node_id.to_string());
+        if let Some(callback) = &self.on_toast_dismiss {
+            callback(crate::components::ToastDismissEvent {
+                node_id: node_id.to_string(),
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn schedule_toast_timers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let toasts: Vec<(String, Duration)> = self
+            .tree
+            .root
+            .flatten()
+            .into_iter()
+            .filter_map(|(node, _)| {
+                if node.role != Role::Toast || !node.state.enabled {
+                    return None;
+                }
+                let tokens = node.parse_props();
+                let timeout = tokens
+                    .u32("timeout")
+                    .or_else(|| tokens.u32("auto-dismiss"))
+                    .map(|ms| Duration::from_millis(u64::from(ms)))
+                    .or(self.toast_auto_dismiss)?;
+                Some((node.id.clone(), timeout))
+            })
+            .collect();
+        for (id, delay) in toasts {
+            if self.state.dismissed.contains(&id) {
+                continue;
+            }
+            if !self.state.toast_scheduled.insert(id.clone()) {
+                continue;
+            }
+            if delay.is_zero() {
+                self.expire_toast(&id, cx);
+                continue;
+            }
+            cx.spawn_in(window, async move |weak, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = weak.update(cx, |view, cx| view.expire_toast(&id, cx));
+            })
+            .detach();
         }
     }
 
@@ -805,6 +1177,19 @@ fn is_root_overlay_role(role: Role) -> bool {
         )
 }
 
+fn node_visible(root: &Node, node: &Node, state: &ViewState) -> bool {
+    if state.forced_open.contains(&node.id) {
+        return true;
+    }
+    if node.role == Role::HoverCard
+        && !state.hover_cards.contains(&node.id)
+        && focus::hover_card_trigger(root, &node.id).is_some()
+    {
+        return false;
+    }
+    !focus::is_hidden(node, &state.dismissed)
+}
+
 fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
     let mut container = div()
@@ -853,7 +1238,7 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .flatten()
         .into_iter()
         .filter(|(node, _)| {
-            !focus::is_hidden(node, &ctx.state.dismissed)
+            node_visible(ctx.root, node, ctx.state)
                 && (focus::is_modal_role(node.role)
                     || matches!(
                         node.role,
@@ -874,7 +1259,7 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .filter(|(node, _)| {
             node.role == Role::Toast
                 && node.state.enabled
-                && !focus::is_hidden(node, &ctx.state.dismissed)
+                && node_visible(ctx.root, node, ctx.state)
         })
         .map(|(node, _)| node.clone())
         .collect();
@@ -891,7 +1276,7 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
                 container = container.child(render_modal_layer(&node, ctx));
             }
             OverlayLayer::Node(node) => {
-                if !focus::is_hidden(&node, &ctx.state.dismissed) {
+                if node_visible(ctx.root, &node, ctx.state) {
                     container = container.child(render_popup_layer(&node, ctx));
                 }
             }
@@ -902,7 +1287,38 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     }
 
     let key_view = ctx.view.clone();
+    let right_view = ctx.view.clone();
+    let drag_move_view = ctx.view.clone();
+    let drag_up_view = ctx.view.clone();
+    let drag_exit_view = ctx.view.clone();
+    let drop_view = ctx.view.clone();
     container
+        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+            right_view.update(cx, |view, cx| {
+                view.right_click(event.position, cx);
+            });
+        })
+        .on_mouse_move(move |event, _, cx| {
+            drag_move_view.update(cx, |view, cx| {
+                view.drag_pointer_moved(event.position, cx);
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+            drag_up_view.update(cx, |view, cx| {
+                view.drag_pointer_released(cx);
+            });
+        })
+        .on_mouse_exit(move |_, _, cx| {
+            drag_exit_view.update(cx, |view, cx| {
+                view.cancel_drag(cx);
+            });
+        })
+        .on_drop(move |paths: &gpui::ExternalPaths, _, cx| {
+            let paths = paths.paths().to_vec();
+            drop_view.update(cx, |view, _| {
+                view.handle_files_dropped(paths);
+            });
+        })
         .on_key_down(move |event, window, cx| {
             key_view.update(cx, |view, cx| {
                 view.handle_root_key(event, window, cx);
@@ -911,8 +1327,8 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .into_any_element()
 }
 
-fn render_node_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
-    if focus::is_hidden(node, &ctx.state.dismissed) {
+pub(crate) fn render_node_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
+    if !node_visible(ctx.root, node, ctx.state) {
         return div().into_any_element();
     }
     match RenderKind::for_role(node.role) {
@@ -939,8 +1355,8 @@ fn render_node_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         RenderKind::Switch => render_switch_stateful(node, ctx),
         RenderKind::Tag => render_tag_stateful(node, ctx),
         RenderKind::Avatar => crate::components::render_node(node, &static_ctx(ctx)),
-        RenderKind::Progress => crate::components::render_node(node, &static_ctx(ctx)),
-        RenderKind::Spinner => crate::components::render_node(node, &static_ctx(ctx)),
+        RenderKind::Progress => super::stateful_extra::render_progress_stateful(node, ctx),
+        RenderKind::Spinner => super::stateful_extra::render_spinner_stateful(node, ctx),
         RenderKind::Skeleton => crate::components::render_node(node, &static_ctx(ctx)),
         RenderKind::Card => render_card_stateful(node, ctx),
         RenderKind::Badge => crate::components::render_node(node, &static_ctx(ctx)),
@@ -965,6 +1381,22 @@ fn render_node_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         RenderKind::Combobox => render_combobox_stateful(node, ctx),
         RenderKind::Form => render_form_stateful(node, ctx),
         RenderKind::FormField => render_form_field_stateful(node, ctx),
+        RenderKind::Banner => super::stateful_extra::render_banner_stateful(node, ctx),
+        RenderKind::Empty => super::stateful_extra::render_empty_stateful(node, ctx),
+        RenderKind::RichText => super::stateful_extra::render_rich_text_stateful(node, ctx),
+        RenderKind::CodeViewer => super::stateful_extra::render_code_viewer_stateful(node, ctx),
+        RenderKind::Table => super::stateful_extra::render_table_stateful(node, ctx),
+        RenderKind::ColumnHeader => super::stateful_extra::render_column_header_stateful(node, ctx),
+        RenderKind::Cell => super::stateful_extra::render_cell_stateful(node, ctx),
+        RenderKind::Slider => super::stateful_extra::render_slider_stateful(node, ctx),
+        RenderKind::Search => render_text_input_stateful(node, ctx),
+        RenderKind::MultiSelect => super::stateful_extra::render_multi_select_stateful(node, ctx),
+        RenderKind::SegmentedButton => {
+            super::stateful_extra::render_segmented_button_stateful(node, ctx)
+        }
+        RenderKind::DatePicker => super::stateful_extra::render_date_picker_stateful(node, ctx),
+        RenderKind::TimePicker => super::stateful_extra::render_time_picker_stateful(node, ctx),
+        RenderKind::Pagination => super::stateful_extra::render_pagination_stateful(node, ctx),
         RenderKind::Fallback => render_fallback_stateful(node, ctx),
     }
 }
@@ -1021,19 +1453,52 @@ fn render_toolbar(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 
 fn render_row(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let table_row = node
+        .children
+        .iter()
+        .any(|child| matches!(child.role, Role::Cell | Role::ColumnHeader));
+    let drop_active = node.state.drop_target
+        || (ctx.state.drag.is_dragging() && ctx.state.drag.target_id() == Some(node.id.as_str()));
+    let source_active = node.state.dragging
+        || (ctx.state.drag.is_active() && ctx.state.drag.source_id() == Some(node.id.as_str()));
     let children: Vec<AnyElement> = node
         .children
         .iter()
         .map(|child| render_node_stateful(child, ctx))
         .collect();
-    let element = div()
-        .relative()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(theme.spacing.sm))
-        .children(children);
-    probeable(element, ctx, &node.id).into_any_element()
+    let mut element = div().relative().flex().flex_row().items_center().w_full();
+    if table_row {
+        element = element
+            .border_b_1()
+            .border_color(theme.colors.hairline.to_hsla());
+    } else {
+        element = element.gap(px(theme.spacing.sm));
+    }
+    if node.state.selected {
+        element = element.bg(theme.colors.accent_soft.to_gpui());
+    }
+    if drop_active {
+        element = element
+            .border_1()
+            .border_color(theme.colors.accent_dot.to_hsla())
+            .bg(theme.colors.accent_soft.to_gpui());
+    }
+    if source_active {
+        element = element.opacity(0.6);
+    }
+    let element = element.children(children);
+    let mut stateful = element.id(node.id.clone());
+    if crate::drag::is_drag_source(node) {
+        let view = ctx.view.clone();
+        let id = node.id.clone();
+        stateful = stateful.on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            let id = id.clone();
+            view.update(cx, |view, cx| {
+                view.begin_drag(&id, event.position, cx);
+            });
+        });
+    }
+    probeable(stateful, ctx, &node.id).into_any_element()
 }
 
 fn render_stack(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -1061,19 +1526,29 @@ fn render_stack(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 }
 
 fn render_grid(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
+    let theme = ctx.theme;
     let spec = layout::grid_spec(node);
+    let drop_active = node.state.drop_target
+        || (ctx.state.drag.is_dragging() && ctx.state.drag.target_id() == Some(node.id.as_str()));
     let children: Vec<AnyElement> = node
         .children
         .iter()
         .map(|child| render_node_stateful(child, ctx))
         .collect();
-    let element = div()
+    let mut element = div()
         .relative()
         .grid()
         .grid_cols(spec.cols)
         .gap(px(spec.gap as f32))
-        .w_full()
-        .children(children);
+        .w_full();
+    if drop_active {
+        element = element
+            .rounded(px(theme.radii.md))
+            .border_1()
+            .border_color(theme.colors.accent_dot.to_hsla())
+            .bg(theme.colors.accent_soft.to_gpui());
+    }
+    let element = element.children(children);
     probeable(element, ctx, &node.id).into_any_element()
 }
 
@@ -1164,7 +1639,11 @@ fn render_card_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.parse_props();
     let wide = tokens.has_flag("wide");
-    let border = if node.state.selected {
+    let drop_active = node.state.drop_target
+        || (ctx.state.drag.is_dragging() && ctx.state.drag.target_id() == Some(node.id.as_str()));
+    let source_active = node.state.dragging
+        || (ctx.state.drag.is_active() && ctx.state.drag.source_id() == Some(node.id.as_str()));
+    let border = if node.state.selected || drop_active {
         theme.colors.accent_dot
     } else {
         theme.colors.hairline
@@ -1183,8 +1662,14 @@ fn render_card_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     if wide {
         card = card.w_full();
     }
-    if node.state.selected {
+    if node.state.selected || drop_active {
         card = card.shadow(theme.shadows.focus_halo.to_gpui());
+    }
+    if drop_active {
+        card = card.bg(theme.colors.accent_soft.to_gpui());
+    }
+    if source_active {
+        card = card.opacity(0.6);
     }
     if !node.label.is_empty() {
         card = card.child(styled_text(
@@ -1215,7 +1700,25 @@ fn render_card_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
             .w_full()
             .children(children),
     );
-    probeable(card, ctx, &node.id).into_any_element()
+    let mut stateful = card.id(node.id.clone());
+    if crate::drag::is_drag_source(node) {
+        let view = ctx.view.clone();
+        let id = node.id.clone();
+        stateful = stateful.on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            let id = id.clone();
+            view.update(cx, |view, cx| {
+                view.begin_drag(&id, event.position, cx);
+            });
+        });
+    }
+    let hover_view = ctx.view.clone();
+    let hover_id = node.id.clone();
+    stateful = stateful.on_hover(move |hovered, window, cx| {
+        hover_view.update(cx, |view, cx| {
+            view.hover_node(&hover_id, *hovered, window, cx);
+        });
+    });
+    probeable(stateful, ctx, &node.id).into_any_element()
 }
 
 fn render_fallback_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -1351,13 +1854,16 @@ fn render_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         stateful = emit_click_listener(stateful, ctx, node, &[Action::Click, Action::Press]);
         let hover_view = view.clone();
         let hover_id = node.id.clone();
-        stateful = stateful.on_hover(move |hovered, _, cx| {
-            hover_view.update(cx, |view, cx| view.hover_node(&hover_id, *hovered, cx));
+        stateful = stateful.on_hover(move |hovered, window, cx| {
+            hover_view.update(cx, |view, cx| {
+                view.hover_node(&hover_id, *hovered, window, cx)
+            });
         });
     } else {
         stateful = stateful.opacity(0.55);
     }
     stateful = with_focus_ring(stateful, enabled && focused, theme);
+    let stateful = press_motion(stateful, node, theme);
     let mut outer = probeable(div().relative().child(stateful), ctx, &node.id);
     // Tooltip child: reveal on hover/focus.
     if let Some(tooltip) = node
@@ -1527,13 +2033,16 @@ fn render_icon_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyEleme
         stateful = emit_click_listener(stateful, ctx, node, &[Action::Click, Action::Press]);
         let hover_view = view.clone();
         let hover_id = node.id.clone();
-        stateful = stateful.on_hover(move |hovered, _, cx| {
-            hover_view.update(cx, |view, cx| view.hover_node(&hover_id, *hovered, cx));
+        stateful = stateful.on_hover(move |hovered, window, cx| {
+            hover_view.update(cx, |view, cx| {
+                view.hover_node(&hover_id, *hovered, window, cx)
+            });
         });
     } else {
         stateful = stateful.opacity(0.55);
     }
     stateful = with_focus_ring(stateful, enabled && focused, theme);
+    let stateful = press_motion(stateful, node, theme);
     let mut outer = probeable(div().relative().child(stateful), ctx, &node.id);
     if let Some(tooltip) = node
         .children
@@ -1820,25 +2329,7 @@ fn render_tag_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 }
 
 fn render_list_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
-    let tokens = node.parse_props();
-    let max_height = tokens
-        .u32("max-h")
-        .map(|value| value.clamp(32, 4096) as f32);
-    let children: Vec<AnyElement> = node
-        .children
-        .iter()
-        .map(|child| render_node_stateful(child, ctx))
-        .collect();
-    let mut list = div()
-        .relative()
-        .flex()
-        .flex_col()
-        .w_full()
-        .id(node.id.clone());
-    if let Some(max_height) = max_height {
-        list = list.max_h(px(max_height)).overflow_y_scroll();
-    }
-    probeable(list.children(children), ctx, &node.id).into_any_element()
+    super::stateful_extra::render_list_stateful(node, ctx)
 }
 
 fn render_list_item_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -1847,7 +2338,11 @@ fn render_list_item_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement
     let enabled = node.state.enabled;
     let selected = node.state.selected;
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
-    let background = if selected {
+    let drop_active = node.state.drop_target
+        || (ctx.state.drag.is_dragging() && ctx.state.drag.target_id() == Some(node.id.as_str()));
+    let source_active = node.state.dragging
+        || (ctx.state.drag.is_active() && ctx.state.drag.source_id() == Some(node.id.as_str()));
+    let background = if selected || drop_active {
         theme.colors.accent_soft
     } else {
         Color::TRANSPARENT
@@ -1862,8 +2357,15 @@ fn render_list_item_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement
         .py(px(theme.spacing.sm))
         .rounded(px(theme.radii.md))
         .border_b_1()
-        .border_color(theme.colors.hairline.to_hsla())
+        .border_color(if drop_active {
+            theme.colors.accent_dot.to_hsla()
+        } else {
+            theme.colors.hairline.to_hsla()
+        })
         .bg(background.to_gpui());
+    if source_active {
+        item = item.opacity(0.6);
+    }
     if node.children.is_empty() {
         let text = join_label_value(node);
         if !text.is_empty() {
@@ -1897,6 +2399,23 @@ fn render_list_item_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement
         stateful = focus_mouse_binding(stateful, ctx.view.clone(), node.id.clone(), handle);
         stateful = hoverable(stateful, true, theme.colors.hover);
         stateful = emit_click_listener(stateful, ctx, node, &[Action::Click, Action::Select]);
+        if crate::drag::is_drag_source(node) {
+            let view = ctx.view.clone();
+            let id = node.id.clone();
+            stateful = stateful.on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                let id = id.clone();
+                view.update(cx, |view, cx| {
+                    view.begin_drag(&id, event.position, cx);
+                });
+            });
+        }
+        let hover_view = ctx.view.clone();
+        let hover_id = node.id.clone();
+        stateful = stateful.on_hover(move |hovered, window, cx| {
+            hover_view.update(cx, |view, cx| {
+                view.hover_node(&hover_id, *hovered, window, cx);
+            });
+        });
     } else {
         stateful = stateful.opacity(0.55);
     }
@@ -2929,6 +3448,7 @@ fn render_modal_layer(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
             .child(panel),
     };
 
+    let spec = MotionSpec::from_tokens(&theme.motion, MotionSpeed::Base);
     div()
         .absolute()
         .top(px(0.0))
@@ -2936,6 +3456,11 @@ fn render_modal_layer(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .size_full()
         .child(scrim)
         .child(wrapper)
+        .with_animation(
+            format!("{}::enter", node.id),
+            gpui_animation(spec),
+            |el, t| el.opacity(0.25 + 0.75 * t),
+        )
         .into_any_element()
 }
 
@@ -3210,7 +3735,12 @@ fn render_palette_panel(node: &Node, ctx: &mut RenderCtx<'_>) -> Div {
 
 fn render_popup_layer(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let anchor_id = focus::overlay_anchor_id(ctx.root, &node.id);
-    let anchor_bounds = anchor_id.and_then(|id| ctx.state.anchor_bounds.borrow().get(&id).copied());
+    let context_point = (node.role == Role::ContextMenu)
+        .then(|| ctx.state.context_anchors.get(&node.id).copied())
+        .flatten();
+    let anchor_bounds = context_point
+        .map(|point| Bounds::new(point, size(px(1.0), px(1.0))))
+        .or_else(|| anchor_id.and_then(|id| ctx.state.anchor_bounds.borrow().get(&id).copied()));
     let panel: AnyElement = match node.role {
         Role::PopupMenu => render_menu_panel(node, ctx, false).into_any_element(),
         Role::ContextMenu => render_menu_panel(node, ctx, true).into_any_element(),
@@ -3233,6 +3763,17 @@ fn render_popup_layer(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
                 gpui::Anchor::BottomLeft,
             )
             .offset(point(px(0.0), px(6.0)))
+            .snap_to_window_with_margin(px(8.0))
+    } else if context_point.is_some() {
+        anchored()
+            .anchor(gpui::Anchor::TopLeft)
+            .attach(
+                anchor_bounds.unwrap_or_else(|| {
+                    Bounds::new(point(px(24.0), px(24.0)), size(px(1.0), px(1.0)))
+                }),
+                gpui::Anchor::TopLeft,
+            )
+            .offset(point(px(0.0), px(0.0)))
             .snap_to_window_with_margin(px(8.0))
     } else {
         anchored()
@@ -3267,7 +3808,14 @@ fn render_popup_layer(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
             });
         })
         .child(layer.child(bounds_probe(ctx, &node.id)));
-    layer.into_any_element()
+    let spec = MotionSpec::from_tokens(&ctx.theme.motion, MotionSpeed::Fast);
+    layer
+        .with_animation(
+            format!("{}::popup", node.id),
+            gpui_animation(spec),
+            |el, t| el.opacity(0.25 + 0.75 * t),
+        )
+        .into_any_element()
 }
 
 fn render_menu_panel(node: &Node, ctx: &mut RenderCtx<'_>, context: bool) -> Div {
@@ -3343,6 +3891,7 @@ fn render_menu_item_stateful(
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
     let meta = node.parse_props().free_text;
     let mut row = div()
+        .relative()
         .flex()
         .flex_row()
         .items_center()
@@ -3534,7 +4083,15 @@ fn render_toast_card(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     } else {
         stateful = emit_click_listener(stateful, ctx, node, &[Action::Click]);
     }
-    probeable(stateful, ctx, &node.id).into_any_element()
+    let probe = probeable(stateful, ctx, &node.id);
+    let spec = MotionSpec::from_tokens(&theme.motion, MotionSpeed::Fast);
+    probe
+        .with_animation(
+            format!("{}::toast", node.id),
+            gpui_animation(spec),
+            |el, t| el.opacity(0.1 + 0.9 * t),
+        )
+        .into_any_element()
 }
 
 // ---- GPUI input/IME handler -------------------------------------------------

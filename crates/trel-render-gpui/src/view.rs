@@ -1,19 +1,23 @@
 //! Public native-window entry points and the root GPUI view.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    prelude::*, px, size, App, AppContext, Bounds, Context, Render, Task, Window, WindowBounds,
-    WindowHandle, WindowOptions,
+    prelude::*, px, size, App, AppContext, Bounds, Context, Pixels, Render, Task, Window,
+    WindowBounds, WindowHandle, WindowOptions,
 };
 use trel_core::SemanticTree;
 use trel_theme::Theme;
 
 use crate::components::{
-    stateful, ActionCallback, ActionEvent, TextChangeCallback, TextChangeEvent,
+    stateful, ActionCallback, ActionEvent, DragCallback, FilesDroppedCallback, TextChangeCallback,
+    TextChangeEvent, ToastDismissCallback, ValueChangeCallback,
 };
+use crate::drag::DEFAULT_DRAG_THRESHOLD;
 use crate::state::ViewState;
 use crate::theme::{ColorScheme, ResolvedTheme};
+use crate::virtual_scroll::{VirtualRenderStats, VirtualScrollOptions};
 
 /// Options for opening a native Trel window.
 #[derive(Clone)]
@@ -32,9 +36,29 @@ pub struct RenderOptions {
     pub on_action: Option<ActionCallback>,
     /// Optional callback receiving native text draft updates from inputs.
     pub on_text_change: Option<TextChangeCallback>,
+    /// Optional callback receiving value changes from range/date/pagination controls.
+    pub on_value_change: Option<ValueChangeCallback>,
+    /// Optional callback receiving structured drag-drop events.
+    pub on_drag_drop: Option<DragCallback>,
+    /// Optional callback when a locally auto-dismissed toast expires.
+    pub on_toast_dismiss: Option<ToastDismissCallback>,
+    /// Optional callback when OS files are dropped onto the window.
+    pub on_files_dropped: Option<FilesDroppedCallback>,
     /// Opt in to loading local image files through GPUI's asset cache.
     /// Remote URLs and data URIs always render the alt-text placeholder.
     pub allow_local_images: bool,
+    /// Force reduced-motion behavior (also honors GPUI `App::reduce_motion`).
+    pub reduced_motion: bool,
+    /// Windowed list/table configuration.
+    pub virtual_scroll: VirtualScrollOptions,
+    /// Pointer travel before a press becomes a drag, in logical pixels.
+    pub drag_threshold: f32,
+    /// Default delay before a HoverCard shows, in milliseconds (`delay=N` on
+    /// the node overrides it).
+    pub hover_card_delay: Duration,
+    /// Default toast auto-dismiss timeout; `None` leaves toast timing fully to
+    /// the host unless a toast carries `timeout=N` (milliseconds).
+    pub toast_auto_dismiss: Option<Duration>,
 }
 
 impl Default for RenderOptions {
@@ -47,7 +71,16 @@ impl Default for RenderOptions {
             color_scheme: ColorScheme::Light,
             on_action: None,
             on_text_change: None,
+            on_value_change: None,
+            on_drag_drop: None,
+            on_toast_dismiss: None,
+            on_files_dropped: None,
             allow_local_images: false,
+            reduced_motion: false,
+            virtual_scroll: VirtualScrollOptions::default(),
+            drag_threshold: DEFAULT_DRAG_THRESHOLD,
+            hover_card_delay: Duration::from_millis(300),
+            toast_auto_dismiss: None,
         }
     }
 }
@@ -92,10 +125,75 @@ impl RenderOptions {
         self
     }
 
+    /// Registers the callback receiving value changes from slider, pagination
+    /// and date-picker controls.
+    pub fn on_value_change(mut self, callback: impl Fn(crate::ValueChangeEvent) + 'static) -> Self {
+        self.on_value_change = Some(Rc::new(callback));
+        self
+    }
+
+    /// Registers the callback receiving structured drag-and-drop events.
+    pub fn on_drag_drop(mut self, callback: impl Fn(crate::DragDropEvent) + 'static) -> Self {
+        self.on_drag_drop = Some(Rc::new(callback));
+        self
+    }
+
+    /// Registers the callback invoked when a timed toast auto-dismisses.
+    pub fn on_toast_dismiss(
+        mut self,
+        callback: impl Fn(crate::ToastDismissEvent) + 'static,
+    ) -> Self {
+        self.on_toast_dismiss = Some(Rc::new(callback));
+        self
+    }
+
+    /// Registers the callback invoked when OS files are dropped on the window.
+    pub fn on_files_dropped(
+        mut self,
+        callback: impl Fn(crate::FilesDroppedEvent) + 'static,
+    ) -> Self {
+        self.on_files_dropped = Some(Rc::new(callback));
+        self
+    }
+
     /// Allows `Image` nodes with local file paths to be loaded (and cached)
     /// through GPUI's asset system. Defaults to `false`.
     pub fn allow_local_images(mut self, allow: bool) -> Self {
         self.allow_local_images = allow;
+        self
+    }
+
+    /// Forces reduced motion (animations resolve immediately to end state).
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    /// Configures virtualized list/table windowing.
+    pub fn virtual_scroll(mut self, options: VirtualScrollOptions) -> Self {
+        self.virtual_scroll = options;
+        self
+    }
+
+    /// Configures drag start threshold in logical pixels.
+    pub fn drag_threshold(mut self, threshold: f32) -> Self {
+        self.drag_threshold = if threshold.is_finite() && threshold > 0.0 {
+            threshold
+        } else {
+            DEFAULT_DRAG_THRESHOLD
+        };
+        self
+    }
+
+    /// Configures the default HoverCard show delay.
+    pub fn hover_card_delay(mut self, delay: Duration) -> Self {
+        self.hover_card_delay = delay;
+        self
+    }
+
+    /// Configures a default toast auto-dismiss timeout.
+    pub fn toast_auto_dismiss(mut self, timeout: Option<Duration>) -> Self {
+        self.toast_auto_dismiss = timeout;
         self
     }
 
@@ -111,21 +209,65 @@ pub struct TrelView {
     pub(crate) theme: ResolvedTheme,
     pub(crate) on_action: Option<ActionCallback>,
     pub(crate) on_text_change: Option<TextChangeCallback>,
+    pub(crate) on_value_change: Option<ValueChangeCallback>,
+    pub(crate) on_drag_drop: Option<DragCallback>,
+    pub(crate) on_toast_dismiss: Option<ToastDismissCallback>,
+    pub(crate) on_files_dropped: Option<FilesDroppedCallback>,
     pub(crate) allow_local_images: bool,
+    pub(crate) reduced_motion: bool,
+    pub(crate) virtual_scroll: VirtualScrollOptions,
+    pub(crate) drag_threshold: f32,
+    pub(crate) hover_card_delay: Duration,
+    pub(crate) toast_auto_dismiss: Option<Duration>,
     pub(crate) state: ViewState,
 }
 
 impl TrelView {
     /// Creates a view from a semantic tree and render options.
     pub fn new(tree: SemanticTree, options: &RenderOptions) -> Self {
+        let resolved = options.resolved_theme();
+        let mut view = Self::from_options(
+            tree,
+            options,
+            resolved,
+            options.on_action.clone(),
+            options.on_text_change.clone(),
+        );
+        view.on_value_change = options.on_value_change.clone();
+        view.on_drag_drop = options.on_drag_drop.clone();
+        view.on_toast_dismiss = options.on_toast_dismiss.clone();
+        view.on_files_dropped = options.on_files_dropped.clone();
+        view
+    }
+
+    pub(crate) fn from_options(
+        tree: SemanticTree,
+        options: &RenderOptions,
+        resolved: ResolvedTheme,
+        on_action: Option<ActionCallback>,
+        on_text_change: Option<TextChangeCallback>,
+    ) -> Self {
         Self {
             tree,
-            theme: options.resolved_theme(),
-            on_action: options.on_action.clone(),
-            on_text_change: options.on_text_change.clone(),
+            theme: resolved,
+            on_action,
+            on_text_change,
+            on_value_change: options.on_value_change.clone(),
+            on_drag_drop: options.on_drag_drop.clone(),
+            on_toast_dismiss: options.on_toast_dismiss.clone(),
+            on_files_dropped: options.on_files_dropped.clone(),
             allow_local_images: options.allow_local_images,
+            reduced_motion: options.reduced_motion,
+            virtual_scroll: options.virtual_scroll,
+            drag_threshold: options.drag_threshold,
+            hover_card_delay: options.hover_card_delay,
+            toast_auto_dismiss: options.toast_auto_dismiss,
             state: ViewState::new(),
         }
+    }
+
+    pub(crate) fn set_allow_local_images(&mut self, allow: bool) {
+        self.allow_local_images = allow;
     }
 
     /// Creates a view from a pre-resolved theme.
@@ -139,7 +281,16 @@ impl TrelView {
             theme,
             on_action,
             on_text_change: None,
+            on_value_change: None,
+            on_drag_drop: None,
+            on_toast_dismiss: None,
+            on_files_dropped: None,
             allow_local_images: false,
+            reduced_motion: false,
+            virtual_scroll: VirtualScrollOptions::default(),
+            drag_threshold: DEFAULT_DRAG_THRESHOLD,
+            hover_card_delay: Duration::from_millis(300),
+            toast_auto_dismiss: None,
             state: ViewState::new(),
         }
     }
@@ -169,6 +320,66 @@ impl TrelView {
         self.state.focused.as_deref()
     }
 
+    /// Returns the latest local preview value of a slider/pagination/date
+    /// picker control, if it has changed since the host tree was synced.
+    pub fn control_value(&self, node_id: &str) -> Option<&str> {
+        self.state.value_previews.get(node_id).map(String::as_str)
+    }
+
+    /// Returns render statistics for a virtualized list/table (visible and
+    /// rendered ranges) after the last frame.
+    pub fn virtual_stats(&self, node_id: &str) -> Option<VirtualRenderStats> {
+        self.state
+            .virtual_lists
+            .borrow()
+            .get(node_id)
+            .and_then(|state| state.last_stats.clone())
+    }
+
+    /// Returns the last painted bounds of a probed node (in window coordinates).
+    pub fn node_bounds(&self, node_id: &str) -> Option<Bounds<Pixels>> {
+        self.state.anchor_bounds.borrow().get(node_id).copied()
+    }
+
+    /// Whether a local drag gesture is currently active (pending or dragging).
+    pub fn is_dragging(&self) -> bool {
+        self.state.drag.is_active()
+    }
+
+    /// The current drag source id, if a drag gesture is active.
+    pub fn drag_source_id(&self) -> Option<&str> {
+        self.state.drag.source_id()
+    }
+
+    /// The current hovered drop target id during a drag gesture.
+    pub fn drag_target_id(&self) -> Option<&str> {
+        self.state.drag.target_id()
+    }
+
+    /// Whether a node is currently visible (not locally dismissed/hidden).
+    pub fn is_node_visible(&self, node_id: &str) -> bool {
+        let Some(node) = self.tree.find(node_id) else {
+            return false;
+        };
+        if self.state.forced_open.contains(node_id) {
+            return true;
+        }
+        if crate::focus::hover_card_trigger(&self.tree.root, node_id).is_some()
+            && !self.state.hover_cards.contains(node_id)
+        {
+            return false;
+        }
+        !crate::focus::is_hidden(node, &self.state.dismissed)
+    }
+
+    /// Programmatically scrolls a virtualized list/table node to `offset`.
+    pub fn scroll_node_to(&mut self, node_id: &str, offset: f32, cx: &mut Context<Self>) {
+        if let Some(list) = self.state.virtual_lists.borrow_mut().get_mut(node_id) {
+            list.set_offset(offset);
+            cx.notify();
+        }
+    }
+
     /// Replaces the semantic tree and schedules a redraw.
     pub fn set_tree(&mut self, tree: SemanticTree, cx: &mut Context<Self>) {
         self.tree = tree;
@@ -188,6 +399,22 @@ impl TrelView {
         cx: &mut Context<Self>,
     ) {
         self.on_text_change = callback;
+        cx.notify();
+    }
+
+    /// Replaces the drag-drop callback.
+    pub fn set_on_drag_drop(&mut self, callback: Option<DragCallback>, cx: &mut Context<Self>) {
+        self.on_drag_drop = callback;
+        cx.notify();
+    }
+
+    /// Replaces the value-change callback.
+    pub fn set_on_value_change(
+        &mut self,
+        callback: Option<ValueChangeCallback>,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_value_change = callback;
         cx.notify();
     }
 }
@@ -235,7 +462,6 @@ pub fn open_window(
     let resolved = options.resolved_theme();
     let on_action = options.on_action.clone();
     let on_text_change = options.on_text_change.clone();
-    let allow_local_images = options.allow_local_images;
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     cx.open_window(
         WindowOptions {
@@ -244,9 +470,7 @@ pub fn open_window(
         },
         move |window, cx| {
             window.set_window_title(&title);
-            let mut view = TrelView::with_theme(tree, resolved, on_action);
-            view.on_text_change = on_text_change;
-            view.allow_local_images = allow_local_images;
+            let view = TrelView::from_options(tree, &options, resolved, on_action, on_text_change);
             cx.new(|_| view)
         },
     )

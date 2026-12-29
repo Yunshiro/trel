@@ -84,6 +84,20 @@ pub fn render_node(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         RenderKind::Combobox => render_combobox_static(node, ctx),
         RenderKind::Form => render_form_static(node, ctx),
         RenderKind::FormField => render_form_field_static(node, ctx),
+        RenderKind::Banner => super::extra::render_banner(node, ctx),
+        RenderKind::Empty => super::extra::render_empty(node, ctx),
+        RenderKind::RichText => super::extra::render_rich_text(node, ctx),
+        RenderKind::CodeViewer => super::extra::render_code_viewer(node, ctx),
+        RenderKind::Table => super::extra::render_table(node, ctx),
+        RenderKind::ColumnHeader => super::extra::render_column_header(node, ctx),
+        RenderKind::Cell => super::extra::render_cell(node, ctx),
+        RenderKind::Slider => super::extra::render_slider(node, ctx),
+        RenderKind::Search => render_text_input(node, ctx),
+        RenderKind::MultiSelect => super::extra::render_multi_select(node, ctx),
+        RenderKind::SegmentedButton => super::extra::render_segmented_button(node, ctx),
+        RenderKind::DatePicker => super::extra::render_date_picker(node, ctx),
+        RenderKind::TimePicker => super::extra::render_time_picker(node, ctx),
+        RenderKind::Pagination => super::extra::render_pagination(node, ctx),
         RenderKind::Fallback => render_fallback(node, ctx),
     }
 }
@@ -1309,6 +1323,54 @@ fn render_progress(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     } else {
         theme.colors.ink_muted
     };
+    if node.parse_props().has_flag("circular") {
+        let size = 52.0;
+        let mut ring = div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(size))
+            .rounded_full()
+            .border_4()
+            .border_color(theme.colors.spinner_track.to_hsla());
+        if parsed.is_some() {
+            let svg = super::extra::progress_ring_svg(fill_fraction);
+            ring = ring.child(
+                gpui::svg()
+                    .data(svg.as_bytes())
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .size(px(size))
+                    .text_color(theme.colors.accent_dot.to_hsla()),
+            );
+        }
+        let label = match parsed {
+            Some(percent) => format!("{percent:.0}%"),
+            None => "…".to_string(),
+        };
+        ring = ring.child(styled_text(
+            div().child(SharedString::from(label)),
+            theme,
+            TypeScale::Caption,
+            theme.colors.ink_secondary,
+        ));
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme.spacing.sm));
+        if !node.label.is_empty() {
+            row = row.child(styled_text(
+                div().child(SharedString::from(node.label.clone())),
+                theme,
+                TypeScale::Small,
+                theme.colors.ink_secondary,
+            ));
+        }
+        return row.child(ring).into_any_element();
+    }
     let bar = div()
         .w_full()
         .h(px(6.0))

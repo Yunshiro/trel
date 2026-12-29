@@ -43,6 +43,8 @@ pub fn is_focusable_role(role: Role) -> bool {
             | Role::IconButton
             | Role::TextInput
             | Role::Textarea
+            | Role::Search
+            | Role::Slider
             | Role::Combobox
             | Role::Checkbox
             | Role::Radio
@@ -51,6 +53,10 @@ pub fn is_focusable_role(role: Role) -> bool {
             | Role::ListItem
             | Role::Popover
             | Role::CommandPalette
+            | Role::MultiSelect
+            | Role::SegmentedButton
+            | Role::Pagination
+            | Role::ColumnHeader
     )
 }
 
@@ -70,7 +76,7 @@ pub fn is_hidden(node: &Node, dismissed: &HashSet<String>) -> bool {
 
 /// Whether a node is an editable text field (enabled and not read-only).
 pub fn is_editable(node: &Node) -> bool {
-    matches!(node.role, Role::TextInput | Role::Textarea)
+    matches!(node.role, Role::TextInput | Role::Textarea | Role::Search)
         && node.state.enabled
         && !node.state.read_only
 }
@@ -352,6 +358,90 @@ pub fn navigation_target(
     ids.get(index).cloned()
 }
 
+/// Roles whose hover/focus can reveal an attached HoverCard.
+fn is_hover_trigger_role(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::IconButton
+            | Role::ListItem
+            | Role::Card
+            | Role::Tab
+            | Role::TextInput
+            | Role::Textarea
+            | Role::Search
+            | Role::Combobox
+            | Role::Popover
+            | Role::Cell
+    )
+}
+
+/// Returns the trigger id that should hover-open `hover_card_id`, when the
+/// HoverCard is attached to a hoverable parent or previous sibling.
+///
+/// A HoverCard without such a trigger stays host-visible (backwards compatible
+/// with standalone preview specimens).
+pub fn hover_card_trigger(root: &Node, hover_card_id: &str) -> Option<String> {
+    fn walk(node: &Node, target: &str) -> Option<String> {
+        for (index, child) in node.children.iter().enumerate() {
+            if child.id == target && child.role == Role::HoverCard {
+                if is_hover_trigger_role(node.role) {
+                    return Some(node.id.clone());
+                }
+                if let Some(previous) = index.checked_sub(1).and_then(|i| node.children.get(i)) {
+                    if is_hover_trigger_role(previous.role) {
+                        return Some(previous.id.clone());
+                    }
+                }
+                return None;
+            }
+            if child.id == target {
+                return None;
+            }
+            if let Some(found) = walk(child, target) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    walk(root, hover_card_id)
+}
+
+/// Finds the ContextMenu a right-click on `clicked_id` should reveal.
+///
+/// Prefers a direct ContextMenu child of the clicked node, then walks ancestors
+/// to find their direct ContextMenu child (for example a context menu attached
+/// to a board or screen).
+pub fn context_menu_for_click(root: &Node, clicked_id: &str) -> Option<String> {
+    fn find_path<'a>(node: &'a Node, target: &str, path: &mut Vec<&'a Node>) -> bool {
+        path.push(node);
+        if node.id == target {
+            return true;
+        }
+        for child in &node.children {
+            if find_path(child, target, path) {
+                return true;
+            }
+        }
+        path.pop();
+        false
+    }
+    let mut path = Vec::new();
+    if !find_path(root, clicked_id, &mut path) {
+        return None;
+    }
+    for ancestor in path.into_iter().rev() {
+        if let Some(menu) = ancestor
+            .children
+            .iter()
+            .find(|child| child.role == Role::ContextMenu && child.state.enabled)
+        {
+            return Some(menu.id.clone());
+        }
+    }
+    None
+}
+
 /// Finds the node that anchors an overlay: the parent trigger for nested
 /// tooltips/popovers, otherwise the previous sibling, else the parent.
 pub fn overlay_anchor_id(root: &Node, overlay_id: &str) -> Option<String> {
@@ -598,6 +688,42 @@ mod tests {
             overlay_anchor_id(&root, "menu").as_deref(),
             Some("trigger2")
         );
+    }
+
+    #[test]
+    fn hover_card_trigger_and_context_menu_attachment_are_resolved() {
+        let root = node("root", Role::Window).child(node("screen", Role::Screen).children(vec![
+                node("trigger", Role::Button).child(node("hover", Role::HoverCard)),
+                Node::new("menu", Role::ContextMenu, "Menu")
+                    .expanded(false)
+                    .child(node("menu/item", Role::Button)),
+                node("content", Role::Card).child(node("content/text", Role::Text)),
+                node("standalone", Role::HoverCard),
+            ]));
+        assert_eq!(
+            hover_card_trigger(&root, "hover").as_deref(),
+            Some("trigger")
+        );
+        // A HoverCard after a hoverable sibling (Card) attaches to it.
+        assert_eq!(
+            hover_card_trigger(&root, "standalone").as_deref(),
+            Some("content")
+        );
+        let plain = node("root", Role::Window)
+            .child(node("screen", Role::Screen).child(node("loose", Role::HoverCard)));
+        assert_eq!(hover_card_trigger(&plain, "loose"), None);
+        assert_eq!(
+            context_menu_for_click(&root, "content").as_deref(),
+            Some("menu")
+        );
+        assert_eq!(
+            context_menu_for_click(&root, "trigger").as_deref(),
+            Some("menu")
+        );
+        assert_eq!(context_menu_for_click(&root, "missing"), None);
+        assert!(is_focusable_role(Role::Search));
+        assert!(is_focusable_role(Role::Slider));
+        assert!(is_editable(&node("search", Role::Search)));
     }
 
     #[test]

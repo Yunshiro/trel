@@ -17,6 +17,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 trel-core.workspace = true
 trel-theme.workspace = true
+trel-render-html.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

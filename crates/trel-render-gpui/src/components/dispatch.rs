@@ -58,6 +58,20 @@ pub enum RenderKind {
     Combobox,
     Form,
     FormField,
+    Banner,
+    Empty,
+    RichText,
+    CodeViewer,
+    Table,
+    ColumnHeader,
+    Cell,
+    Slider,
+    Search,
+    MultiSelect,
+    SegmentedButton,
+    DatePicker,
+    TimePicker,
+    Pagination,
     /// Graceful generic container for roles without a native renderer yet.
     Fallback,
 }
@@ -113,6 +127,20 @@ pub const SUPPORTED_ROLES: &[Role] = &[
     Role::Combobox,
     Role::Form,
     Role::FormField,
+    Role::Banner,
+    Role::Empty,
+    Role::RichText,
+    Role::CodeViewer,
+    Role::Table,
+    Role::ColumnHeader,
+    Role::Cell,
+    Role::Slider,
+    Role::Search,
+    Role::MultiSelect,
+    Role::SegmentedButton,
+    Role::DatePicker,
+    Role::TimePicker,
+    Role::Pagination,
 ];
 
 impl RenderKind {
@@ -168,6 +196,20 @@ impl RenderKind {
             Role::Combobox => RenderKind::Combobox,
             Role::Form => RenderKind::Form,
             Role::FormField => RenderKind::FormField,
+            Role::Banner => RenderKind::Banner,
+            Role::Empty => RenderKind::Empty,
+            Role::RichText => RenderKind::RichText,
+            Role::CodeViewer => RenderKind::CodeViewer,
+            Role::Table => RenderKind::Table,
+            Role::ColumnHeader => RenderKind::ColumnHeader,
+            Role::Cell => RenderKind::Cell,
+            Role::Slider => RenderKind::Slider,
+            Role::Search => RenderKind::Search,
+            Role::MultiSelect => RenderKind::MultiSelect,
+            Role::SegmentedButton => RenderKind::SegmentedButton,
+            Role::DatePicker => RenderKind::DatePicker,
+            Role::TimePicker => RenderKind::TimePicker,
+            Role::Pagination => RenderKind::Pagination,
             _ => RenderKind::Fallback,
         }
     }
@@ -229,6 +271,20 @@ impl RenderKind {
             RenderKind::Combobox => "combobox",
             RenderKind::Form => "form",
             RenderKind::FormField => "form_field",
+            RenderKind::Banner => "banner",
+            RenderKind::Empty => "empty",
+            RenderKind::RichText => "rich_text",
+            RenderKind::CodeViewer => "code_viewer",
+            RenderKind::Table => "table",
+            RenderKind::ColumnHeader => "column_header",
+            RenderKind::Cell => "cell",
+            RenderKind::Slider => "slider",
+            RenderKind::Search => "search",
+            RenderKind::MultiSelect => "multi_select",
+            RenderKind::SegmentedButton => "segmented_button",
+            RenderKind::DatePicker => "date_picker",
+            RenderKind::TimePicker => "time_picker",
+            RenderKind::Pagination => "pagination",
             RenderKind::Fallback => "fallback",
         }
     }
@@ -310,6 +366,20 @@ mod tests {
             Role::Combobox,
             Role::Form,
             Role::FormField,
+            Role::Banner,
+            Role::Empty,
+            Role::RichText,
+            Role::CodeViewer,
+            Role::Table,
+            Role::ColumnHeader,
+            Role::Cell,
+            Role::Slider,
+            Role::Search,
+            Role::MultiSelect,
+            Role::SegmentedButton,
+            Role::DatePicker,
+            Role::TimePicker,
+            Role::Pagination,
         ];
         for role in required {
             assert!(
@@ -322,7 +392,7 @@ mod tests {
                 "renderer name should match the role string"
             );
         }
-        assert_eq!(SUPPORTED_ROLES.len(), 49);
+        assert_eq!(SUPPORTED_ROLES.len(), 63);
     }
 
     #[test]
@@ -356,14 +426,14 @@ mod tests {
     #[test]
     fn unsupported_roles_fall_back_and_are_not_advertised() {
         for role in [
-            Role::Table,
             Role::Map,
             Role::WebView,
             Role::Video,
             Role::Canvas,
             Role::Calendar,
-            Role::Banner,
-            Role::Empty,
+            Role::Chart,
+            Role::Upload,
+            Role::TreeView,
         ] {
             assert!(!is_supported(role), "{role:?} is not implemented yet");
             assert_eq!(RenderKind::for_role(role), RenderKind::Fallback);

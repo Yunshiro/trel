@@ -168,6 +168,83 @@ fn full_tree() -> SemanticTree {
     );
     screen = screen.child(Node::new("screen/progress", Role::Progress, "Build").value("42"));
     screen = screen.child(
+        Node::new("screen/progress-ring", Role::Progress, "Upload")
+            .value("70")
+            .description("circular"),
+    );
+    screen = screen.child(
+        Node::new("screen/banner", Role::Banner, "Heads up")
+            .value("Native banner body")
+            .description("inverse"),
+    );
+    screen = screen.child(
+        Node::new("screen/empty", Role::Empty, "Nothing here")
+            .description("Create your first item")
+            .child(Node::new("screen/empty/action", Role::Button, "Create").action(Action::Click)),
+    );
+    screen = screen.child(
+        Node::new("screen/rich", Role::RichText, "Rich")
+            .value("# Heading\n\n- **bold** and `code`\n\n```rust\nlet x = 1;\n```"),
+    );
+    screen = screen.child(
+        Node::new("screen/code", Role::CodeViewer, "Example")
+            .description("lang=rust")
+            .value("fn main() {\n    println!(\"hi\");\n}"),
+    );
+    screen = screen.child(
+        Node::new("screen/table", Role::Table, "Files")
+            .description("striped")
+            .child(Node::new("screen/table/name", Role::ColumnHeader, "Name").description("w=180"))
+            .child(Node::new("screen/table/size", Role::ColumnHeader, "Size").value("asc"))
+            .child(
+                Node::new("screen/table/row1", Role::Row, "Row 1")
+                    .child(Node::new("screen/table/row1/name", Role::Cell, "").value("main.rs"))
+                    .child(
+                        Node::new("screen/table/row1/size", Role::Cell, "")
+                            .value("42")
+                            .description("mono"),
+                    ),
+            ),
+    );
+    screen = screen.child(
+        Node::new("screen/slider", Role::Slider, "Opacity")
+            .value("40")
+            .description("min=0 max=100 step=5 suffix=%"),
+    );
+    screen = screen.child(Node::new("screen/search", Role::Search, "Search").value("query"));
+    screen = screen.child(
+        Node::new("screen/multi", Role::MultiSelect, "Tags")
+            .value("Choose")
+            .expanded(true)
+            .children(vec![
+                Node::new("screen/multi/a", Role::Checkbox, "Alpha")
+                    .checked(true)
+                    .action(Action::Click),
+                Node::new("screen/multi/b", Role::Checkbox, "Beta")
+                    .checked(false)
+                    .action(Action::Click),
+            ]),
+    );
+    screen = screen.child(
+        Node::new("screen/segmented", Role::SegmentedButton, "View").children(vec![
+            Node::new("screen/segmented/list", Role::Button, "List")
+                .selected(true)
+                .action(Action::Click),
+            Node::new("screen/segmented/grid", Role::Button, "Grid").action(Action::Click),
+        ]),
+    );
+    screen = screen.child(Node::new("screen/date", Role::DatePicker, "Due").value("2026-12-25"));
+    screen = screen.child(
+        Node::new("screen/time", Role::TimePicker, "At")
+            .value("09:30")
+            .description("step=60"),
+    );
+    screen = screen.child(
+        Node::new("screen/pagination", Role::Pagination, "Pages")
+            .description("pages=5")
+            .value("2"),
+    );
+    screen = screen.child(
         Node::new("screen/card2", Role::Card, "References").children(vec![
             Node::new("screen/card2/image", Role::Image, "Diagram"),
             Node::new("screen/card2/icon", Role::Icon, "Info").value("info"),

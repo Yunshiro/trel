@@ -31,6 +31,36 @@ All notable changes to this project are documented in this file.
   each mutation replaces the whole collection in one transaction (no row-level diff, schema
   migration, encryption or multi-writer coordination beyond SQLite `busy_timeout`), and the
   generator still supports one table screen plus at most one form dialog.
+- Native GPUI advanced T2/T3 renderer layer in `trel-render-gpui` (GPUI 0.3.0, still an
+  experimental workspace member): windowed variable-height virtual scrolling for `List` and
+  `Table` (`virtual_scroll`: `VirtualScrollOptions`, `VirtualListModel`, pure visible-range
+  binary search, measured-height layout probes, anchor preservation, stick-to-bottom,
+  wheel scrolling, `VirtualRenderStats`/`TrelView::virtual_stats`; node tokens `virtual`,
+  `max-h`, `item-h`, `overscan`, `stick-bottom`); theme-driven motion (`animation` pure
+  cubic-bezier/spring/reduced-motion helpers wired into modal/popup/toast entry, semantic
+  `pressed` feedback, Spinner and indeterminate/circular Progress; GPUI `AnimationExt` +
+  `reduce_motion`); pointer drag-and-drop state machine (`drag`: threshold, detachable
+  drop-target hit testing, local/`NodeState` indicators, structured `DragDropEvent` via
+  `RenderOptions::on_drag_drop` without mutating the tree); right-click opening of attached
+  `ContextMenu`, HoverCard hover-delay timers, optional Toast auto-dismiss timers
+  (`timeout`/`auto-dismiss` tokens, `on_toast_dismiss`), external file-drop boundary
+  (`on_files_dropped`) and `files::pick_files` dialog helper; multi-window helpers
+  (`windows`: `WindowConfig`, `WindowManager`, `open_window_with_config`; GPUI 0.3 lacks
+  always-on-top/skip-taskbar options, documented); and 14 additional dedicated role renderers
+  (`Banner`, `Empty`, `RichText` reusing `trel_render_html::markdown`, `CodeViewer` with
+  lightweight syntax/diff styling via new `syntax` module, `Table`/`ColumnHeader`/`Cell`
+  windowed table, `Slider`, `Search` on the native editor path, `MultiSelect`,
+  `SegmentedButton`, `DatePicker` with `calendar` month grid, `TimePicker`, `Pagination`,
+  and circular `Progress`), bringing `SUPPORTED_ROLES` from 49 to 63. Added
+  `ValueChangeEvent`/`on_value_change`, `TrelView::control_value`, `node_bounds`,
+  `scroll_node_to`, `is_dragging`/`drag_source_id`/`drag_target_id`, and
+  `is_node_visible`; `trel-render-gpui` now depends on the workspace
+  `trel-render-html` crate solely for the shared Markdown parser. Documented remaining
+  limits (no pre-measure pass, no custom scroll inertia, single-window pointer drags only,
+  no AccessKit projection, no GPU/PNG snapshot, GPUI motion has no CSS transition graph).
+  Added pure unit tests plus `tests/advanced.rs` mock-platform coverage (5000-row list /
+  2000-row table windowing, wheel scroll, drag/drop payload, right-click ContextMenu,
+  HoverCard delay, Toast timer, Slider/Pagination values, external file drop, window manager).
 - Typed/compiled component props: `trel-core` now exposes `CompiledProps` (`Node::compile_props()` /
   `compile_props_checked()`, `Role::compile_props()` / `compile_props_checked()`,
   `ComponentSchema::compile_props()`), `CompiledProp`, typed `PropValue`
