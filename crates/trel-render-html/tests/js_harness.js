@@ -947,6 +947,7 @@ function createClient(html, options) {
   let timerId = 1;
   const window = {
     document,
+    navigator: opts.navigator || {},
     innerWidth: 1024,
     innerHeight: 768,
     scrollX: 0,
@@ -994,6 +995,7 @@ function createClient(html, options) {
   const sandbox = {
     window,
     document,
+    navigator: window.navigator,
     DOMParser,
     Event,
     fetch,
@@ -1708,6 +1710,60 @@ test('tag input adds, removes and backspaces tags through set-text requests', as
   assert.strictEqual(env.requests[1].body.arg, 'beta, gamma');
   const afterRemove = Array.from(container.querySelectorAll('.trel-tag-item')).map((item) => item.getAttribute('data-tag'));
   assert.deepStrictEqual(afterRemove, ['beta', 'gamma']);
+});
+
+test('markdown code block copy button copies text and reports feedback', async () => {
+  function codeBlockHtml() {
+    return '<!DOCTYPE html><html><body>' +
+      '<div class="trel-richtext" data-node="rich">' +
+      '<div class="trel-codeblock" data-trel-codeblock>' +
+      '<div class="trel-codeblock-head"><span class="trel-codeblock-lang">rust</span>' +
+      '<button class="trel-codeblock-copy" type="button" data-trel-copy-code aria-label="Copy code">Copy</button></div>' +
+      '<pre class="trel-codeblock-pre"><code class="language-rust">let x = 1 &lt; 2 &amp;&amp; x &gt; 0;</code></pre>' +
+      '</div></div></body></html>';
+  }
+
+  let copied = null;
+  const html = codeBlockHtml();
+  const env = createClient(html, {
+    fetch: () => new Promise(() => {}),
+    navigator: {
+      clipboard: {
+        writeText: (text) => {
+          copied = text;
+          return Promise.resolve();
+        }
+      }
+    }
+  });
+  const button = env.document.querySelector('[data-trel-copy-code]');
+  assert.ok(button, 'copy button should be present');
+  fire(button, 'click');
+  await settle();
+  assert.strictEqual(copied, 'let x = 1 < 2 && x > 0;', 'copy uses code textContent, not markup');
+  assert.strictEqual(button.textContent, 'Copied');
+  assert.ok(button.classList.contains('is-copied'));
+  assert.strictEqual(env.requests.length, 0, 'copy click must not send a preview action');
+
+  let failures = 0;
+  const failing = createClient(codeBlockHtml(), {
+    fetch: () => new Promise(() => {}),
+    navigator: {
+      clipboard: {
+        writeText: () => {
+          failures += 1;
+          return Promise.reject(new Error('denied'));
+        }
+      }
+    }
+  });
+  const failingButton = failing.document.querySelector('[data-trel-copy-code]');
+  fire(failingButton, 'click');
+  await settle();
+  assert.strictEqual(failures, 1);
+  assert.strictEqual(failingButton.textContent, 'Copy failed');
+  assert.ok(failingButton.classList.contains('is-copy-failed'));
+  assert.strictEqual(failing.requests.length, 0);
 });
 
 test('masked input formats values and otp input sanitizes/pastes/navigates', async () => {

@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Structured RichText Markdown: public `trel_render_html::markdown` model
+  (`MarkdownDocument`, `Block`, `Inline`, list/table/alignment types) with
+  `MarkdownDocument::parse` / `render_html`, `render_markdown_html` and
+  `render_inline_html`. Supports ATX headings 1-6, paragraphs, nested ordered
+  and unordered lists, blockquotes, fenced code blocks with optional language
+  info and an interactive-preview copy button, aligned pipe tables, horizontal
+  rules, emphasis, strong, strikethrough, inline code and allowlisted safe
+  links. All untrusted text, code, table cells and language labels stay
+  escaped-first, links are re-validated at render time, and parsing tolerates
+  unclosed fences/partial inline markers for streaming chat content. Added
+  preview CSS for the new blocks, parsing/rendering/XSS tests and JS harness
+  coverage for the copy button.
 - Deterministic session checkpoints: `Session::export_checkpoint` /
   `export_checkpoint_compact` / `restore_checkpoint` / `from_checkpoint` and
   file helpers `save_checkpoint` / `save_checkpoint_compact` /

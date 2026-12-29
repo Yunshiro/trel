@@ -14,7 +14,7 @@ mod css;
 pub mod gallery;
 mod icons;
 mod js;
-mod markdown;
+pub mod markdown;
 mod util;
 
 #[cfg(test)]

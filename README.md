@@ -125,6 +125,20 @@ fn main() {
 
 `cargo run` 后打开 `demo.html` 就是一个自包含页面。需要会话、状态机、测试宏或交互式预览时，使用 `trel new` 生成的项目，或直接克隆仓库跑示例。
 
+#### 结构化 Markdown（RichText）
+
+`Role::RichText` 的 Markdown 会先解析为公开的结构化模型，再由 HTML 渲染器输出；未来原生渲染器或其他调用方可以只复用解析结果（位于 `trel::render_html::markdown`，即 `trel_render_html::markdown`）：
+
+````rust
+use trel::render_html::markdown::{Block, MarkdownDocument};
+
+let doc = MarkdownDocument::parse("## Notes\n\n- **item**\n\n```rust\nlet x = 1;\n```");
+assert!(matches!(doc.blocks[0], Block::Heading { level: 2, .. }));
+let html = doc.render_html(); // 或直接调用 render_markdown_html(source)
+````
+
+支持 1–6 级标题、段落、嵌套有序/无序列表、引用、带语言标注的围栏代码块（交互式预览带复制按钮）、带对齐的管道表格、分隔线，以及行内强调/粗体/删除线/代码/安全链接（`[label](url)` 沿用链接 allowlist）。所有文本、代码、表格单元格与语言标识全程转义，不渲染原始 HTML；解析按行进行并容忍未闭合围栏与不完整行内标记，适合聊天流式内容反复重解析。暂不支持 raw HTML、setext 标题、引用式链接/图片、自动链接与代码语法高亮。
+
 #### 组件 schema、校验与类型化构建器
 
 全部 94 个 `Role` 都有结构化组件描述符（`trel_core::props::schema(role)` / `Role::schema()`），声明允许的 `description` token 与取值范围、`value` 含义与格式/语义范围约束（如 Progress `0..=100`、Scrollbar `0..=1`、Pagination `1..=pages`、Grid 回退列数 `1..=12`、Padding `0..=256`、Scroll `32..=4096`、Rating `0..=max`、Slider 与 NumberInput 按 `min`/`max`、Carousel 按子节点索引）、可用 `NodeState` 字段（`enabled` 为所有角色通用的子树禁用状态）、可交互 `Action`、ARIA 角色与映射说明。`ComponentSchema`、`FlagSpec`、`PropSpec`、`ValueSpec` 等描述类型均可 `serde` 序列化，CLI 也可直接按角色查询：
@@ -238,7 +252,7 @@ cd examples/tasks
 | | Icon (`icon`)、Image (`image`)、Badge (`badge`) | Icon：`value` 图标名（plus/search/home/user/calendar/clock/star/info/warning/lock 等）、`sm/lg muted/accent`；Image：`value` http/https/相对路径/`data:image/*`、`label` 为 alt、`sm/md/lg rounded/circle/contain w/h`，非法协议回退占位；Badge：独立徽标或包裹子节点、`value` 文本、`dot/accent/muted` |
 | 进阶输入 | Slider (`slider`)、NumberInput (`number_input`)、Search (`search`)、MultiSelect (`multi_select`)、SegmentedButton (`segmented_button`)、DatePicker (`date_picker`)、TimePicker (`time_picker`) | Slider：`value` + `min/max/step/suffix`，`set-value` 交互；NumberInput：`min/max/step/prefix/suffix`；Search：`value` 查询词、`description` 占位/hint、子节点渲染结果面板；MultiSelect：子节点 Checkbox 选项；SegmentedButton：子节点 Button/Tab + `selected`；DatePicker：`value="YYYY-MM-DD"` 月历，日期/翻月发送 `set-value`；TimePicker：`value="HH:MM"`、`step` |
 | 浮层 | PopupMenu (`popup_menu`)、BottomSheet (`bottom_sheet`)、LoadingOverlay (`loading_overlay`)、ConfirmDialog (`confirm_dialog`) | PopupMenu：`expanded=false` 隐藏，子节点 Button/ListItem 渲染为 menuitem，支持方向键/Home/End 焦点移动；BottomSheet：底部模态面板（遮罩 + 面板，window/screen 子节点参与文档级渲染）；LoadingOverlay：spinner + 主/副文案；ConfirmDialog：`label` 标题 + `description` 说明 + 操作按钮子节点，`role="alertdialog"` |
-| 数据展示与导航 | Form (`form`)、FormField (`form_field`)、Pagination (`pagination`)、ExpansionTile (`expansion_tile`)、Breadcrumb (`breadcrumb`)、TreeView (`tree_view`)、Stepper (`stepper`)、Statistic (`statistic`)、Chart (`chart`)、Heatmap (`heatmap`)、CodeViewer (`code_viewer`)、RichText (`rich_text`)、TabPanel (`tab_panel`)、Timeline (`timeline`)、Carousel (`carousel`)、Calendar (`calendar`)、RefreshIndicator (`refresh_indicator`)、AppBar (`app_bar`)、NavigationBar/NavigationRail/NavigationDrawer、Scaffold (`scaffold`) | Table 支持 `description="sticky virtual dense striped page=N page-size=N"`；ColumnHeader 支持 `w=N pin=left/right hidden`；Row 支持 `depth=N` 与 `expanded=true` 行展开。Pagination 用 `pages=N` + `value`；ExpansionTile 用 `expanded`；Chart/Heatmap 用逗号分隔数值；CodeViewer `diff`/`lang=rust`；RichText 支持基础 Markdown 且全程转义；Carousel 用 `value` 索引和 `set-value` 交互 |
+| 数据展示与导航 | Form (`form`)、FormField (`form_field`)、Pagination (`pagination`)、ExpansionTile (`expansion_tile`)、Breadcrumb (`breadcrumb`)、TreeView (`tree_view`)、Stepper (`stepper`)、Statistic (`statistic`)、Chart (`chart`)、Heatmap (`heatmap`)、CodeViewer (`code_viewer`)、RichText (`rich_text`)、TabPanel (`tab_panel`)、Timeline (`timeline`)、Carousel (`carousel`)、Calendar (`calendar`)、RefreshIndicator (`refresh_indicator`)、AppBar (`app_bar`)、NavigationBar/NavigationRail/NavigationDrawer、Scaffold (`scaffold`) | Table 支持 `description="sticky virtual dense striped page=N page-size=N"`；ColumnHeader 支持 `w=N pin=left/right hidden`；Row 支持 `depth=N` 与 `expanded=true` 行展开。Pagination 用 `pages=N` + `value`；ExpansionTile 用 `expanded`；Chart/Heatmap 用逗号分隔数值；CodeViewer `diff`/`lang=rust`；RichText 支持结构化 Markdown（1–6 级标题、段落、嵌套列表、引用、带语言围栏代码块与复制按钮、对齐表格、分隔线、强调/粗体/删除线/行内代码/安全链接）且全程转义；Carousel 用 `value` 索引和 `set-value` 交互 |
 | P1/P2 交互与媒体 | Chip (`chip`)、Upload (`upload`)、ColorPicker (`color_picker`)、Rating (`rating`)、TagInput (`tag_input`)、MaskedInput (`masked_input`)、OtpInput (`otp_input`)、Popover (`popover`)、HoverCard (`hover_card`)、CommandPalette (`command_palette`)、ContextMenu (`context_menu`)、Map (`map`)、WebView (`web_view`)、Video (`video`)、Canvas (`canvas`) | Chip 变体 `filter/choice/input/action` + `selected`；Upload 拖放区；ColorPicker/Rating/TagInput/Masked/Otp 走 `set-value`/`set-text`；CommandPalette 支持 ⌘K 聚焦与命令项；Map 为坐标占位图；WebView 仅允许 http(s) 并沙箱化；Video 仅允许 http(s)/相对路径/`data:video`；不安全 URL 回退占位；Canvas 用 `w/h` token |
 | 数据与容器 | Table（`table` / `column_header` / `row` / `cell`） | 可排序表头、行选中、hover、复选框列、徽标列、mono 日期列、行内编辑提示、操作按钮列、空态、行数统计条 |
 | | Card (`card`)、Tabs (`tab_list` + `tab`) | Card：`description="wide"` 跨两列；Tabs：`selected`、`enabled` |
@@ -254,7 +268,7 @@ cd examples/tasks
 | `trel` | 门面 crate：`trel::prelude::*`、`trel::render_html`、`trel::theme`、`trel::test`、`trel::proto`、`trel::components`、`trel::props`、`#[trel::test]` |
 | `trel-core` | `Uuid`、`Date`、`Action`、`Node`/`Role`/`NodeState`/`Origin` 语义树、`IntentSpec`、`Effect`、`TransitionOutcome`、`UserError`、94 角色组件 schema/校验与类型化构建器 |
 | `trel-theme` | 设计 token TOML 模型（完整主题 / `extends = "light"` 覆盖与校验、`[dark.*]` 暗色覆盖、`[css]` 变量与 `[component.<key>]` 安全覆盖）、Geist Light/dark token 与 CSS 变量 |
-| `trel-render-html` | 语义树 → 自包含 HTML/CSS 渲染器（含交互脚本与组件画廊示例） |
+| `trel-render-html` | 语义树 → 自包含 HTML/CSS 渲染器（含交互脚本、公开结构化 Markdown 模型与组件画廊示例） |
 | `trel-spec` | `app.toml` 事实模型、校验诊断（`TREL-SPEC-*`）、`trel explain` 规则表 |
 | `trel-codegen` | 规格 → 可读 Rust 代码、能力清单、默认测试、规格指纹 |
 | `trel-runtime` | 对象安全 `App` trait、确定性 `Session`、虚拟时钟、Timer/Signal 效果、undo/redo、确定性检查点（`SessionCheckpoint`）、事件日志、观察 diff、状态查询 |

@@ -377,7 +377,7 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
                 "chart": "value = comma-separated numbers rendered as a bar chart; label = accessible name",
                 "heatmap": "value = comma-separated levels 0..4, description token cols=N; renders intensity cells",
                 "code_viewer": "label = accessible name, value = code text, description tokens: lang=NAME | diff (prefix +/- lines highlighted)",
-                "rich_text": "value (or label) = minimal Markdown (# headings, **bold**, `code`, [link](url), - lists, > quote); HTML is escaped",
+                "rich_text": "value (or label) = structured Markdown: # headings (1-6), paragraphs, nested ordered/unordered lists, > blockquotes, fenced code blocks with optional language (copy button in interactive preview), aligned pipe tables, horizontal rules, **bold**, *italic*, ~~strikethrough~~, `code`, safe [links](url); HTML is escaped",
                 "tab_panel": "selected=true shows children; otherwise hidden; role=tabpanel",
                 "popover": "label = title, description = body; panel with dialog semantics",
                 "hover_card": "hover_card variant of popover with stronger border",

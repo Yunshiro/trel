@@ -1810,9 +1810,73 @@ pub(crate) const INTERACTIVE_JS: &str = r##"(() => {
     });
   }
 
+  // ---- Markdown code block copy buttons --------------------------------------
+  function setCopyFeedback(button, label, stateClass) {
+    if (!button) return;
+    if (button._trelCopyTimer) {
+      window.clearTimeout(button._trelCopyTimer);
+      button._trelCopyTimer = 0;
+    }
+    button.textContent = label;
+    button.classList.remove('is-copied', 'is-copy-failed');
+    if (stateClass) button.classList.add(stateClass);
+    button._trelCopyTimer = window.setTimeout(() => {
+      button._trelCopyTimer = 0;
+      if (!button.isConnected) return;
+      button.textContent = 'Copy';
+      button.classList.remove('is-copied', 'is-copy-failed');
+    }, 1500);
+  }
+
+  function handleCopyCode(button) {
+    if (!button || isDisabledControl(button)) return false;
+    const block = button.closest('[data-trel-codeblock]');
+    const code = block ? block.querySelector('pre code') : null;
+    const text = code ? (code.textContent || '') : '';
+    const nav = window.navigator || (typeof navigator !== 'undefined' ? navigator : null);
+    const clipboard = nav && nav.clipboard;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      try {
+        Promise.resolve(clipboard.writeText(text)).then(
+          () => setCopyFeedback(button, 'Copied', 'is-copied'),
+          () => setCopyFeedback(button, 'Copy failed', 'is-copy-failed')
+        );
+      } catch (error) {
+        setCopyFeedback(button, 'Copy failed', 'is-copy-failed');
+      }
+      return true;
+    }
+    if (typeof document.execCommand === 'function') {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      try {
+        area.select();
+        const ok = !!document.execCommand('copy');
+        setCopyFeedback(button, ok ? 'Copied' : 'Copy failed', ok ? 'is-copied' : 'is-copy-failed');
+      } catch (error) {
+        setCopyFeedback(button, 'Copy failed', 'is-copy-failed');
+      } finally {
+        area.remove();
+      }
+      return true;
+    }
+    setCopyFeedback(button, 'Copy failed', 'is-copy-failed');
+    return true;
+  }
+
   document.addEventListener('click', (event) => {
     const raw = event.target;
     if (raw && raw.closest) {
+      const copyButton = raw.closest('[data-trel-copy-code]');
+      if (copyButton) {
+        event.preventDefault();
+        handleCopyCode(copyButton);
+        return;
+      }
       if (raw.closest('[data-trel-upload-input]')) return;
       const upload = raw.closest('[data-trel-upload]');
       if (upload && uploadActionAllowed(upload)) {
