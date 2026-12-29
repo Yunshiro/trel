@@ -38,6 +38,7 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | HTML 稳定性 | `crates/trel-render-html/tests/html_stability.rs` | 关键组件树的确定性、语义/ARIA 断言、节点 id 列表与结构摘要（非全页字节快照）；渲染器布局/表格/输入热路径使用 `CompiledProps` 后保持既有字节级输出与宽容钳制行为 |
 | 原生 GPUI 渲染（T0） | `crates/trel-render-gpui/src/*` 与 `tests/mock_render.rs` | 主题 token→GPUI 映射、字体栈 CJK 回退、layout token 解析、32 角色分发与通用回退、GPUI mock 平台（`TestAppContext`）全角色树布局/绘制与点击 `ActionEvent`；不包含 PNG 像素快照（GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`） |
 | HTML/原生共享契约 | `crates/trel-contract-tests/tests/contract_consistency.rs` | 94 个 Role 在 `trel-core` schema、`Role::ALL`、GPUI `RenderKind`/`SUPPORTED_ROLES`/fallback 与 HTML 渲染 hook 之间一致；`trel-theme` token 注册表 → HTML CSS 变量（light/dark）→ GPUI `ResolvedTheme` 全字段（颜色/字体/圆角/间距/阴影/动效）一致，内置与自定义主题覆盖均验证 |
+| Windows 平台原语 | `crates/trel-platform-windows/src/*` | 热键规范解析/错误、菜单校验、托盘事件解码、单实例名称/载荷校验与 RAII 激活转发、任务栏状态/参数校验、全部 94 角色→AccessKit 映射（状态/动作/数值/实时区域/可选边界）与 UIA 动作映射；Windows 隐藏窗口冒烟测试覆盖 `RegisterHotKey`/`WM_HOTKEY` 轮询、托盘（无 Explorer 时接受结构化 OS 失败）、`FlashWindowEx`、DPI、任务栏 COM、单实例互斥量/`WM_COPYDATA`、AccessKit `WM_GETOBJECT` 激活；非 Windows 目标验证 `Unsupported` 桩 |
 | 交互脚本行为 | `crates/trel-render-html/tests/js_harness.js`（由 `tests/interactive_js.rs` 调用） | 零 npm 依赖的 Node harness 从 `js.rs` 提取 IIFE 并配最小 DOM/fetch stub，真实执行队列按最后编辑顺序合并、Upload 子按钮与拖放、旧响应不覆盖新输入、clear 控件、Disabled/未声明 action 控件不请求且不本地改写（含 Upload/TagInput/Rating/Row/Slider/通用按钮）、小数 Rating roving、CommandPalette 关闭重开不泄漏过滤值、CommandPalette/Dialog Escape、TagInput/Masked/Otp、Markdown 代码块复制按钮（成功/失败反馈且不发预览请求），以及 gallery 与 Rust 渲染 fixture（disabled upload/tag、rating 2.5、Row 声明 select）实际标记；本机无 `node` 时测试打印 skip 说明并通过 |
 | 结构化 Markdown | `crates/trel-render-html/tests/markdown.rs` | 块/行内解析模型、HTML 渲染、新元素 XSS/转义与手写恶意模型防绕过、部分/未闭合流式输入容错、表格对齐与代码/转义管道 |
 | CLI 跨平台 e2e | `crates/trel-cli/tests/cli_e2e.rs` | `trel new`/`gen`/`check --no-cargo`/`explain`/`catalog`/`docs`，JSON/人类输出、退出码、诊断码、`gen` 幂等与漂移检测（`TREL-GEN-0001/0002/0003`）、CRLF 归一化、临时目录清理 |
@@ -53,6 +54,8 @@ cargo test --workspace --locked --all-targets
 cargo test -p trel-render-html --test role_safety_matrix --locked
 cargo test -p trel-render-gpui --locked
 cargo test -p trel-contract-tests --locked
+cargo test -p trel-platform-windows --locked
+cargo check -p trel-platform-windows --target x86_64-unknown-linux-gnu --all-targets --locked
 cargo run -p trel-bench --release -- --quick
 cargo test -p trel-cli --test cli_e2e --locked
 cargo test -p trel-runtime --test runtime_invariants --locked
@@ -68,10 +71,11 @@ cargo build -p trel-cli --locked
 
 ## 约定
 
-- **不引入新依赖**：除经评审的渲染后端依赖（`trel-render-gpui` 使用的 GPUI 0.3.0 及其平台 crate）外不新增依赖；模糊/属性式测试使用固定种子的本地伪随机数（xorshift），所有命令使用 `--locked`。交互脚本行为测试只调用环境中的 `node` 运行手写 harness，不提交 `package.json`/`node_modules` 或前端打包链；缺少 `node` 时按 skip 处理并通过。
+- **不引入新依赖**：除经评审的渲染后端依赖（`trel-render-gpui` 使用的 GPUI 0.3.0 及其平台 crate）与 Windows 平台集成依赖（`trel-platform-windows` 使用的 `accesskit`/`accesskit_windows`/`windows`/`windows-sys`）外不新增依赖；模糊/属性式测试使用固定种子的本地伪随机数（xorshift），所有命令使用 `--locked`。交互脚本行为测试只调用环境中的 `node` 运行手写 harness，不提交 `package.json`/`node_modules` 或前端打包链；缺少 `node` 时按 skip 处理并通过。
 - **原生 GPUI 测试**：`trel-render-gpui` 需要 Rust 1.89+（高于工作区 1.85 MSRV），依赖它的 `trel-contract-tests` 与 `trel-bench` 同样需要 1.89+，CI MSRV job 使用 `--exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench`；其测试使用 `gpui::TestAppContext` 的 mock 平台做布局/绘制与点击断言，不依赖真实 GPU 或显示器，也不伪造 PNG 像素快照。Windows CI 的 `native-render-windows` 作业同样只运行这套 headless mock-platform 测试与契约测试，不宣称真实 GPU 像素渲染。
 - **契约一致性**：新增或改动 `Role`、`ComponentSchema`、GPUI `RenderKind`/`SUPPORTED_ROLES`、`trel-theme` token 或 GPUI `ResolvedTheme` 字段时，同步更新 `trel-contract-tests` 与 `NATIVE_RENDERER_GUIDE.md`/`README.md` 的支持矩阵；主题 token 表必须与 `trel_theme::tokens()` 完全对应。
 - **基准**：`trel-bench` 只依赖 `std::time` 与现有 workspace/GPUI 依赖，不引入 criterion 等新基准框架；基线机器与结果记录在 `BENCHMARKS.md`，数字仅用于同机/同配置对比。
+- **Windows 平台原语测试**：`trel-platform-windows` 的纯解析/映射/错误路径测试在 Linux/macOS 也会运行（编译为 `Unsupported` 桩）；真实 Win32 冒烟测试使用隐藏顶层窗口，不显示 UI、不依赖 GPU。托盘图标在无 Explorer 的服务会话中会接受结构化 OS 失败，跨进程单实例激活需要主实例运行消息循环。
 - **确定性**：随机测试必须固定种子，失败可复现；不要使用真实时间、网络或未播种随机数。
 - **跨平台**：路径比较先归一化 `\`/`/`；文件内容比较先归一化 CRLF/LF；会话传输测试通过平台端点工作（Unix socket / Windows 回环 TCP），仅平台专属逻辑（如 Unix socket 文件类型检查、Windows `taskkill` 路径）使用 `#[cfg(unix)]`/`#[cfg(not(unix))]`。标记为 cross-platform 的测试应在 Windows 可编译可运行。
 - **临时目录**：CLI e2e 在系统临时目录创建唯一目录并在 `Drop` 中清理；若测试中断，可手动删除名称以 `trel cli e2e-` 开头的残留目录。

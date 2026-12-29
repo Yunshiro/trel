@@ -1,0 +1,211 @@
+//! System notifications, window flashing and tray balloon data models.
+//!
+//! Windows tray balloons are delivered through [`crate::TrayIcon::show_notification`]
+//! (`Shell_NotifyIconW` with `NIF_INFO`). Window flashing uses `FlashWindowEx`.
+//! Native WinRT toast activation is intentionally left to the host application;
+//! this module provides the portable notification model and the tray-balloon
+//! fallback that works without an installed shortcut or AppUserModelID.
+
+use crate::error::PlatformError;
+use crate::window::{validate_window, WindowHandle};
+
+/// Severity/icon used for a tray balloon notification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NotificationKind {
+    /// Informational balloon (`NIIF_INFO`).
+    #[default]
+    Info,
+    /// Warning balloon (`NIIF_WARNING`).
+    Warning,
+    /// Error balloon (`NIIF_ERROR`).
+    Error,
+}
+
+/// A title/body notification payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    /// Short notification title (truncated to the Win32 tray limit).
+    pub title: String,
+    /// Notification body text (truncated to the Win32 tray limit).
+    pub body: String,
+    /// Balloon icon/severity.
+    pub kind: NotificationKind,
+}
+
+impl Notification {
+    /// Creates an informational notification.
+    pub fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            body: body.into(),
+            kind: NotificationKind::Info,
+        }
+    }
+
+    /// Sets the notification kind.
+    pub fn kind(mut self, kind: NotificationKind) -> Self {
+        self.kind = kind;
+        self
+    }
+}
+
+/// Options for [`flash_window`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlashOptions {
+    /// Number of flashes when `until_focused` is `false`. Zero with
+    /// `until_focused = false` stops an existing flash.
+    pub count: u32,
+    /// Keep flashing until the window is brought to the foreground.
+    pub until_focused: bool,
+    /// Flash the window caption/taskbar button.
+    pub flash_caption: bool,
+    /// Flash the taskbar tray button.
+    pub flash_tray: bool,
+}
+
+impl Default for FlashOptions {
+    fn default() -> Self {
+        Self {
+            count: 3,
+            until_focused: false,
+            flash_caption: true,
+            flash_tray: true,
+        }
+    }
+}
+
+impl FlashOptions {
+    /// Stops an active flash.
+    pub const fn stop() -> Self {
+        Self {
+            count: 0,
+            until_focused: false,
+            flash_caption: false,
+            flash_tray: false,
+        }
+    }
+}
+
+/// Flashes a window's caption/taskbar entry using `FlashWindowEx`.
+pub fn flash_window(window: WindowHandle, options: FlashOptions) -> Result<(), PlatformError> {
+    validate_window("flash_window", window)?;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FlashWindowEx, FLASHWINFO, FLASHW_ALL, FLASHW_CAPTION, FLASHW_STOP, FLASHW_TIMERNOFG,
+            FLASHW_TRAY,
+        };
+        let mut flags: u32 = 0;
+        if options.until_focused {
+            if options.flash_caption {
+                flags |= FLASHW_CAPTION;
+            }
+            if options.flash_tray {
+                flags |= FLASHW_TRAY;
+            }
+            if flags == 0 {
+                flags = FLASHW_ALL;
+            }
+            flags |= FLASHW_TIMERNOFG;
+        } else if options.count == 0 {
+            flags = FLASHW_STOP;
+        } else {
+            if options.flash_caption {
+                flags |= FLASHW_CAPTION;
+            }
+            if options.flash_tray {
+                flags |= FLASHW_TRAY;
+            }
+            if flags == 0 {
+                flags = FLASHW_ALL;
+            }
+        }
+        let hwnd = crate::win::sys_hwnd(window);
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) } == 0 {
+            return Err(PlatformError::invalid_input(
+                "flash_window",
+                "window handle is not a valid window",
+            ));
+        }
+        let info = FLASHWINFO {
+            cbSize: u32::try_from(std::mem::size_of::<FLASHWINFO>()).unwrap_or(u32::MAX),
+            hwnd,
+            dwFlags: flags,
+            uCount: options.count,
+            dwTimeout: 0,
+        };
+        // FlashWindowEx reports whether the window was active before the call
+        // rather than success/failure; failure is only possible with an invalid
+        // window, which was checked above.
+        unsafe {
+            FlashWindowEx(&info);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = options;
+        Err(PlatformError::unsupported("flash_window"))
+    }
+}
+
+/// Stops flashing a window previously started with [`flash_window`].
+pub fn stop_flash(window: WindowHandle) -> Result<(), PlatformError> {
+    validate_window("stop_flash", window)?;
+    flash_window(window, FlashOptions::stop())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorKind;
+
+    #[test]
+    fn notification_builder_sets_kind() {
+        let notification = Notification::new("Title", "Body").kind(NotificationKind::Warning);
+        assert_eq!(notification.title, "Title");
+        assert_eq!(notification.body, "Body");
+        assert_eq!(notification.kind, NotificationKind::Warning);
+        assert_eq!(Notification::new("a", "b").kind, NotificationKind::Info);
+    }
+
+    #[test]
+    fn flash_options_default_and_stop() {
+        let defaults = FlashOptions::default();
+        assert_eq!(defaults.count, 3);
+        assert!(defaults.flash_caption && defaults.flash_tray);
+        let stop = FlashOptions::stop();
+        assert_eq!(stop.count, 0);
+        assert!(!stop.until_focused);
+    }
+
+    #[test]
+    fn flash_window_rejects_null_handle() {
+        let error = flash_window(WindowHandle::from_raw(0), FlashOptions::default()).unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
+        let error = stop_flash(WindowHandle::from_raw(0)).unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn flash_window_reports_unsupported_off_windows() {
+        let error = flash_window(WindowHandle::from_raw(1), FlashOptions::default()).unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::Unsupported);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn flash_window_smoke() {
+        let window = crate::win::HiddenTestWindow::new().expect("hidden test window");
+        flash_window(
+            window.handle(),
+            FlashOptions {
+                count: 1,
+                ..FlashOptions::default()
+            },
+        )
+        .expect("FlashWindowEx");
+        stop_flash(window.handle()).expect("stop FlashWindowEx");
+    }
+}

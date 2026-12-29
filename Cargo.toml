@@ -27,6 +27,10 @@ quote = "1"
 proc-macro2 = "1"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
+accesskit = "0.24"
+accesskit_windows = "0.34"
+windows = { version = "0.62", default-features = false }
+windows-sys = { version = "0.61", default-features = false }
 
 trel = { version = "0.1.0", path = "crates/trel" }
 trel-core = { version = "0.1.0", path = "crates/trel-core" }

@@ -14,17 +14,22 @@
 > （3.1）、运行时可配置轻量历史（`SessionConfig`）、宿主事件批处理
 > （`Session::signal_batch`）与共享/缓存树契约（`App::view_shared`/`tree_arc`）、
 > HTML/native 共享契约一致性测试、Windows headless mock-platform CI 作业、
-> `trel-bench` 基准套件（含基线）、原生渲染器使用/迁移指南与 0.x 版本兼容策略已落地；
-> 6.4 的真实 GPU/软件光栅像素渲染仍缺；其余条目仍在推进。
+> `trel-bench` 基准套件（含基线）、原生渲染器使用/迁移指南与 0.x 版本兼容策略，
+> 以及 Windows 平台集成 crate `trel-platform-windows`（托盘/菜单、全局快捷键、
+> 单实例与激活转发、通知/闪烁/任务栏进度、DPI/深色标题栏/IME 定位辅助、HDROP
+> 路径辅助、语义树→AccessKit 映射与 Windows UIA 桥接，非 Windows 目标为可编译的
+> `Unsupported` 桩）已落地；6.4 的真实 GPU/软件光栅像素渲染仍缺；其余条目仍在推进。
 >
 > 为什么放在根目录：`.gitignore` 忽略了 `/docs/`，因此本清单放在仓库根目录；
 > 如需移到 `docs/` 需先调整 `.gitignore`。
 
 ## 仓库现状核对（相对早期草稿的修正）
 
-- **已确认（无原生层）**：当前唯一渲染后端是 `crates/trel-render-html`（`src/lib.rs` 自述
-  “It is not the GPU renderer — there is no font shaping or layout solver here”）；`Cargo.lock`
-  中没有 `gpui`/`winit`/`wgpu`/`accesskit`/`cosmic-text` 等窗口、GPU、文本或无障碍依赖。
+- **已确认（原生层仍为骨架）**：默认渲染后端仍是 `crates/trel-render-html`（`src/lib.rs` 自述
+  “It is not the GPU renderer — there is no font shaping or layout solver here”）；T0 原生后端
+  `crates/trel-render-gpui`（GPUI 0.3.0）与平台原语 `crates/trel-platform-windows`
+  （`accesskit`/`accesskit_windows`/`windows-sys`/`windows`）已进入工作区；仍没有独立接入的
+  `winit`/`wgpu`/`cosmic-text` 文本整形或 GPU 渲染管线，原生 PNG 快照流水线也未建立。
 - **已确认（模型基线）**：`Role` 共 94 个（`crates/trel-core/src/semantic.rs` 的 `Role::ALL`）；
   `NodeState` 现为 13 个字段（原 9 个持久字段 + 4 个可选瞬态语义镜像
   `hovered`/`pressed`/`dragging`/`drop_target`）、`Action` 现为 15 个封闭变体
@@ -106,12 +111,12 @@
 ## 5. Windows 与平台集成（P0 / P1，eros 是 Windows 优先）
 
 - [x] **Windows 会话/CLI 支持**：Unix 保留私有 Unix domain socket，Windows 使用仅绑定 `127.0.0.1` 的回环 TCP（端点写入临时 discovery 文件），保留每会话 token、超时、1 MiB 行上限与分块 restore 限制；已新增 `transport_roundtrip.rs` 与 `session_e2e.rs` 真实会话/CLI 端到端测试
-- [ ] **托盘图标、托盘菜单**（P0/P1）
-- [ ] **全局快捷键**（快记入口，P0）
-- [ ] **单实例**（P1）
-- [ ] **系统通知 / 闪烁 / 任务栏进度**（P1）
-- [ ] **Windows 细节**：微软雅黑回退（当前字体 token 栈未包含且无字体文件）、IME 候选窗位置、DPI 感知与缩放、OLE 拖放、深色标题栏、UI Automation/无障碍桥接（AccessKit 等）；当前 HTML 靠 ARIA 和浏览器拿到的无障碍能力，原生端需另接（P1/P2）
-- [ ] **多平台一致性**：macOS/Linux 后续（P2）
+- [x] **托盘图标、托盘菜单**：`trel-platform-windows` 的 `TrayIcon`/`TrayMenu` 已实现 `Shell_NotifyIconW` 增删改、`NIF_INFO` 托盘气泡、`TrackPopupMenuEx` 原生右键菜单、回调消息解码（`handle_message`）与消息队列轮询（`poll_events`/`poll_event`/`drain_events`）；菜单元数据校验（非零、16 位、唯一 id）与事件解码有跨平台测试，Windows 隐藏窗口冒烟覆盖添加/更新/删除/事件（无 Explorer 会话接受结构化失败）
+- [x] **全局快捷键**（快记入口，P0）：`Hotkey` 解析 `Ctrl+Shift+Space` 等规范（修饰键别名、F1–F24、Numpad、命名键、错误路径），`HotkeyManager` 使用 `RegisterHotKey`（带 `MOD_NOREPEAT`）/`UnregisterHotKey`，支持 `WM_HOTKEY` 回调解码与 `PeekMessageW` 轮询、结构化 Win32 错误与 Drop 自动注销；Windows 冒烟测试验证注册/重复注册失败/消息分发/注销
+- [x] **单实例**（P1）：`SingleInstance` 使用 `Local\Trel.SingleInstance.<name>` 命名互斥量与隐藏顶层窗口，二次启动经 `WM_COPYDATA` 转发激活载荷（≤32 KiB、有界队列、`SendMessageTimeoutW` 2s），Drop 销毁窗口并释放互斥量；名称/载荷校验与 Windows 互斥量/激活往返/RAII 重新获取测试已覆盖。边界：采用窗口消息而非命名管道转发，主实例需运行消息循环
+- [x] **系统通知 / 闪烁 / 任务栏进度**（P1）：`TrayIcon::show_notification` 提供 `NIF_INFO` 托盘气泡回退（标题/正文/级别/静默时段），`flash_window`/`stop_flash` 封装 `FlashWindowEx`，`TaskbarProgress` 通过 `ITaskbarList3` 设置状态与进度（COM 初始化/释放配对、Drop 清除进度）；Windows 冒烟测试覆盖闪烁、DPI 与任务栏 COM 生命周期
+- [~] **Windows 细节**：已完成 `trel-platform-windows` 内的 DPI 感知/窗口与系统 DPI/缩放、`DwmSetWindowAttribute` 深色标题栏（旧版属性回退）与标题颜色、IME 组合窗/候选窗定位辅助（IMM32）、`HDROP` 路径读取辅助，以及纯语义树→AccessKit 映射（全部 94 角色、状态/动作/数值/实时区域/可选边界）与基于 `accesskit_windows` 的 UIA 桥接（`WM_GETOBJECT`、树/焦点更新、动作回调映射）；微软雅黑回退已在主题/GPUI 字体栈中存在。**仍缺**：原生 OLE `IDropTarget`/`IDataObject` 注册（仅提供 `query_hdrop_paths` 边界）、TSF/IME 组合事件与候选窗完整集成（当前仅定位辅助）、打包字体文件、真实窗口的截图/无障碍端到端测试
+- [~] **多平台一致性**：macOS/Linux 后续（P2）；`trel-platform-windows` 现已在非 Windows 目标提供可编译且返回 `ErrorKind::Unsupported` 的 API 桩（解析/模型/AccessKit 映射保持跨平台），但尚无 macOS/Linux 原生平台实现
 
 ## 6. 测试、工具与工程化（P0/P1）
 

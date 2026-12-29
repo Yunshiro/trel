@@ -10,6 +10,7 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `crates/trel-theme` — 设计 token TOML 模型（完整自定义主题 / `extends = "light"` 部分覆盖与校验、每主题 `[dark.*]` 暗色覆盖、`[css]` 自定义变量与 `[component.<key>]` 安全组件覆盖）、Geist Light/dark token 与 `:root` CSS 变量
   - `crates/trel-render-html` — 语义树 → 自包含 HTML/CSS 渲染器（URL allowlist、交互脚本）；`examples/gallery.rs` 生成画廊与预览
   - `crates/trel-render-gpui` — 实验性 T0 原生 GPUI 渲染器（GPUI 0.3.0）：主题 token 桥接、CJK 字体回退、32 个核心 Role 原生渲染与通用回退、只读输入/占位图片与图标、`examples/hello.rs`、GPUI mock-platform 布局与点击测试；依赖图需要 Rust 1.89+，不参与 1.85 MSRV 检查
+  - `crates/trel-platform-windows` — 独立 Windows 平台集成原语 crate：托盘图标/菜单、全局快捷键、单实例（命名互斥量 + 窗口消息激活转发）、托盘气泡/窗口闪烁/任务栏进度、DPI/深色标题栏/IME 定位、HDROP 路径辅助、语义树→AccessKit 映射与 Windows UIA 桥接；`cfg(windows)` 实现，非 Windows 目标可编译并返回 `ErrorKind::Unsupported`
   - `crates/trel-contract-tests` — HTML/native 共享契约一致性集成测试（94 个 Role 的 schema/dispatch/fallback、`Role::ALL` 覆盖、主题 token 在 `trel-theme` → HTML CSS 变量 → GPUI `ResolvedTheme` 的 light/dark 一致性）；依赖 `trel-render-gpui`，需要 Rust 1.89+
   - `crates/trel-bench` — 可运行 `std::time` 基准套件二进制 `trel-bench`（启动/上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐、GPUI mock-platform 帧绘制）；依赖 `trel-render-gpui`，需要 Rust 1.89+
   - `crates/trel-spec` — `app.toml` 解析、校验诊断（`TREL-SPEC-*`）与 `explain` 规则
@@ -35,7 +36,7 @@ sh scripts/check.sh                    # 统一完整检查：fmt + clippy + 全
 cargo fetch --locked                   # 按 Cargo.lock 拉取依赖（构建/测试也会自动拉取）
 
 # 单独运行各项检查
-cargo fmt -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros -p trel-cli -p trel-contract-tests -p trel-bench -- --check
+cargo fmt -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-platform-windows -p trel-spec -p trel-codegen -p trel-runtime -p trel-test -p trel-proto -p trel-macros -p trel-cli -p trel-contract-tests -p trel-bench -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --all-targets
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
@@ -56,6 +57,7 @@ cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 BE
 - MSRV（Rust 1.85）与 `trel new` 脚手架 e2e 目前只在 CI 对应 job 运行；本地未安装 1.85 工具链时可跳过 MSRV（`trel-render-gpui` 依赖 GPUI 0.3.0，需 Rust 1.89+；`trel-contract-tests` 与 `trel-bench` 依赖它，MSRV job 用 `--exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench` 跳过）。
 - 原生 GPUI 渲染 T0 验证：`cargo test -p trel-render-gpui --locked` 与 `cargo test -p trel-contract-tests --locked`；Windows CI 另有 `native-render-windows` 作业运行 mock-platform 测试、契约一致性测试与 `trel-bench --quick --only native` 冒烟。该作业不创建 GPU 设备或真实窗口，只做 headless mock-platform 布局/绘制记录；在 Windows 上没有 PNG 像素快照（GPUI 0.3.0 不提供 `PlatformHeadlessRenderer`），不要宣称真实 GPU 像素渲染。
 - 基准：`cargo run -p trel-bench --release --`（可选 `--quick` / `--large` / `--only <子串>`），基线见 `BENCHMARKS.md`；基准不纳入默认 `cargo test`。
+- Windows 平台原语验证：`cargo test -p trel-platform-windows --locked`，以及 `cargo check -p trel-platform-windows --target x86_64-unknown-linux-gnu --all-targets --locked` 验证非 Windows 的 `Unsupported` 桩可编译。
 
 ## 约定与非目标
 
@@ -66,7 +68,7 @@ cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 BE
 - `Cargo.lock` 仅在 manifest 变更时更新；所有检查命令使用 `--locked`。
 - 生成代码必须可读且 clippy-clean；Windows 上注意 CRLF/LF 归一化（漂移检查、语义快照与规格测试已处理）。Windows 上静态与会话 CLI 命令均可用：会话协议在 Unix 使用用户私有 Unix domain socket，在 Windows 使用仅绑定 `127.0.0.1` 的回环 TCP 与临时端点 discovery 文件；两平台都保留每会话 token 鉴权、1 MiB 请求行、30 秒超时与分批恢复上限。
 - 高风险路径统一列在 `REVIEW.md`。
-- 非目标/已知边界：0.x 默认仍交付语义树 → HTML/CSS 预览层；`trel-render-gpui` 仅是独立的实验性 T0 原生 GPUI 渲染骨架（32 个核心 Role、只读输入、占位图片/文本字形图标、mock-platform 测试、依赖需 Rust 1.89+），不做完整原生文本编辑/文本整形引擎与 PNG 黄金截图流水线；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 仅接受 `memory`（未接 SQLite），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
+- 非目标/已知边界：0.x 默认仍交付语义树 → HTML/CSS 预览层；`trel-render-gpui` 仅是独立的实验性 T0 原生 GPUI 渲染骨架（32 个核心 Role、只读输入、占位图片/文本字形图标、mock-platform 测试、依赖需 Rust 1.89+），不做完整原生文本编辑/文本整形引擎与 PNG 黄金截图流水线；`trel-platform-windows` 不实现原生 OLE `IDropTarget`（仅提供 `query_hdrop_paths`）、WinRT toast 激活或命名管道单实例转发，且无 macOS/Linux 原生实现（非 Windows 目标仅提供返回 `Unsupported` 的可编译桩）；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 仅接受 `memory`（未接 SQLite），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
 
 ## Lightweight workflow
 
