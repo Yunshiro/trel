@@ -27,6 +27,8 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | 单元测试 | 各 crate `src/` 内 `#[cfg(test)]` | 解析、布局/渲染片段、运行时策略、脚手架模板 |
 | 角色 schema 与构建器 | `crates/trel-core/tests/schema_consistency.rs`、`crates/trel-core/tests/model_extensions.rs` | 94 个 `Role` schema 完整性、token 约束边界、数值 `value` 语义范围边界（Progress/Scrollbar/Pagination/Grid/Padding/Scroll/Rating/Slider/NumberInput/Carousel）、`parse_props`/`validate_props` 诊断、`validate_tree_props`、全部 typed builders；`model_extensions.rs` 覆盖 `NodeState` 瞬态字段（`hovered`/`pressed`/`dragging`/`drop_target`）与 `Action` 新增变体（`hover`/`resize`/`scroll`/`close`/`window-event`/`compose-text`）的旧 JSON 兼容、序列化往返、`needs_arg`、构建器辅助方法、角色 schema 接受/拒绝诊断与树级校验 |
 | 编译后的 typed props | `crates/trel-core/tests/compiled_props.rs` | `CompiledProps` 的 typed 访问器/默认值/约束钳制与角色视图（Grid/Padding/Wrap/Scroll/Alignment/Tooltip/Table/ColumnHeader/Row/TextInput/Slider/NumberInput/DatePicker）、非法 token 诊断与 `compile_props_checked`、旧 `Node` 构造/serde/`parse_props` 兼容、构建器编译结果；对全部 94 个 Role 与固定种子随机 description 逐一比对 `CompiledProps` 与 `parse_description`/`ParsedProps` 的 flags/props/raw 访问器/诊断/free_text 及 serde 往返 |
+| 增量语义树补丁 | `crates/trel-core/tests/tree_patch.rs` | `TreePatch`/`NodePatch`/`NodeLocation`/`NodeFields` 的字段/状态更新、插入/删除/重排/跨父移动/根替换、serde 往返、确定性 diff、原子失败（更新型校验先于写入、结构性在克隆上校验）、缺失/重复 id、越界索引、环路、非法顺序、根不匹配、操作数/负载节点数/深度上限与结构化 `PatchError`；固定种子随机树变异 80 轮 `apply_patch(tree, diff_patch(tree, next)) == next` 往返；数千节点单行更新补丁操作数/字节数保持极小且反复应用正确（另有 `--ignored` 计时基准） |
+| 运行时补丁与增量视图 | `crates/trel-runtime/tests/runtime_patch_tests.rs` | `Session::tree_patch_since(rev)`/`last_patch()` 在 intent、结构变化、signal/`signal_batch`、undo/redo、检查点恢复后与 `tree_at` 快照 diff 一致且可重建当前树；`snapshot_history` 禁用/淘汰时与 `observe` 一致的 `validation/invalid` 边界；`App::view_patch` 命中时不再调用 `view()`、无法表示时回退完整视图、非法补丁安全回退；taint/undo/redo/检查点形状与确定性 hash 不变 |
 | 标识符/参数边界与模糊 | `crates/trel-core/tests/id_boundaries.rs` | `Uuid`/`Date` 严格解析、固定种子随机输入不 panic、`params` 任意 JSON |
 | 主题解析模糊 | `crates/trel-theme/tests/theme_fuzz.rs` | 随机/畸形 TOML 与结构化 token/扩展段（`[css]`/`[dark.css]`/`[component.*]`/`[dark.component.*]`/`[dark.*]`）文档不 panic；接受主题的全部输出 API（`:root`/暗色/媒体查询/scoped/组件 CSS）不得注入声明、未闭合引号括号或资源加载函数；失败结果诊断非空；另含合法扩展段输出与分隔符回归测试 |
 | 规格解析模糊 | `crates/trel-spec/tests/spec_fuzz.rs` | `parse_str` 随机/变异 TOML 不 panic、诊断结构完整、`FieldType`/theme 路径边界 |
@@ -45,7 +47,7 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | 会话传输与 CLI 会话 e2e | `crates/trel-proto/tests/transport_roundtrip.rs`、`crates/trel-cli/tests/session_e2e.rs` | 跨平台（含 Windows 回环 TCP）真实会话服务器连接发现与清理、token 鉴权、`describe`/`invoke`/`observe`/`signal`/`checkpoint`/`restore`（含分块）/`undo`/`redo`/shutdown，以及 CLI 子进程的会话命令、`preview --serve` 安全头/token 拒绝与 `trel stop` pid 兜底终止 |
 | 预览安全纯函数 | `crates/trel-cli/src/main.rs` 内 `preview_security_tests` | 跨平台（含 Windows）验证 `Host`/`Origin`/token 常量时间比较、HTML 转义、HTTP 请求头解析、`Content-Type` 与 `Content-Length` 边界 |
 | 示例应用 | `examples/tasks/tests/` | 手写流程、生成测试与语义快照、HTML 预览断言 |
-| 性能与规模 | `crates/trel-runtime/tests/runtime_perf.rs`、`crates/trel-bench` | 大树 diff/observe/undo 正确性；非忽略测试用 `view_calls` 计数证明批处理相对逐条 `signal` 只做一次整树提交，以及轻量配置裁剪历史；`runtime_perf` 的忽略基准用 `cargo test -p trel-runtime --test runtime_perf -- --ignored --nocapture` 手动运行；`trel-bench` 覆盖启动/GPUI 上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐与 GPUI mock-platform 帧绘制（`cargo run -p trel-bench --release -- --quick`），口径与基线见 `BENCHMARKS.md` |
+| 性能与规模 | `crates/trel-runtime/tests/runtime_perf.rs`、`crates/trel-core/tests/tree_patch.rs`、`crates/trel-bench` | 大树 diff/observe/undo 正确性；非忽略测试用 `view_calls` 计数证明批处理相对逐条 `signal` 只做一次整树提交，以及轻量配置裁剪历史；`tree_patch.rs` 验证数千节点树单行更新只产生少量更新操作且补丁字节数远小于整树，并循环应用补丁保持正确；忽略计时基准分别用 `cargo test -p trel-runtime --test runtime_perf -- --ignored --nocapture` 与 `cargo test -p trel-core --test tree_patch -- --ignored --nocapture` 手动运行；`trel-bench` 覆盖启动/GPUI 上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐与 GPUI mock-platform 帧绘制（`cargo run -p trel-bench --release -- --quick`），口径与基线见 `BENCHMARKS.md` |
 
 ## 单独运行
 
@@ -59,7 +61,8 @@ cargo check -p trel-platform-windows --target x86_64-unknown-linux-gnu --all-tar
 cargo run -p trel-bench --release -- --quick
 cargo test -p trel-cli --test cli_e2e --locked
 cargo test -p trel-runtime --test runtime_invariants --locked
-cargo test -p trel-runtime --test runtime_config_tests --test runtime_batch_tests --locked
+cargo test -p trel-runtime --test runtime_config_tests --test runtime_batch_tests --test runtime_patch_tests --locked
+cargo test -p trel-core --test tree_patch --locked
 cargo test -p trel-spec --test spec_fuzz --locked
 cargo test -p trel-theme --test theme_fuzz --locked
 cargo test -p trel-core --test schema_consistency --test id_boundaries --test model_extensions --test compiled_props --locked

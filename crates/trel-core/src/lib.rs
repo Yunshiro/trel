@@ -9,6 +9,7 @@ pub mod id;
 pub mod intent;
 pub mod outcome;
 pub mod params;
+pub mod patch;
 pub mod props;
 pub mod semantic;
 
@@ -19,6 +20,10 @@ pub use error::UserError;
 pub use id::{Actor, Date, Uuid};
 pub use intent::{Confirm, IntentSpec, Risk};
 pub use outcome::TransitionOutcome;
+pub use patch::{
+    NodeFields, NodeLocation, NodePatch, PatchError, PatchErrorKind, TreePatch, MAX_PATCH_DEPTH,
+    MAX_PATCH_NODES, MAX_PATCH_OPS,
+};
 pub use props::*;
 pub use semantic::{Node, NodeState, Origin, Role, SemanticTree, Source, Trust};
 

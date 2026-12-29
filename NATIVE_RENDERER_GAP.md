@@ -14,8 +14,10 @@
 > Windows 回环 TCP 会话传输、RichText 结构化 Markdown 模型（含近似代码语法高亮、
 > `MarkdownStream` 增量流式 delta 与 reasoning/tool_call/file_patch `<details>` 聊天折叠块）、
 > `trel-core` 瞬态交互状态/Action 扩展与 `CompiledProps` typed/compiled props 层
-> （3.1）、运行时可配置轻量历史（`SessionConfig`）、宿主事件批处理
-> （`Session::signal_batch`）与共享/缓存树契约（`App::view_shared`/`tree_arc`）、
+> （3.1）、按稳定 `Node.id` 的增量语义树补丁协议
+> （`TreePatch`/`NodePatch`/`diff_patch`/`apply_patch`）与运行时可选
+> `App::view_patch`/`Session::tree_patch_since`、运行时可配置轻量历史（`SessionConfig`）、
+> 宿主事件批处理（`Session::signal_batch`）与共享/缓存树契约（`App::view_shared`/`tree_arc`）、
 > HTML/native 共享契约一致性测试、Windows headless mock-platform CI 作业、
 > `trel-bench` 基准套件（含基线）、原生渲染器使用/迁移指南与 0.x 版本兼容策略，
 > 以及 Windows 平台集成 crate `trel-platform-windows`（托盘/菜单、全局快捷键、
@@ -59,8 +61,11 @@
 - **修正（热路径已有部分优化）**：快照使用 `Arc<SemanticTree>` 共享、逐字段节点 diff、
   流式 hash/令牌估算与可配置轻量历史（`SessionConfig`；可禁用快照历史/日志/undo），信号
   回滚快照仅在发出 `Effect::Signal` 时采集，`App::view_shared` 可复用缓存树并在同一 `Arc`
-  时跳过整树 diff；但默认每次 transition 仍全量调用 `App::snapshot/state`（及无缓存时的
-  `view`），通用增量树构建尚未实现。
+  时跳过整树 diff；新增按稳定 id 的 `TreePatch`/`NodePatch` 补丁协议与可选
+  `App::view_patch`（命中时只按路径应用补丁，`UpdateFields`/`UpdateState` 不克隆整树）及
+  `Session::tree_patch_since`/`last_patch` 懒查询（不写日志/检查点）；但默认每次 transition
+  仍全量调用 `App::snapshot/state`（及未返回补丁时的 `view`），生成代码未自动产出增量视图，
+  通用增量树构建尚未实现。
 - **修正（字体现状）**：`trel-theme` 的 `font` token 只是 CSS 回退栈
   （`'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif` /
   mono 栈），仓库内没有任何 `.woff/.woff2/.ttf/.otf` 文件；GPUI 渲染器在 `text.rs` 追加
@@ -104,14 +109,14 @@
 - [x] **交互状态补全**：`NodeState` 在原有 9 个持久字段外新增 `hovered`/`pressed`/`dragging`/`drop_target` 四个可选瞬态语义镜像（`#[serde(default, skip_serializing_if = "is_false")]`，默认 `false`，旧 JSON 兼容；`StateField` 扩充到 13 个并按角色 schema 声明，如 Row/ListItem/Card 支持 `dragging`/`drop_target`、Upload 支持 `drop_target`、Scrollbar/Slider 支持 `dragging`）。约定：宿主/测试/Agent 需要断言或驱动瞬态时显式写入语义树（参与 schema 校验与 JSON 序列化）；渲染器纯视觉 hover/press 反馈可保留为本地状态（CSS `:hover`/`:active`、GPUI hover 样式）不回写树；当前 HTML/GPUI 渲染器尚未消费这些字段
 - [~] **事件与 Action 扩展**：`Action` 仍是封闭 `Copy` 枚举（保持旧 9 个变体名、顺序与单字符串参数协议），已新增 `Hover`/`Resize`/`Scroll`/`Close`/`WindowEvent`/`ComposeText` 到 15 个变体，更新 `as_str`/`parse`/`ALL`/`needs_arg`、角色 schema action 列表、`trel catalog actions`/`trel explain input/missing-arg`/内嵌文档，并新增核心模型测试；核心只校验动作种类与参数存在，HTML 预览只为已实现交互输出 JS hook。**仍未完成**：结构化多参数拖拽载荷（`Drag` 继续使用单字符串载荷，源/目标/落点索引等字段留待后续设计）与宿主窗口事件/异步事件队列（`HostEvent` 仍只有 `TimerFired`/`Signal`，未引入异步运行时；`Action::WindowEvent` 只是语义动作，不等同于宿主事件入口）
 - [~] **富文本/聊天内容模型**：公开结构化 Markdown 模型（`trel_render_html::markdown`：标题 1–6、嵌套有序/无序列表、引用、围栏代码块 + 复制按钮、对齐表格、分隔线、强调/粗体/删除线/行内代码/安全链接，容错未闭合流式输入）已补齐 HTML/模型侧缺口：近似无依赖语法高亮（`trel_render_html::highlight`，rust/json/js/ts/python/bash/toml/html/css/diff，固定 light/dark 色板与 `trel-tok-*` class）、`MarkdownStream::feed` 块级增量流式游标与 `MarkdownDelta`/`diff`/`patch`/`stable_hash`、以及 `ChatBlock` 聊天块（`reasoning`/`tool_call`/`file_patch` 围栏扩展、可选 `status=running|done|error`/`open`/标签属性，HTML 用转义后的 `<details>` 折叠并按 diff 行渲染补丁）。**仍缺**：原生 GPUI 对 Markdown 高亮/流式 delta/聊天折叠块的实际消费与相应 Role/子节点语义协议（HTML 预览侧已完成；暂无原生渲染折叠交互与聊天块角色）
-- [~] **列表项的稳定 key 与增量更新契约**：`Node.id` 与运行时 diff 已有；新增可选 `App::view_shared() -> Option<Arc<SemanticTree>>` 共享/缓存树契约与 `Session::tree_arc()` / `tree_at_arc()`（复用同一 `Arc` 可跳过整树 diff），但默认仍由 `App::view()` 返回完整 `SemanticTree`，尚无按 node id 局部 patch/增量实体更新协议
-- [~] **视图性能模型**：`Node` 默认 `view()` 仍整树重建（`label/value/description` 都是 `String`）；运行时已有 `Arc` 树快照、逐字段 diff、流式 hash/令牌估算、可选 `view_shared` 缓存复用、`SessionConfig` 轻量历史与 `signal_batch` 合并提交，但长会话几千条消息 + token 级流式更新所需的局部化构建/通用增量视图仍缺（当前安全子集是应用自管缓存树 + 运行时共享 `Arc`）
+- [x] **列表项的稳定 key 与增量更新契约**：`Node.id` 稳定 key、运行时 diff 与可选 `App::view_shared() -> Option<Arc<SemanticTree>>` 共享/缓存树契约（配合 `Session::tree_arc()` / `tree_at_arc()`，复用同一 `Arc` 可跳过整树 diff）已有；新增 `trel-core` 按稳定 id 的增量补丁协议（`TreePatch`/`NodePatch`/`NodeLocation`，支持 `Insert`/`Remove`/`Replace`/`UpdateFields`/`UpdateState`/`SetChildren`/`Reorder`/`Move`，`SemanticTree::diff_patch`/`apply_patch`/`apply_patch_to` 提供确定性 preorder 操作、路径+id 校验、原子失败与操作/负载/深度上限），以及运行时可选 `App::view_patch()`（`ViewPatch` 契约，补丁被拒绝时回退完整视图）与 `Session::tree_patch_since(rev)`/`last_patch()` 懒查询（基于现有快照，不改变 observe/检查点/undo 语义）。默认 `App::view()` 仍可整树重建，生成代码与 `examples/tasks` 尚未切换到 `view_patch`
+- [~] **视图性能模型**：`Node` 默认 `view()` 仍整树重建（`label/value/description` 都是 `String`）；运行时已有 `Arc` 树快照、逐字段 diff、流式 hash/令牌估算、可选 `view_shared` 缓存复用、`SessionConfig` 轻量历史与 `signal_batch` 合并提交，并新增按路径寻址的增量补丁（单行更新补丁只含少量 `UpdateFields`/`UpdateState`，应用为 `O(补丁操作数 × 路径深度)` 且不克隆整树）、可选 `App::view_patch` 与 `Session::tree_patch_since`/`last_patch`；但默认视图仍整树构建、默认每步仍整树 diff，生成代码未自动产出增量视图，长会话几千条消息 + token 级流式更新所需的通用局部化构建/通用增量视图仍缺（当前安全子集是应用自管缓存树或手写 `view_patch` + 运行时共享 `Arc`）
 
 ## 4. 运行时/异步集成（P1，若只用 Trel 当视图层可绕过）
 
 - [x] **异步与外部事件入口**：`Effect` 仍只有 Notify/Timer/Signal（`HostEvent` 只有 TimerFired/Signal），`App` 是同步纯状态机；除 `Session::signal` / RPC `signal` / `trel signal` 与 `Effect::Signal` 同步回灌外，运行契约已明确为「Trel 只管视图与同步交互，异步状态由宿主提供」：宿主持有异步 I/O/后台任务，通过 `Session::signal_batch`（及 `signal`）把外部结果注入确定性会话，不内置异步 effect 或后台任务队列
 - [x] **流式 delta 的更新节流与批处理**：`Session::signal_batch(events)`（`SignalEvent`，1..=256 条/批，RPC `signal_batch`）按序交付宿主事件，整批只做一次 rev/`view()`/树 diff/快照/state hash 提交并记录单条 `CommandRecord::SignalBatch`；反馈信号整批合计上限 64 跳，失败原子回滚，单条 `signal` 语义不变。节流窗口与合批时机由宿主决定（确定性虚拟时钟下不引入自动定时节流）；token 级流式更新可通过该 API 把多条 delta 合并为单次提交
-- [~] **撤销/检查点/日志开销**：已有 `Arc` 共享、逐字段 diff、`checkpoint --compact`（省略旧树快照）与有界历史（默认 undo/redo 64、日志 10,000、树快照 256）；新增 `SessionConfig` 可配置/禁用快照历史、日志与 undo/redo（`lightweight` 预设 + 默认兼容，检查点按配置校验/裁剪），`observe(None)` 改用每步缓存树 delta 不依赖历史快照，信号回滚快照仅在发出 `Effect::Signal` 时采集，`view_shared` 复用同一 `Arc` 时跳过整树 diff；但默认每步仍全量 `App::snapshot`/`state` hash，未缓存时仍整树 `view`/diff，通用增量树构建仍未完成
+- [~] **撤销/检查点/日志开销**：已有 `Arc` 共享、逐字段 diff、`checkpoint --compact`（省略旧树快照）与有界历史（默认 undo/redo 64、日志 10,000、树快照 256）；新增 `SessionConfig` 可配置/禁用快照历史、日志与 undo/redo（`lightweight` 预设 + 默认兼容，检查点按配置校验/裁剪），`observe(None)` 改用每步缓存树 delta 不依赖历史快照，信号回滚快照仅在发出 `Effect::Signal` 时采集，`view_shared` 复用同一 `Arc` 时跳过整树 diff；新增 `App::view_patch` 可选增量视图（命中时按补丁构造新树，避免整树 `view()` 重建）与 `Session::tree_patch_since(rev)`/`last_patch()` 懒计算补丁（从现有快照派生，不写入日志/检查点，也不增加默认热路径开销）；但默认每步仍全量 `App::snapshot`/`state` hash，未提供补丁时仍整树 `view`/diff，通用增量树构建仍未完成
 - [ ] **存储**：`app.store` 只有 memory，没有 SQLite；生成器只支持单 table 屏 + 单 form 对话框，eros 不会用生成器，但作为通用库这部分仍是缺口（可低优先级）
 
 ## 5. Windows 与平台集成（P0 / P1，eros 是 Windows 优先）

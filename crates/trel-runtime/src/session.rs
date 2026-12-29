@@ -12,8 +12,8 @@ use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use trel_core::{
-    Action, Actor, Confirm, Effect, HostEvent, IntentSpec, Node, Role, SemanticTree, Trust,
-    UserError,
+    Action, Actor, Confirm, Effect, HostEvent, IntentSpec, Node, Role, SemanticTree, TreePatch,
+    Trust, UserError,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -667,6 +667,46 @@ impl<A: App> Session<A> {
             .map(|(_, tree)| Arc::clone(tree))
     }
 
+    /// Deterministic incremental patch from the retained tree snapshot at `rev` to the
+    /// current committed tree. Computed lazily from existing snapshots (no per-step
+    /// patch is stored on the hot path or in checkpoints); revisions evicted from
+    /// `snapshot_history` fail with `validation/invalid` exactly like `observe(Some(rev))`.
+    /// For `rev == self.rev()` this returns an empty patch.
+    pub fn tree_patch_since(&self, rev: u64) -> Result<TreePatch, UserError> {
+        if rev > self.rev {
+            return Err(UserError::invalid(format!(
+                "since rev {rev} is ahead of current rev {}",
+                self.rev
+            )));
+        }
+        if rev == self.rev {
+            return Ok(TreePatch::empty(self.last_tree.root.id.clone()));
+        }
+        let snapshot = self
+            .snapshots
+            .iter()
+            .find(|(r, _)| *r == rev)
+            .map(|(_, tree)| tree.as_ref())
+            .ok_or_else(|| {
+                let cap = self.config.effective_snapshot_cap();
+                UserError::invalid(format!(
+                    "snapshot for rev {rev} is no longer retained (history keeps at most {cap} revisions)"
+                ))
+            })?;
+        Ok(snapshot.diff_patch(&self.last_tree))
+    }
+
+    /// Incremental patch from the immediately previous committed revision to the current
+    /// one (empty at rev 0). Equivalent to `tree_patch_since(self.rev().saturating_sub(1))`
+    /// for rev > 0; requires the previous snapshot to still be retained (with
+    /// `snapshot_history = 0` only `tree_patch_since(self.rev())` is available).
+    pub fn last_patch(&self) -> Result<TreePatch, UserError> {
+        if self.rev == 0 {
+            return Ok(TreePatch::empty(self.last_tree.root.id.clone()));
+        }
+        self.tree_patch_since(self.rev - 1)
+    }
+
     pub fn tree_json(&self) -> Value {
         self.last_tree.to_json()
     }
@@ -942,7 +982,7 @@ impl<A: App> Session<A> {
         }
 
         self.rev += 1;
-        let new_tree = shared_view(&self.app);
+        let new_tree = next_shared_view(&self.app, &self.last_tree);
         let tree_delta = shared_tree_diff(&self.last_tree, &new_tree);
         let delta = merge_delta(tree_delta.clone(), outcome.delta);
         self.last_tree = Arc::clone(&new_tree);
@@ -1348,7 +1388,7 @@ impl<A: App> Session<A> {
                 }
             }
 
-            let new_tree = shared_view(&self.app);
+            let new_tree = next_shared_view(&self.app, &self.last_tree);
             let tree_delta = shared_tree_diff(&self.last_tree, &new_tree);
             let delta = merge_delta(tree_delta.clone(), domain_delta);
             self.rev += 1;
@@ -1414,7 +1454,7 @@ impl<A: App> Session<A> {
             trim_frames(&mut self.redo_stack, self.config.undo_depth);
         }
         self.rev += 1;
-        let new_tree = shared_view(&self.app);
+        let new_tree = next_shared_view(&self.app, &self.last_tree);
         let tree_delta = shared_tree_diff(&self.last_tree, &new_tree);
         let delta = merge_delta(tree_delta.clone(), None);
         self.last_tree = Arc::clone(&new_tree);
@@ -1465,7 +1505,7 @@ impl<A: App> Session<A> {
             trim_frames(&mut self.undo_stack, self.config.undo_depth);
         }
         self.rev += 1;
-        let new_tree = shared_view(&self.app);
+        let new_tree = next_shared_view(&self.app, &self.last_tree);
         let tree_delta = shared_tree_diff(&self.last_tree, &new_tree);
         let delta = merge_delta(tree_delta.clone(), None);
         self.last_tree = Arc::clone(&new_tree);
@@ -1852,6 +1892,9 @@ impl<A: App> Session<A> {
                     "actual": final_hash,
                 })));
             }
+            // Checkpoint validation always compares against the full view contract; an
+            // app's incremental `view_patch` may assume a previous tree from its own
+            // timeline and this restore can originate from another session.
             let tree = shared_view(&self.app);
             let stored_tree = &checkpoint
                 .snapshots
@@ -2484,6 +2527,18 @@ fn shared_view<A: App>(app: &A) -> Arc<SemanticTree> {
         Some(tree) => tree,
         None => Arc::new(app.view()),
     }
+}
+
+/// Produces the next committed tree. The optional incremental `App::view_patch`
+/// contract is tried first against the previous committed tree; rejected/invalid
+/// patches fall back to the shared/full view contract so behavior stays safe.
+fn next_shared_view<A: App>(app: &A, previous: &SemanticTree) -> Arc<SemanticTree> {
+    if let Some(patch) = app.view_patch(previous) {
+        if let Ok(tree) = previous.apply_patch_to(&patch) {
+            return Arc::new(tree);
+        }
+    }
+    shared_view(app)
 }
 
 /// Diffs two shared tree snapshots. Reusing the same `Arc` (for example from an app's

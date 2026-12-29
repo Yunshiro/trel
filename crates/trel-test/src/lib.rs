@@ -4,7 +4,7 @@
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
-use trel_core::{validate_tree_props, Action, Actor, PropIssue, UserError};
+use trel_core::{validate_tree_props, Action, Actor, PropIssue, TreePatch, UserError};
 use trel_runtime::{
     App, AppInit, EffectRecord, LogEntry, NodeCheck, Session, SessionConfig, SignalEvent,
 };
@@ -260,6 +260,16 @@ impl TestApp {
 
     pub fn node_exists(&self, id: &str) -> bool {
         self.session.tree().find(id).is_some()
+    }
+
+    /// Incremental semantic-tree patch from a retained revision to the current tree.
+    pub fn tree_patch_since(&self, rev: u64) -> Result<TreePatch, UserError> {
+        self.session.tree_patch_since(rev)
+    }
+
+    /// Incremental semantic-tree patch from the previous committed revision to the current one.
+    pub fn last_patch(&self) -> Result<TreePatch, UserError> {
+        self.session.last_patch()
     }
 
     pub fn last_effects(&self) -> Vec<EffectRecord> {

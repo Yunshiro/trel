@@ -119,6 +119,32 @@ All notable changes to this project are documented in this file.
   `App::view()` behavior is unchanged. Added config/batch/checkpoint/tamper and
   deterministic view-call-count scale tests (`runtime_config_tests.rs`,
   `runtime_batch_tests.rs`, extended `runtime_perf.rs` benchmarks).
+- Stable-key incremental semantic tree patches: `trel-core` adds `TreePatch` /
+  `NodePatch` / `NodeLocation` / `NodeFields` / `PatchError` / `PatchErrorKind`,
+  addressing nodes by an explicit path plus expected stable `Node.id`. `NodePatch` supports `Insert`, `Remove`, `Replace`, `UpdateFields`,
+  `UpdateState`, `SetChildren`, `Reorder` and `Move`; `SemanticTree::diff_patch`
+  emits deterministic preorder patches (field/state updates, inserts/removes/
+  reorders, cross-parent moves, root replacement when the root id changes),
+  `SemanticTree::apply_patch` applies atomically (update-only patches validate and
+  walk paths directly in `O(ops * depth)` without cloning the tree; structural
+  patches validate on a working copy) and `apply_patch_to` returns a patched copy.
+  Patch limits (`MAX_PATCH_OPS` / `MAX_PATCH_NODES` / `MAX_PATCH_DEPTH`) and
+  structured errors reject missing/duplicate ids, out-of-range indices, cycles,
+  invalid reorders, root mismatch and malformed/oversized payloads; all patch
+  types are serde round-trippable. `Session::tree_patch_since(rev)` and
+  `Session::last_patch()` lazily derive patches from retained snapshots (no hot
+  path or checkpoint format change, same `validation/invalid` history errors as
+  `observe`), and `TestApp` exposes the same helpers. `App::view_patch(&self,
+  previous) -> Option<TreePatch>` is an optional `ViewPatch` contract: the runtime
+  applies a returned patch to the previous committed tree and safely falls back to
+  `view_shared()`/`view()` if the patch is rejected; launch and checkpoint
+  validation still use the full view. Default `App::view()`/`snapshot()`/`state()`
+  behavior is unchanged (still full-tree/full-state by default). Added
+  `crates/trel-core/tests/tree_patch.rs` (round-trips, randomized mutations,
+  malicious/atomic/limit tests, 4000-row single-row patch scale check) and
+  `crates/trel-runtime/tests/runtime_patch_tests.rs` (patch queries across
+  intents/signals/batches/undo/redo/checkpoints/history limits, `view_patch`
+  hit/fallback/blocked-patch behavior, taint and deterministic hash invariants).
 - Structured RichText Markdown: public `trel_render_html::markdown` model
   (`MarkdownDocument`, `Block`, `Inline`, list/table/alignment types) with
   `MarkdownDocument::parse` / `render_html`, `render_markdown_html` and

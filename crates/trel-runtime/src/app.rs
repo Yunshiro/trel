@@ -1,7 +1,9 @@
 use crate::rng::Ctx;
 use serde_json::Value;
 use std::sync::Arc;
-use trel_core::{Action, HostEvent, IntentSpec, SemanticTree, TransitionOutcome, UserError};
+use trel_core::{
+    Action, HostEvent, IntentSpec, SemanticTree, TransitionOutcome, TreePatch, UserError,
+};
 
 /// The contract generated code fulfils for the runtime.
 ///
@@ -19,6 +21,21 @@ pub trait App: 'static {
     /// This is a non-breaking contract: apps that rebuild only changed subtrees or reuse a
     /// cached tree can opt in, while generated and existing apps need no changes.
     fn view_shared(&self) -> Option<Arc<SemanticTree>> {
+        None
+    }
+    /// Optional incremental view hook (`ViewPatch` contract). Return `Some(patch)` to
+    /// transform the runtime's previous committed semantic tree into the current view.
+    /// The runtime applies the patch with [`SemanticTree::apply_patch`] (bounded,
+    /// validated, atomic); if the patch is rejected it falls back to [`App::view_shared`]
+    /// / [`App::view`]. Returning `None` (the default) keeps the existing behavior.
+    ///
+    /// This is additive and non-breaking: apps that only update a few nodes can return
+    /// an `UpdateFields`/`UpdateState` patch (for example one changed row) without
+    /// rebuilding the whole tree, while all existing/generated apps need no changes.
+    /// The returned tree must faithfully reflect the current state, exactly like `view`;
+    /// return `None` when the current state cannot be expressed as a patch of `previous`.
+    /// Launch and checkpoint validation still use the full `view_shared()`/`view()` path.
+    fn view_patch(&self, _previous: &SemanticTree) -> Option<TreePatch> {
         None
     }
     /// Compact, fixed-shape summary used by `describe`.
@@ -65,6 +82,10 @@ impl App for Box<dyn App> {
 
     fn view_shared(&self) -> Option<Arc<SemanticTree>> {
         (**self).view_shared()
+    }
+
+    fn view_patch(&self, previous: &SemanticTree) -> Option<TreePatch> {
+        (**self).view_patch(previous)
     }
 
     fn describe(&self) -> Value {
