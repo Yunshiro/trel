@@ -1,0 +1,46 @@
+[package]
+name = "trel-platform-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "macOS desktop platform integration primitives for native Trel hosts."
+readme = "README.md"
+keywords = ["macos", "appkit", "notifications", "keychain", "trel"]
+categories = ["gui", "os::macos-apis"]
+
+[dependencies]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true, features = ["std"] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSError",
+    "NSObject",
+    "NSString",
+] }
+objc2-app-kit = { workspace = true, features = [
+    "alloc",
+    "std",
+    "NSApplication",
+    "NSDockTile",
+    "NSResponder",
+    "NSWindow",
+] }
+objc2-user-notifications = { workspace = true, features = [
+    "std",
+    "block2",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+block2 = { workspace = true, features = ["alloc"] }
+
+[lints]
+workspace = true

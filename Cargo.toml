@@ -28,6 +28,11 @@ proc-macro2 = "1"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 raw-window-handle = "0.6"
+objc2 = { version = "0.6.5", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-user-notifications = { version = "0.3.2", default-features = false }
+block2 = { version = "0.6.2", default-features = false }
 accesskit = "0.24"
 accesskit_windows = "0.34"
 unicode-segmentation = "1.14"
@@ -47,6 +52,7 @@ trel-proto = { version = "0.1.0", path = "crates/trel-proto" }
 trel-macros = { version = "0.1.0", path = "crates/trel-macros" }
 trel-render-gpui = { version = "0.1.0", path = "crates/trel-render-gpui" }
 trel-platform-windows = { version = "0.1.0", path = "crates/trel-platform-windows" }
+trel-platform-macos = { version = "0.1.0", path = "crates/trel-platform-macos" }
 trel-store = { version = "0.1.0", path = "crates/trel-store" }
 trel-store-sqlite = { version = "0.1.0", path = "crates/trel-store-sqlite" }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
