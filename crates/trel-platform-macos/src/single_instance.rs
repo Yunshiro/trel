@@ -20,9 +20,10 @@
 //!
 //! AppKit reopen handling (`applicationShouldHandleReopen:hasVisibleWindows:`)
 //! belongs to the host application delegate (for example GPUI's macOS
-//! backend). This crate exposes the activation transport; a host that wants
-//! the Dock click to reopen its main window forwards an activation payload
-//! from its delegate (or a second launch) and handles it on the primary.
+//! backend). This module exposes the second-launch activation transport; the
+//! sibling [`crate::reopen`] module provides an opt-in observer that preserves
+//! the host delegate and queues Dock reopen events, so a host can combine
+//! both to restore its main window from either path.
 //!
 //! On non-macOS targets names/paths and payloads validate normally, while
 //! platform operations return [`crate::ErrorKind::Unsupported`].

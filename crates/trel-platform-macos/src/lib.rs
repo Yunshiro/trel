@@ -18,7 +18,20 @@
 //!   requests.
 //! - **Notifications** ([`show_notification`]): `UNUserNotificationCenter`
 //!   immediate notifications with input validation, bundle checks and
-//!   best-effort authorization.
+//!   best-effort authorization. [`install_notification_delegate`] is an
+//!   explicit opt-in bridge that receives click responses
+//!   (`UNUserNotificationCenterDelegate`) and feeds a bounded
+//!   [`NotificationActivation`] queue plus optional callback.
+//! - **Menu bar tray** ([`Tray`], [`TrayConfig`], [`TrayMenuEntry`]): an
+//!   `NSStatusItem` with title, tooltip, optional file/SF Symbol icon,
+//!   visibility and an `NSMenu` of action items/separators whose clicks queue
+//!   bounded [`TrayEvent`]s; dropping or [`Tray::remove`] removes the item.
+//! - **Dock reopen** ([`install_reopen_observer`],
+//!   [`handle_application_reopen`], [`ReopenEvent`]): dynamically subclasses
+//!   the current `NSApplicationDelegate` to observe
+//!   `applicationShouldHandleReopen:hasVisibleWindows:` while forwarding to
+//!   the original implementation (so GPUI's `on_reopen` keeps working), and
+//!   queues bounded reopen events for host polling.
 //! - **Global hotkeys** ([`Hotkey`], [`HotkeyManager`]): portable spec
 //!   parsing plus Carbon `RegisterEventHotKey` / `InstallEventHandler`
 //!   registration and event queueing.
@@ -38,12 +51,16 @@
 //! - macOS has no per-window taskbar exclusion; Dock presence is app-wide.
 //! - Real notification banners require an application bundle (with a
 //!   `CFBundleIdentifier`, and for distribution a signed bundle with the
-//!   appropriate entitlement/profile). Click activation belongs to the
-//!   host's `UNUserNotificationCenterDelegate`.
+//!   appropriate entitlement/profile). Click activation requires explicitly
+//!   opting in to [`install_notification_delegate`]; a host that owns the
+//!   `UNUserNotificationCenterDelegate` (GPUI, for example) can leave its own
+//!   delegate in place or install this bridge explicitly.
 //! - Carbon hotkey events are queued when the host run loop dispatches them;
 //!   `HotkeyManager` does not pump the run loop.
-//! - AppKit reopen handling (`applicationShouldHandleReopen:`) is host-wired;
-//!   the single-instance guard supplies the activation transport.
+//! - Dock reopen observation requires calling [`install_reopen_observer`] on
+//!   the main thread after the application delegate exists; it preserves the
+//!   existing delegate rather than replacing it. The single-instance guard
+//!   still supplies the activation transport for second launches.
 //! - Keychain behavior depends on the user's login keychain being available
 //!   and unlocked; environment failures surface as
 //!   [`ErrorKind::Unavailable`].
@@ -54,7 +71,9 @@ pub mod error;
 pub mod hotkey;
 pub mod keychain;
 pub mod notifications;
+pub mod reopen;
 pub mod single_instance;
+pub mod tray;
 pub mod window;
 pub mod window_style;
 
@@ -70,13 +89,27 @@ pub use keychain::{
     MAX_KEYCHAIN_SECRET_LEN,
 };
 pub use notifications::{
-    default_notification_identifier, show_notification, validate_notification,
-    MAX_NOTIFICATION_BODY_LEN, MAX_NOTIFICATION_IDENTIFIER_LEN, MAX_NOTIFICATION_TITLE_LEN,
+    clear_notification_activation_callback, default_notification_identifier,
+    drain_notification_activations, install_notification_delegate,
+    is_notification_delegate_installed, set_notification_activation_callback, show_notification,
+    try_recv_notification_activation, uninstall_notification_delegate, validate_notification,
+    validate_notification_activation, NotificationActivation, MAX_NOTIFICATION_BODY_LEN,
+    MAX_NOTIFICATION_IDENTIFIER_LEN, MAX_NOTIFICATION_TITLE_LEN,
+    MAX_QUEUED_NOTIFICATION_ACTIVATIONS,
+};
+pub use reopen::{
+    drain_reopen_events, handle_application_reopen, install_reopen_observer, try_recv_reopen_event,
+    uninstall_reopen_observer, ReopenEvent, MAX_QUEUED_REOPEN_EVENTS, REOPEN_SUBCLASS_PREFIX,
 };
 pub use single_instance::{
     lock_file_path, socket_path, SingleInstance, ACTIVATION_FRAME_HEADER_LEN,
     ACTIVATION_TIMEOUT_MS, MAX_ACTIVATION_FRAME_LEN, MAX_ACTIVATION_PAYLOAD, MAX_INSTANCE_NAME_LEN,
     MAX_QUEUED_ACTIVATIONS,
+};
+pub use tray::{
+    validate_tray_config, validate_tray_menu, Tray, TrayConfig, TrayEvent, TrayIcon, TrayMenuEntry,
+    TrayMenuItem, MAX_QUEUED_TRAY_EVENTS, MAX_TRAY_ICON_LEN, MAX_TRAY_ID_LEN, MAX_TRAY_LABEL_LEN,
+    MAX_TRAY_MENU_ITEMS, MAX_TRAY_TITLE_LEN, MAX_TRAY_TOOLTIP_LEN,
 };
 #[cfg(target_os = "macos")]
 pub use window::window_handle_from_ns_view;
