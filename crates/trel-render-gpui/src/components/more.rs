@@ -1385,6 +1385,7 @@ fn attach_static_click(
         node_id: node.id.clone(),
         role: node.role,
         action,
+        arg: None,
     };
     let callback = callback.clone();
     element

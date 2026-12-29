@@ -455,6 +455,58 @@ impl EditBuffer {
         true
     }
 
+    /// Option+Backspace / Ctrl+Backspace: delete the selection or the previous word.
+    pub fn backspace_word(&mut self, max_chars: Option<u32>) -> bool {
+        let range = self.selection.range();
+        if !range.is_empty() {
+            return self.backspace(max_chars);
+        }
+        if range.start == 0 {
+            return false;
+        }
+        let prev = word_prev(&self.text, range.start);
+        if prev == range.start {
+            return false;
+        }
+        self.push_undo();
+        let before = self.text.clone();
+        let new = self.replace_raw(prev..range.start, "", max_chars);
+        if self.text == before {
+            self.undo_stack.pop();
+            self.redo_stack.clear();
+            return false;
+        }
+        self.selection.collapse(new.start);
+        self.marked = None;
+        true
+    }
+
+    /// Option+Delete / Ctrl+Delete: delete the selection or the next word.
+    pub fn delete_word(&mut self, max_chars: Option<u32>) -> bool {
+        let range = self.selection.range();
+        if !range.is_empty() {
+            return self.backspace(max_chars);
+        }
+        if range.start >= self.text.len() {
+            return false;
+        }
+        let next = word_next(&self.text, range.start);
+        if next == range.start {
+            return false;
+        }
+        self.push_undo();
+        let before = self.text.clone();
+        self.replace_raw(range.start..next, "", max_chars);
+        if self.text == before {
+            self.undo_stack.pop();
+            self.redo_stack.clear();
+            return false;
+        }
+        self.selection.collapse(range.start);
+        self.marked = None;
+        true
+    }
+
     fn move_horizontal(&mut self, forward: bool, extend: bool, by_word: bool) {
         self.marked = None;
         if !extend {
@@ -511,6 +563,51 @@ impl EditBuffer {
         } else {
             self.selection.collapse(line_end);
         }
+    }
+
+    /// Moves the caret to the start (0) or end of the whole buffer.
+    pub fn move_document_boundary(&mut self, start: bool, extend: bool) {
+        self.marked = None;
+        let target = if start { 0 } else { self.text.len() };
+        if extend {
+            self.selection.head = target;
+        } else {
+            self.selection.collapse(target);
+        }
+    }
+
+    /// Deletes the current selection, or from the caret to the start/end of
+    /// its line (`Cmd+Backspace` / `Cmd+Delete` on macOS).
+    pub fn delete_to_line_boundary(&mut self, forward: bool, max_chars: Option<u32>) -> bool {
+        let range = self.selection.range();
+        let (start, end) = if !range.is_empty() {
+            (range.start, range.end)
+        } else {
+            let head = clamp_to_char_boundary(&self.text, self.selection.head);
+            if forward {
+                let line_end = self.text[head..]
+                    .find('\n')
+                    .map_or(self.text.len(), |index| head + index);
+                (head, line_end)
+            } else {
+                let line_start = self.text[..head].rfind('\n').map_or(0, |index| index + 1);
+                (line_start, head)
+            }
+        };
+        if start == end {
+            return false;
+        }
+        let before = self.text.clone();
+        self.push_undo();
+        let new = self.replace_raw(start..end, "", max_chars);
+        if self.text == before {
+            self.undo_stack.pop();
+            self.redo_stack.clear();
+            return false;
+        }
+        self.selection.collapse(new.start);
+        self.marked = None;
+        true
     }
 
     /// Moves caret vertically across explicit newlines, preserving the
@@ -698,8 +795,20 @@ pub fn apply_edit_key(
     max_chars: Option<u32>,
 ) -> bool {
     match key {
-        EditKey::Backspace => buffer.backspace(max_chars),
-        EditKey::Delete => buffer.delete(max_chars),
+        EditKey::Backspace => {
+            if word {
+                buffer.backspace_word(max_chars)
+            } else {
+                buffer.backspace(max_chars)
+            }
+        }
+        EditKey::Delete => {
+            if word {
+                buffer.delete_word(max_chars)
+            } else {
+                buffer.delete(max_chars)
+            }
+        }
         EditKey::Left => {
             buffer.move_left(shift, word);
             true

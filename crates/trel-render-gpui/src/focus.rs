@@ -256,6 +256,7 @@ pub fn activation_event(node: &Node) -> Option<ActionEvent> {
             node_id: node.id.clone(),
             role: node.role,
             action,
+            arg: None,
         }),
     }
 }
@@ -285,6 +286,7 @@ pub fn dismiss_action(node: &Node) -> Option<ActionEvent> {
             node_id: child.id.clone(),
             role: child.role,
             action: Action::Click,
+            arg: None,
         })
 }
 

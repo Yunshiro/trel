@@ -543,6 +543,7 @@ fn clicking_a_declared_button_emits_an_action_event() {
             node_id: "button".to_string(),
             role: Role::Button,
             action: Action::Click,
+            arg: None,
         }]
     );
 }

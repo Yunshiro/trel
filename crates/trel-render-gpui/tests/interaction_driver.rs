@@ -251,6 +251,7 @@ fn keyboard_navigation_roving_tabs_focus_trap_and_activation() {
             node_id: "t1".to_string(),
             role: Role::Tab,
             action: Action::Select,
+            arg: None,
         })
     );
 
@@ -264,6 +265,7 @@ fn keyboard_navigation_roving_tabs_focus_trap_and_activation() {
             node_id: "trigger".to_string(),
             role: Role::Button,
             action: Action::Click,
+            arg: None,
         })
     );
 
@@ -286,6 +288,7 @@ fn keyboard_navigation_roving_tabs_focus_trap_and_activation() {
             node_id: "dialog/cancel".to_string(),
             role: Role::Button,
             action: Action::Click,
+            arg: None,
         })
     );
 }
@@ -514,6 +517,7 @@ fn context_menu_opens_at_pointer_navigates_and_dismisses() {
             node_id: "menu/paste".to_string(),
             role: Role::Button,
             action: Action::Click,
+            arg: None,
         })
     );
     // The renderer did not mutate the host tree's expanded state.
@@ -741,6 +745,7 @@ fn menu_keyboard_enters_cascading_submenu_and_typeahead_selects() {
             node_id: "menu/sub".to_string(),
             role: Role::Button,
             action: Action::Click,
+            arg: None,
         })
     );
     // Roving in the submenu stays inside its children while open; closing

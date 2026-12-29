@@ -54,6 +54,9 @@ pub(crate) struct RenderCtx<'a> {
     pub allow_local_images: bool,
     pub virtual_scroll: VirtualScrollOptions,
     pub scale_factor: f32,
+    /// Synthetic AccessKit children published by the root container while
+    /// GPUI accessibility is active.
+    pub a11y_children: Vec<(accesskit::NodeId, accesskit::Node)>,
 }
 
 pub(crate) fn emit_click_listener(
@@ -72,6 +75,7 @@ pub(crate) fn emit_click_listener(
         node_id: node.id.clone(),
         role: node.role,
         action,
+        arg: None,
     };
     let callback = callback.clone();
     element.cursor_pointer().on_click(move |_, _, _| {
@@ -317,6 +321,31 @@ pub(crate) fn render_view(
     }
 
     view.schedule_toast_timers(window, cx);
+    let scale_factor = window.scale_factor();
+    let a11y_children = if window.is_a11y_active() {
+        let bounds_map = {
+            let anchors = view.state.anchor_bounds.borrow();
+            crate::accessibility::physical_bounds_map(&anchors, scale_factor)
+        };
+        let children =
+            crate::accessibility::synthetic_children(&view.tree, |id| bounds_map.get(id).copied());
+        if let Some(callback) = view.on_action.clone() {
+            for spec in crate::accessibility::synthetic_actions(&view.tree) {
+                let callback = callback.clone();
+                let spec_for_listener = spec.clone();
+                let node_id = crate::accessibility::synthetic_node_id(&spec.node_id);
+                window.on_a11y_action(node_id, spec.a11y_action, move |data, _, _| {
+                    callback(crate::accessibility::action_event_for(
+                        &spec_for_listener,
+                        data,
+                    ));
+                });
+            }
+        }
+        children
+    } else {
+        Vec::new()
+    };
     let entity = cx.entity();
     let TrelView {
         tree,
@@ -327,7 +356,6 @@ pub(crate) fn render_view(
         virtual_scroll,
         ..
     } = view;
-    let scale_factor = window.scale_factor();
     let mut ctx = RenderCtx {
         theme,
         root: &tree.root,
@@ -338,6 +366,7 @@ pub(crate) fn render_view(
         allow_local_images: *allow_local_images,
         virtual_scroll: *virtual_scroll,
         scale_factor,
+        a11y_children,
     };
     render_window(&tree.root, &mut ctx)
 }
@@ -403,6 +432,19 @@ impl TrelView {
         if let Some(callback) = &self.on_action {
             callback(event);
         }
+    }
+
+    fn emit_submit(&mut self, node: &Node) {
+        let Some(action) = preferred_action(node, &[Action::Press, Action::Click]) else {
+            return;
+        };
+        let event = ActionEvent {
+            node_id: node.id.clone(),
+            role: node.role,
+            action,
+            arg: None,
+        };
+        self.emit_action_event(event);
     }
 
     fn report_text_change(&mut self, node_id: &str, cx: &mut Context<Self>) {
@@ -824,6 +866,7 @@ impl TrelView {
                         node_id: node_id.to_string(),
                         role,
                         action,
+                        arg: None,
                     });
                 }
             }
@@ -990,6 +1033,7 @@ impl TrelView {
                         node_id: node.id.clone(),
                         role: node.role,
                         action,
+                        arg: None,
                     });
                 }
                 cx.notify();
@@ -1071,6 +1115,7 @@ impl TrelView {
                 node_id: node.id.clone(),
                 role: node.role,
                 action,
+                arg: None,
             });
         }
         cx.notify();
@@ -1320,7 +1365,10 @@ impl TrelView {
         let mods = event.keystroke.modifiers;
         let secondary = mods.secondary(cx);
         let shift = mods.shift;
-        let word = mods.control || mods.alt || mods.platform;
+        // Command (macOS) / Super is reserved for line/document boundary
+        // edits below; word movement/deletion uses Control or Option.
+        let word = mods.control || mods.alt;
+        let command_key = mods.platform;
 
         if secondary {
             match key.as_str() {
@@ -1399,6 +1447,68 @@ impl TrelView {
             }
         }
 
+        if command_key {
+            match key.as_str() {
+                "left" => {
+                    if let Some(edit) = self.state.edits.get_mut(node_id) {
+                        edit.move_home(shift);
+                        if let Some(handle) = self.state.focus_handles.get(node_id) {
+                            window.notify_text_selection_changed(handle);
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                }
+                "right" => {
+                    if let Some(edit) = self.state.edits.get_mut(node_id) {
+                        edit.move_end(shift);
+                        if let Some(handle) = self.state.focus_handles.get(node_id) {
+                            window.notify_text_selection_changed(handle);
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                }
+                "up" => {
+                    if let Some(edit) = self.state.edits.get_mut(node_id) {
+                        edit.move_document_boundary(true, shift);
+                        if let Some(handle) = self.state.focus_handles.get(node_id) {
+                            window.notify_text_selection_changed(handle);
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                }
+                "down" => {
+                    if let Some(edit) = self.state.edits.get_mut(node_id) {
+                        edit.move_document_boundary(false, shift);
+                        if let Some(handle) = self.state.focus_handles.get(node_id) {
+                            window.notify_text_selection_changed(handle);
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                }
+                "backspace" | "delete" => {
+                    let forward = key == "delete";
+                    let changed = self
+                        .state
+                        .edits
+                        .get_mut(node_id)
+                        .map(|edit| edit.delete_to_line_boundary(forward, max_chars))
+                        .unwrap_or(false);
+                    if changed {
+                        self.report_text_change(node_id, cx);
+                        if let Some(handle) = self.state.focus_handles.get(node_id) {
+                            window.notify_text_input_changed(handle);
+                        }
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
         let edit_key = match key.as_str() {
             "backspace" => Some(EditKey::Backspace),
             "delete" => Some(EditKey::Delete),
@@ -1416,9 +1526,28 @@ impl TrelView {
         let Some(edit_key) = edit_key else {
             return false;
         };
-        if edit_key == EditKey::Enter && !multiline && !palette {
-            self.blur_focus(window, cx);
-            return true;
+        if edit_key == EditKey::Enter && !palette {
+            let composing = self
+                .state
+                .edits
+                .get(node_id)
+                .and_then(|edit| edit.marked_range())
+                .is_some();
+            if composing {
+                // Swallow Enter while the input method owns the marked range:
+                // never submit, blur, or let GPUI insert a newline over it.
+                return true;
+            }
+            if self.submit_on_enter {
+                let wants_newline = multiline && shift && !mods.platform && !mods.control;
+                if !wants_newline {
+                    self.emit_submit(&node);
+                    return true;
+                }
+            } else if !multiline {
+                self.blur_focus(window, cx);
+                return true;
+            }
         }
         let before = self.state.edits.get(node_id).map(|e| e.text.clone());
         let changed = if let Some(edit) = self.state.edits.get_mut(node_id) {
@@ -1824,6 +1953,12 @@ fn node_visible(root: &Node, node: &Node, state: &ViewState) -> bool {
 
 fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let a11y_children = std::mem::take(&mut ctx.a11y_children);
+    let a11y_label = if ctx.root.label.trim().is_empty() {
+        SharedString::from("Trel")
+    } else {
+        SharedString::from(ctx.root.label.clone())
+    };
     let mut container = div()
         .relative()
         .size_full()
@@ -1925,6 +2060,14 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let drag_exit_view = ctx.view.clone();
     let drop_view = ctx.view.clone();
     container
+        .id("trel-a11y-root")
+        .role(accesskit::Role::Group)
+        .aria_label(a11y_label)
+        .a11y_synthetic_children(move |builder| {
+            for (id, node) in a11y_children {
+                builder.push_child(id, node);
+            }
+        })
         .on_mouse_down(MouseButton::Right, move |event, _, cx| {
             right_view.update(cx, |view, cx| {
                 view.right_click(event.position, cx);

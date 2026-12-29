@@ -313,6 +313,7 @@ fn tab_shift_tab_and_enter_activate_focusable_nodes() {
             node_id: "second".to_string(),
             role: Role::Button,
             action: Action::Click,
+            arg: None,
         })
     );
 }
@@ -373,6 +374,7 @@ fn modal_traps_focus_restores_it_and_dismisses_on_escape_and_scrim() {
             node_id: "dialog/cancel".to_string(),
             role: Role::Button,
             action: Action::Click,
+            arg: None,
         })
     );
 
@@ -606,6 +608,7 @@ fn tab_list_supports_roving_arrow_home_end_and_keyboard_activation() {
             node_id: "t3".to_string(),
             role: Role::Tab,
             action: Action::Select,
+            arg: None,
         })
     );
 }

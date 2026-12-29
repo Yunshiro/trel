@@ -302,6 +302,7 @@ fn attach_click_any(
         node_id: node.id.clone(),
         role: node.role,
         action,
+        arg: None,
     };
     let callback = callback.clone();
     element
@@ -900,6 +901,7 @@ pub(crate) fn pagination_button_el(
                     node_id: node.id.clone(),
                     role: node.role,
                     action,
+                    arg: None,
                 };
                 let callback = callback.clone();
                 let value = page.to_string();

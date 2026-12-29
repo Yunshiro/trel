@@ -283,6 +283,17 @@ fn build_node(
     target
 }
 
+/// Builds a standalone AccessKit node (no children) for one semantic node.
+///
+/// Used by platform backends that compose the final tree themselves (for
+/// example GPUI's synthetic a11y children on macOS/Windows).
+pub fn semantic_node_to_accesskit(
+    source: &Node,
+    bounds: Option<(f32, f32, f32, f32)>,
+) -> AccessKitNode {
+    build_node(source, Vec::new(), bounds)
+}
+
 /// Maps a semantic tree to an AccessKit update without node bounds.
 pub fn map_semantic_tree(tree: &SemanticTree) -> AccessibilityTree {
     map_semantic_tree_with_bounds(tree, |_| None)

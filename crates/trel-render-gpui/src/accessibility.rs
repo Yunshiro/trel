@@ -5,29 +5,34 @@
 //! and compiles on every target). It does not require GPUI or a window, so it
 //! can be unit-tested headlessly.
 //!
-//! # Wiring a native accessibility adapter
+//! # GPUI accessibility integration
 //!
-//! 1. On each rendered frame, call [`build_tree_with_bounds`] with the current
-//!    [`SemanticTree`] and a closure returning window-relative bounds
-//!    `(x0, y0, x1, y1)` in **physical pixels** for a semantic node id.
-//!    `TrelView::node_bounds` returns logical GPUI pixels, so multiply by the
-//!    window scale factor (for example `window.scale_factor()`) on HiDPI
-//!    displays before passing bounds to the mapper.
-//! 2. On Windows, create `trel_platform_windows::UiaBridge::new(hwnd, focused,
-//!    tree, handler)` with the returned [`AccessibilityTree`], which drives
-//!    `accesskit_windows::Adapter` (WM_GETOBJECT / UIA provider). Later frames
-//!    call `UiaBridge::update(tree)`, `UiaBridge::update_focus(bool)` and
-//!    `UiaBridge::handle_wm_getobject(...)`; the action handler receives
-//!    `UiaActionRequest { node_id, action, data }` to map back into host
-//!    `ActionEvent`/`on_action`.
-//! 3. GPUI 0.3 does not expose an AccessKit adapter hook on the window itself,
-//!    so hosts that want OS accessibility on Windows own the UiaBridge lifecycle
-//!    and update calls; macOS/Linux accessibility is not bridged yet.
+//! GPUI 0.3 has built-in AccessKit adapters on macOS, Windows and Linux
+//! (`Window::is_a11y_active`, `window.on_a11y_action`,
+//! `StatefulInteractiveElement::a11y_synthetic_children` /
+//! `A11ySubtreeBuilder`). [`TrelView`](crate::TrelView) participates in that
+//! tree: while accessibility is active, `render_view` publishes every visible
+//! semantic node as a synthetic child of the root container (stable hashed
+//! `NodeId`, mapped role, label/value/description/state, physical-pixel bounds
+//! from the last frame) and registers `on_a11y_action` listeners that translate
+//! AccessKit `Click` / `Focus` / `SetValue` requests back into
+//! [`ActionEvent`](crate::ActionEvent)s for `RenderOptions::on_action`. Hosts
+//! that build their own non-GPUI window (or tests) can still call
+//! [`build_tree`] / [`build_tree_with_bounds`] directly; the older custom
+//! `trel_platform_windows::UiaBridge` path is only needed for hosts not using
+//! GPUI's own adapter.
+//!
+//! `build_tree_with_bounds` expects bounds `(x0, y0, x1, y1)` in **physical
+//! pixels**; `TrelView::node_bounds` returns logical GPUI pixels, so multiply
+//! by the window scale factor before passing them to the pure mapper.
 //!
 //! Transient pointer-only mirrors (`hovered`, `pressed`, `dragging`,
 //! `drop_target`) are intentionally not projected, matching the shared mapping.
 
-use trel_core::SemanticTree;
+use std::collections::HashMap;
+
+use accesskit::{Node as AccessKitNode, NodeId};
+use trel_core::{Role, SemanticTree};
 
 pub use trel_platform_windows::accessibility::{map_action, map_role, AccessibilityTree};
 
@@ -43,6 +48,156 @@ where
     F: FnMut(&str) -> Option<(f32, f32, f32, f32)>,
 {
     trel_platform_windows::accessibility::map_semantic_tree_with_bounds(tree, bounds)
+}
+
+/// Stable AccessKit node id derived from a semantic node id for GPUI synthetic
+/// children. Kept independent of GPUI's element-id hashing so it can be shared
+/// between the synthetic tree and `Window::on_a11y_action` registration.
+pub(crate) fn synthetic_node_id(trel_node_id: &str) -> NodeId {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in b"trel.a11y:".iter().chain(trel_node_id.as_bytes()) {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    if hash == 0 {
+        NodeId(1)
+    } else {
+        NodeId(hash)
+    }
+}
+
+/// One AccessKit action request candidate for a semantic node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SyntheticAction {
+    pub node_id: String,
+    pub role: Role,
+    pub a11y_action: accesskit::Action,
+    pub action: trel_core::Action,
+    pub reads_value_data: bool,
+}
+
+/// Builds the flat list of GPUI synthetic children for `tree`.
+///
+/// `bounds` returns physical-pixel `(x0, y0, x1, y1)` for a semantic node id
+/// (usually from the previous frame's painted anchor bounds).
+pub(crate) fn synthetic_children<F>(
+    tree: &SemanticTree,
+    mut bounds: F,
+) -> Vec<(NodeId, AccessKitNode)>
+where
+    F: FnMut(&str) -> Option<(f32, f32, f32, f32)>,
+{
+    tree.root
+        .flatten()
+        .into_iter()
+        .filter(|(node, _)| !(node.id == tree.root.id && node.role == Role::Window))
+        .map(|(node, _)| {
+            let id = synthetic_node_id(&node.id);
+            let node_data = trel_platform_windows::accessibility::semantic_node_to_accesskit(
+                node,
+                bounds(&node.id),
+            );
+            (id, node_data)
+        })
+        .collect()
+}
+
+/// Collects the GPUI `on_a11y_action` registrations for every semantic node.
+pub(crate) fn synthetic_actions(tree: &SemanticTree) -> Vec<SyntheticAction> {
+    let mut actions = Vec::new();
+    for (node, _) in tree.root.flatten() {
+        if node.actions.contains(&trel_core::Action::Click)
+            || node.actions.contains(&trel_core::Action::Press)
+        {
+            let action = if node.actions.contains(&trel_core::Action::Click) {
+                trel_core::Action::Click
+            } else {
+                trel_core::Action::Press
+            };
+            actions.push(SyntheticAction {
+                node_id: node.id.clone(),
+                role: node.role,
+                a11y_action: accesskit::Action::Click,
+                action,
+                reads_value_data: false,
+            });
+        }
+        if node.actions.contains(&trel_core::Action::Focus) {
+            actions.push(SyntheticAction {
+                node_id: node.id.clone(),
+                role: node.role,
+                a11y_action: accesskit::Action::Focus,
+                action: trel_core::Action::Focus,
+                reads_value_data: false,
+            });
+        }
+        if node.actions.contains(&trel_core::Action::SetValue)
+            || node.actions.contains(&trel_core::Action::SetText)
+        {
+            let action = if node.actions.contains(&trel_core::Action::SetValue) {
+                trel_core::Action::SetValue
+            } else {
+                trel_core::Action::SetText
+            };
+            actions.push(SyntheticAction {
+                node_id: node.id.clone(),
+                role: node.role,
+                a11y_action: accesskit::Action::SetValue,
+                action,
+                reads_value_data: true,
+            });
+        }
+        if node.actions.contains(&trel_core::Action::ScrollIntoView) {
+            actions.push(SyntheticAction {
+                node_id: node.id.clone(),
+                role: node.role,
+                a11y_action: accesskit::Action::ScrollIntoView,
+                action: trel_core::Action::ScrollIntoView,
+                reads_value_data: false,
+            });
+        }
+    }
+    actions
+}
+
+/// Converts the previous frame's logical anchor bounds into the physical-pixel
+/// map expected by [`synthetic_children`].
+pub(crate) fn physical_bounds_map(
+    anchors: &HashMap<String, gpui::Bounds<gpui::Pixels>>,
+    scale_factor: f32,
+) -> HashMap<String, (f32, f32, f32, f32)> {
+    anchors
+        .iter()
+        .map(|(id, bounds)| {
+            let x0 = bounds.origin.x.as_f32() * scale_factor;
+            let y0 = bounds.origin.y.as_f32() * scale_factor;
+            let x1 = (bounds.origin.x.as_f32() + bounds.size.width.as_f32()) * scale_factor;
+            let y1 = (bounds.origin.y.as_f32() + bounds.size.height.as_f32()) * scale_factor;
+            (id.clone(), (x0, y0, x1, y1))
+        })
+        .collect()
+}
+
+/// Builds the `ActionEvent` for an AccessKit action request.
+pub(crate) fn action_event_for(
+    spec: &SyntheticAction,
+    data: Option<&accesskit::ActionData>,
+) -> crate::ActionEvent {
+    let arg = if spec.reads_value_data {
+        match data {
+            Some(accesskit::ActionData::Value(value)) => Some(value.to_string()),
+            Some(accesskit::ActionData::NumericValue(value)) => Some(value.to_string()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    crate::ActionEvent {
+        node_id: spec.node_id.clone(),
+        role: spec.role,
+        action: spec.action,
+        arg,
+    }
 }
 
 #[cfg(test)]

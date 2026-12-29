@@ -26,6 +26,10 @@ pub struct ActionEvent {
     pub node_id: String,
     pub role: Role,
     pub action: Action,
+    /// Optional string argument for actions that carry one (for example `set-text`/`drag`);
+    /// most pointer/keyboard actions emit `None`. Hosts can pass it directly to
+    /// `Session::act(node_id, action, arg.as_deref())`.
+    pub arg: Option<String>,
 }
 
 /// Borrowed rendering context shared by all node renderers.
@@ -198,6 +202,7 @@ fn attach_click(
         node_id: node.id.clone(),
         role: node.role,
         action,
+        arg: None,
     };
     let callback = callback.clone();
     element

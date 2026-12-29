@@ -56,6 +56,12 @@ pub struct RenderOptions {
     pub allow_local_images: bool,
     /// Force reduced-motion behavior (also honors GPUI `App::reduce_motion`).
     pub reduced_motion: bool,
+    /// When true, Enter/Return in a text input emits `Action::Press` (or
+    /// `Action::Click` when only Click is declared) with `ActionEvent.arg = None`
+    /// instead of blurring the single-line input. `Textarea` submits on plain
+    /// Enter and inserts a newline on Shift+Enter; Cmd/Ctrl+Enter submits in
+    /// both. Enter during IME composition is never treated as submit.
+    pub submit_on_enter: bool,
     /// Windowed list/table configuration.
     pub virtual_scroll: VirtualScrollOptions,
     /// Pointer travel before a press becomes a drag, in logical pixels.
@@ -102,6 +108,7 @@ impl Default for RenderOptions {
             on_files_dropped: None,
             allow_local_images: false,
             reduced_motion: false,
+            submit_on_enter: false,
             virtual_scroll: VirtualScrollOptions::default(),
             drag_threshold: DEFAULT_DRAG_THRESHOLD,
             hover_card_delay: Duration::from_millis(300),
@@ -213,6 +220,14 @@ impl RenderOptions {
     /// Forces reduced motion (animations resolve immediately to end state).
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced_motion = reduced;
+        self
+    }
+
+    /// Enables Enter-to-submit semantics for text inputs (see
+    /// [`Self::submit_on_enter`]). Off by default to preserve historical
+    /// blur-on-Enter / newline behavior.
+    pub fn submit_on_enter(mut self, enabled: bool) -> Self {
+        self.submit_on_enter = enabled;
         self
     }
 
@@ -346,6 +361,7 @@ pub struct TrelView {
     pub(crate) on_files_dropped: Option<FilesDroppedCallback>,
     pub(crate) allow_local_images: bool,
     pub(crate) reduced_motion: bool,
+    pub(crate) submit_on_enter: bool,
     pub(crate) virtual_scroll: VirtualScrollOptions,
     pub(crate) drag_threshold: f32,
     pub(crate) hover_card_delay: Duration,
@@ -402,6 +418,7 @@ impl TrelView {
             on_files_dropped: options.on_files_dropped.clone(),
             allow_local_images: options.allow_local_images,
             reduced_motion: options.reduced_motion,
+            submit_on_enter: options.submit_on_enter,
             virtual_scroll: options.virtual_scroll,
             drag_threshold: options.drag_threshold,
             hover_card_delay: options.hover_card_delay,
@@ -447,6 +464,7 @@ impl TrelView {
             on_files_dropped: None,
             allow_local_images: false,
             reduced_motion: false,
+            submit_on_enter: false,
             virtual_scroll: VirtualScrollOptions::default(),
             drag_threshold: DEFAULT_DRAG_THRESHOLD,
             hover_card_delay: Duration::from_millis(300),
@@ -838,6 +856,17 @@ impl TrelView {
     /// Replaces the semantic tree and schedules a redraw.
     pub fn set_tree(&mut self, tree: SemanticTree, cx: &mut Context<Self>) {
         self.tree = tree;
+        cx.notify();
+    }
+
+    /// Whether Enter-to-submit semantics are enabled for text inputs.
+    pub fn submit_on_enter(&self) -> bool {
+        self.submit_on_enter
+    }
+
+    /// Enables or disables Enter-to-submit semantics at runtime.
+    pub fn set_submit_on_enter(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.submit_on_enter = enabled;
         cx.notify();
     }
 
