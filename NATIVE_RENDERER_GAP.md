@@ -6,6 +6,11 @@
 > 基线：v0.1.0（unreleased），按 HEAD `c6dbae6`（2026-12-29）核对。
 > 用法：逐项勾选；完成条目时同步更新本文件、`README.md`「当前状态与边界」与
 > `COMPONENT_ROADMAP.md`。本文件是后续里程碑清单，不改变 0.x HTML 预览层的既有边界。
+> 图例：`[x]` 已完成 · `[~]` 部分完成（见条目内说明） · `[ ]` 未开始。
+>
+> 进展（2026-12-29，HEAD 见提交历史）：T0 原生 GPUI 骨架（32 角色、主题桥接、
+> mock-platform 测试）、Windows 回环 TCP 会话传输、RichText 结构化 Markdown 模型
+> 已落地；其余条目仍在推进。
 >
 > 为什么放在根目录：`.gitignore` 忽略了 `/docs/`，因此本清单放在仓库根目录；
 > 如需移到 `docs/` 需先调整 `.gitignore`。
@@ -46,16 +51,16 @@
 
 ## 1. 原生渲染层（最大缺口，P0）
 
-- [ ] **新的渲染后端 crate**（如 `trel-render-gpui`）：目前只有 `trel-render-html`；需要定义渲染后端抽象，按 `Role` 分发到原生元素
-- [ ] **窗口与多窗口管理**：主窗口、快记小窗（置顶/无任务栏/失焦隐藏）、尺寸与最小尺寸、标题、窗口状态持久化、多窗口事件路由
-- [ ] **布局引擎映射**：把 `Stack/Row/List/Grid/Wrap/Padding/Spacer/Positioned/Scroll` 等翻译成原生 flex/grid 布局；文本测量、最小/最大尺寸、百分比、溢出裁剪、滚动条占位
-- [ ] **主题落地到原生绘制**：`trel-theme` 的 token → 背景/边框/圆角/阴影/间距/字号/字重/动画；hover / pressed / focus-visible / disabled / selected 状态；HiDPI 下 1px 发丝线、裁剪与圆角
-- [ ] **文本渲染**：Geist / Geist Mono / Noto Sans SC / 微软雅黑字体加载与回退链、CJK 断行、字重、省略号、链接样式、文本选中与复制
-- [ ] **图标与图片**：现有内联 SVG 图标集（`crates/trel-render-html/src/icons.rs`）要能在原生端矢量绘制；图片解码与缓存（本地文件/内存缓存）
-- [ ] **组件渲染器覆盖**：94 个 Role 不必一次全做，但要定义“原生核心层”。eros 需要的大约：
+- [x] **新的渲染后端 crate**（如 `trel-render-gpui`）：T0 已落地 `crates/trel-render-gpui`（GPUI 0.3.0 窗口入口 + 按 `Role` 分发，32 个角色专用渲染 + 通用回退）
+- [~] **窗口与多窗口管理**：已有单窗口入口 `open_window`/`run`、标题与尺寸选项、亮/暗色方案；缺少多窗口、置顶/无任务栏/失焦隐藏、最小尺寸与窗口状态持久化
+- [~] **布局引擎映射**：已有 `row/stack/grid/wrap/padding/spacer/scroll` 等 token 解析与 GPUI flex 布局、文本测量由 GPUI 负责；缺 `Positioned`/最小最大尺寸/百分比/复杂溢出裁剪与滚动条占位
+- [~] **主题落地到原生绘制**：`trel-theme` 的 color/font/radius/space/shadow/motion token 已桥接到 GPUI 值（含多层阴影、easing、亮/暗色）；缺完整状态样式、`[css]`/`[component.*]` 原生覆盖、HiDPI 发丝线细节与动画接线
+- [~] **文本渲染**：已接入 GPUI 文本系统与 CJK 回退（`Noto Sans SC`、Windows `Microsoft YaHei`）；缺字体文件加载、字形/字重校验、省略号、链接样式与文本选中复制
+- [~] **图标与图片**：图标已用文本字形占位；图片仅 alt 占位，未加载/解码/缓存；SVG 矢量绘制尚未接入
+- [~] **组件渲染器覆盖**：已实现 32 个核心 Role（Window/Screen/Toolbar/Row/Stack/Grid/Wrap/Padding/Spacer/Scroll/Separator/Text/Heading/Status/Button/IconButton/TextInput/Textarea/Checkbox/Radio/Switch/Tag/Avatar/Progress/Spinner/Skeleton/Card/Badge/Icon/Image/List/ListItem），其余走通用回退。eros 需要的大约：
       `Window/Screen/Toolbar/Row/List/ListItem/Stack/Grid/Wrap/Padding/Spacer/Scroll/Separator/Text/Heading/Status/Button/IconButton/TextInput/Textarea/Combobox/Checkbox/Switch/Tag/Avatar/Progress/Spinner/Skeleton/Tooltip/Card/Badge/Icon/Image/Banner/Empty/Dialog/Drawer/Toast/TabList/Tab/TabPanel/RichText/CodeViewer/Form/FormField/PopupMenu/ContextMenu`
-- [ ] **把 HTML 预览里的 JS 交互逻辑用 Rust 重写**：现在点击、输入、焦点陷阱、模态 inert、Toast 队列、键盘导航都在 `INTERACTIVE_JS` 里，原生端全都要有对应状态机（当前 JS 拖放仅覆盖 Upload 文件拖入）
-- [ ] **动画系统**：CSS transition / `prefers-reduced-motion` 换成原生帧调度、缓动、可打断动画、减少动画设置
+- [~] **把 HTML 预览里的 JS 交互逻辑用 Rust 重写**：已有声明式点击→`ActionEvent` 回报机制与基础 hover/pressed/focus 状态；输入目前只读，焦点陷阱/模态 inert/Toast 队列/键盘导航/本地开关状态仍待实现（当前 JS 拖放仅覆盖 Upload 文件拖入）
+- [ ] **动画系统**：CSS transition / `prefers-reduced-motion` 换成原生帧调度、缓动、可打断动画、减少动画设置（motion token 已解析但未接入动画循环）
 
 ## 2. 文本输入与焦点（P0，最容易翻车）
 
@@ -73,20 +78,20 @@
 - [ ] **布局与样式 typed props**：已有 `ComponentSchema` 校验与描述 token 语法，但值仍存在 `description: Option<String>` 字符串 DSL 中、渲染时解析；原生布局和样式需要强类型字段（或编译后的 `Props` 结构），否则渲染层要反复解析字符串、表达能力也受限
 - [ ] **交互状态补全**：`NodeState` 只有 `enabled/focused/selected/checked/expanded/required/read_only/busy/invalid`，缺 hover、pressed、dragging、drop-target 等瞬态（可放在渲染层，但需要约定哪些进树、哪些只做局部状态）
 - [ ] **事件与 Action 扩展**：`Action` 是封闭的 9 个变体（Click/SetText/SetValue/Select/Press/Focus/ScrollIntoView/Key/Drag），缺 hover、resize、scroll、close、window event、文本组合事件、多参数拖拽载荷等
-- [ ] **富文本/聊天内容模型**：`RichText` 目前只有基础 Markdown → 转义 HTML（`markdown.rs` 仅支持 `#/##/###`、`- ` 列表、`> ` 引用、行内 code、`**粗体**`、链接；无有序列表/表格/围栏代码块）；原生需要结构化块（标题、列表、表格、代码块、引用、链接）、流式增量解析、代码高亮、代码块复制按钮，以及聊天里的「推理折叠 / 工具调用折叠 / 文件补丁」这类块；可能还要新的 Role 或子节点协议
-- [ ] **列表项的稳定 key 与增量更新契约**：`Node.id` 与运行时 diff 已有，但 `App::view()` 每次返回完整 `SemanticTree`；流式更新时如何按 node id 精准更新局部 entity，而不是每次整棵树重建
-- [ ] **视图性能模型**：`Node` 每次 `view()` 都会整树重建（`label/value/description` 都是 `String`）；长会话几千条消息 + token 级流式更新时，需要局部化构建、`Arc` 共享、diff 或增量视图（运行时已有 `Arc` 树快照与逐字段 diff，但视图构建本身仍全量）
+- [~] **富文本/聊天内容模型**：已新增公开结构化 Markdown 模型（`trel_render_html::markdown`：标题 1–6、嵌套有序/无序列表、引用、围栏代码块 + 复制按钮、对齐表格、分隔线、强调/粗体/删除线/行内代码/安全链接，容错未闭合流式输入）；仍缺代码语法高亮、增量块 delta、原生端消费、聊天「推理折叠 / 工具调用折叠 / 文件补丁」块与相应 Role/子节点协议
+- [~] **列表项的稳定 key 与增量更新契约**：`Node.id` 与运行时 diff 已有，但 `App::view()` 每次返回完整 `SemanticTree`；流式更新时如何按 node id 精准更新局部 entity，而不是每次整棵树重建
+- [~] **视图性能模型**：`Node` 每次 `view()` 都会整树重建（`label/value/description` 都是 `String`）；运行时已有 `Arc` 树快照、逐字段 diff 与流式 hash/令牌估算，但长会话几千条消息 + token 级流式更新所需的局部化构建/增量视图仍缺
 
 ## 4. 运行时/异步集成（P1，若只用 Trel 当视图层可绕过）
 
-- [ ] **异步与外部事件入口**：`Effect` 只有 Notify/Timer/Signal（`HostEvent` 只有 TimerFired/Signal），`App` 是同步纯状态机；已有 `Session::signal` / RPC `signal` / `trel signal` 与 `Effect::Signal` 同步回灌，但 eros 需要接入 OpenCode SSE 流式事件、SQLite 持久化和后台任务，需要真正的异步 effect / 外部事件队列，或明确约定「Trel 只管视图和同步交互，异步状态由宿主提供」
+- [~] **异步与外部事件入口**：`Effect` 只有 Notify/Timer/Signal（`HostEvent` 只有 TimerFired/Signal），`App` 是同步纯状态机；已有 `Session::signal` / RPC `signal` / `trel signal` 与 `Effect::Signal` 同步回灌，但缺真正的异步 effect / 外部事件队列/后台任务，或明确约定「Trel 只管视图和同步交互，异步状态由宿主提供」
 - [ ] **流式 delta 的更新节流与批处理**：token 级事件不能每条都跑一次完整状态转移 + 快照 + 日志
-- [ ] **撤销/检查点/日志开销**：每个交互都建树快照并写日志；已有 `Arc` 共享、逐字段 diff 与 `checkpoint --compact`（省略旧树快照），但热路径仍全量 `snapshot/view/state`，对聊天界面成本可能过高，需要可配置的轻量模式
+- [~] **撤销/检查点/日志开销**：已有 `Arc` 共享、逐字段 diff、`checkpoint --compact`（省略旧树快照）与有界历史（undo/redo 64、日志 10,000、树快照 256），但热路径仍全量 `snapshot/view/state`，缺可配置的轻量模式
 - [ ] **存储**：`app.store` 只有 memory，没有 SQLite；生成器只支持单 table 屏 + 单 form 对话框，eros 不会用生成器，但作为通用库这部分仍是缺口（可低优先级）
 
 ## 5. Windows 与平台集成（P0 / P1，eros 是 Windows 优先）
 
-- [ ] **Windows 会话/CLI 支持**：`trel-proto` 只有 Unix domain socket（`cfg(unix)`），`run/invoke/preview --serve` 在 Windows 上直接报错；需要命名管道或本地 TCP，以及 Windows 上的活会话/协议端到端测试链路（现有跨平台单测与 `windows-latest` CI 测试矩阵已覆盖纯逻辑）
+- [x] **Windows 会话/CLI 支持**：Unix 保留私有 Unix domain socket，Windows 使用仅绑定 `127.0.0.1` 的回环 TCP（端点写入临时 discovery 文件），保留每会话 token、超时、1 MiB 行上限与分块 restore 限制；已新增 `transport_roundtrip.rs` 与 `session_e2e.rs` 真实会话/CLI 端到端测试
 - [ ] **托盘图标、托盘菜单**（P0/P1）
 - [ ] **全局快捷键**（快记入口，P0）
 - [ ] **单实例**（P1）
@@ -96,13 +101,13 @@
 
 ## 6. 测试、工具与工程化（P0/P1）
 
-- [ ] **原生渲染快照测试/PNG 黄金截图流水线**：现有测试断言 HTML 字符串与语义树；需要无头（或离屏）原生渲染 + 截图比对
-- [ ] **原生交互测试驱动**：模拟鼠标/键盘/IME/拖拽事件驱动真实渲染器（现有 `TestApp` 只驱动 `Session`，不经过渲染器）
+- [~] **原生渲染快照测试/PNG 黄金截图流水线**：已有 GPUI mock-platform 布局/绘制与点击测试；GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`，PNG 黄金截图流水线仍缺
+- [~] **原生交互测试驱动**：已有 mock-platform 点击→`ActionEvent` 测试；鼠标拖拽/键盘/IME 事件驱动真实渲染器仍缺（`TestApp` 只驱动 `Session`）
 - [ ] **HTML 与原生一致性测试**：组件 token/schema 一致，主题变量在两端解析一致（现在 HTML 是视觉参考，原生是另一个实现，容易漂移）
 - [ ] **Windows CI 的图形/渲染作业**（GPU 或软件回退）
-- [ ] **文档/示例/迁移说明**：`trel-render-gpui` 的用法和 Role 支持矩阵
-- [ ] **性能基准**：启动时间、帧时间、长会话流式、大列表（目前仓库无 `benches/`）
-- [ ] **版本与发布**：目前 0.1.0 未发布到 crates.io、无稳定 API；原生后端需要版本锁定与兼容策略
+- [~] **文档/示例/迁移说明**：已有 `crates/trel-render-gpui/README.md` 用法与 32 角色支持矩阵；完整迁移说明与示例仍缺
+- [ ] **性能基准**：启动时间、帧时间、长会话流式、大列表（仅有 `trel-runtime` 的 ignored 规模测试，无 `benches/` 与渲染基准）
+- [~] **版本与发布**：目前 0.1.0 未发布到 crates.io、无稳定 API；`trel-render-gpui` 已声明独立 `rust-version = "1.89"`，但整体版本锁定与兼容策略仍缺
 
 ## 建议的推进顺序
 
