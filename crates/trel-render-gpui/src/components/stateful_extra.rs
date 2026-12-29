@@ -1288,7 +1288,12 @@ pub(crate) fn render_code_viewer_stateful(node: &Node, ctx: &mut RenderCtx<'_>) 
 pub(crate) fn render_time_picker_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.compile_props();
-    let value = node.value.clone().unwrap_or_default();
+    let value = ctx
+        .state
+        .value_previews
+        .get(&node.id)
+        .cloned()
+        .unwrap_or_else(|| node.value.clone().unwrap_or_default());
     let mut column = div()
         .relative()
         .flex()

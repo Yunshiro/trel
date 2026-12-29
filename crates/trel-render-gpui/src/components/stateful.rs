@@ -54,9 +54,9 @@ pub(crate) struct RenderCtx<'a> {
     pub allow_local_images: bool,
     pub virtual_scroll: VirtualScrollOptions,
     pub scale_factor: f32,
-    /// Synthetic AccessKit children published by the root container while
-    /// GPUI accessibility is active.
-    pub a11y_children: Vec<(accesskit::NodeId, accesskit::Node)>,
+    /// Hierarchical synthetic AccessKit subtree published by the root
+    /// container while GPUI accessibility is active.
+    pub a11y: crate::accessibility::SyntheticSubtree,
 }
 
 pub(crate) fn emit_click_listener(
@@ -322,29 +322,27 @@ pub(crate) fn render_view(
 
     view.schedule_toast_timers(window, cx);
     let scale_factor = window.scale_factor();
-    let a11y_children = if window.is_a11y_active() {
+    let a11y = if window.is_a11y_active() {
         let bounds_map = {
             let anchors = view.state.anchor_bounds.borrow();
             crate::accessibility::physical_bounds_map(&anchors, scale_factor)
         };
-        let children =
-            crate::accessibility::synthetic_children(&view.tree, |id| bounds_map.get(id).copied());
-        if let Some(callback) = view.on_action.clone() {
-            for spec in crate::accessibility::synthetic_actions(&view.tree) {
-                let callback = callback.clone();
-                let spec_for_listener = spec.clone();
-                let node_id = crate::accessibility::synthetic_node_id(&spec.node_id);
-                window.on_a11y_action(node_id, spec.a11y_action, move |data, _, _| {
-                    callback(crate::accessibility::action_event_for(
-                        &spec_for_listener,
-                        data,
-                    ));
+        let subtree =
+            crate::accessibility::synthetic_subtree(&view.tree, |id| bounds_map.get(id).copied());
+        let weak_view = cx.weak_entity();
+        for spec in crate::accessibility::synthetic_actions(&view.tree) {
+            let spec_for_listener = spec.clone();
+            let node_id = crate::accessibility::synthetic_node_id(&spec.node_id);
+            let weak = weak_view.clone();
+            window.on_a11y_action(node_id, spec.a11y_action, move |data, window, cx| {
+                let _ = weak.update(cx, |view, view_cx| {
+                    view.apply_synthetic_action(&spec_for_listener, data, window, view_cx);
                 });
-            }
+            });
         }
-        children
+        subtree
     } else {
-        Vec::new()
+        crate::accessibility::SyntheticSubtree::default()
     };
     let entity = cx.entity();
     let TrelView {
@@ -366,7 +364,7 @@ pub(crate) fn render_view(
         allow_local_images: *allow_local_images,
         virtual_scroll: *virtual_scroll,
         scale_factor,
-        a11y_children,
+        a11y,
     };
     render_window(&tree.root, &mut ctx)
 }
@@ -431,6 +429,239 @@ impl TrelView {
     pub(crate) fn emit_action_event(&mut self, event: ActionEvent) {
         if let Some(callback) = &self.on_action {
             callback(event);
+        }
+    }
+
+    /// Applies an AccessKit action request identified by semantic node id.
+    ///
+    /// This is the same path used by the `Window::on_a11y_action` listeners
+    /// registered while GPUI accessibility is active, exposed for hosts and
+    /// tests that dispatch accessibility actions directly. Local renderer
+    /// effects run when applicable: `Focus` moves native GPUI keyboard focus to
+    /// an enabled/focusable node, and `SetValue`/`SetText` with a value updates
+    /// the editable draft (including `on_text_change` and text-input
+    /// notifications) or a supported control preview. `RenderOptions::on_action`
+    /// always receives the corresponding [`ActionEvent`] and argument. Returns
+    /// `false` for unknown nodes or unsupported/undeclared actions.
+    #[doc(hidden)]
+    pub fn handle_accessibility_action(
+        &mut self,
+        node_id: &str,
+        a11y_action: accesskit::Action,
+        data: Option<&accesskit::ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(node) = self.tree.find(node_id).cloned() else {
+            return false;
+        };
+        let spec = match a11y_action {
+            accesskit::Action::Click => {
+                let action = if node.actions.contains(&Action::Click) {
+                    Action::Click
+                } else if node.actions.contains(&Action::Press) {
+                    Action::Press
+                } else {
+                    return false;
+                };
+                crate::accessibility::SyntheticAction {
+                    node_id: node.id.clone(),
+                    role: node.role,
+                    a11y_action,
+                    action,
+                    reads_value_data: false,
+                }
+            }
+            accesskit::Action::Focus => {
+                if !node.actions.contains(&Action::Focus) {
+                    return false;
+                }
+                crate::accessibility::SyntheticAction {
+                    node_id: node.id.clone(),
+                    role: node.role,
+                    a11y_action,
+                    action: Action::Focus,
+                    reads_value_data: false,
+                }
+            }
+            accesskit::Action::SetValue => {
+                let action = if node.actions.contains(&Action::SetValue) {
+                    Action::SetValue
+                } else if node.actions.contains(&Action::SetText) {
+                    Action::SetText
+                } else {
+                    return false;
+                };
+                crate::accessibility::SyntheticAction {
+                    node_id: node.id.clone(),
+                    role: node.role,
+                    a11y_action,
+                    action,
+                    reads_value_data: true,
+                }
+            }
+            accesskit::Action::ScrollIntoView => {
+                if !node.actions.contains(&Action::ScrollIntoView) {
+                    return false;
+                }
+                crate::accessibility::SyntheticAction {
+                    node_id: node.id.clone(),
+                    role: node.role,
+                    a11y_action,
+                    action: Action::ScrollIntoView,
+                    reads_value_data: false,
+                }
+            }
+            _ => return false,
+        };
+        self.apply_synthetic_action(&spec, data, window, cx);
+        true
+    }
+
+    pub(crate) fn apply_synthetic_action(
+        &mut self,
+        spec: &crate::accessibility::SyntheticAction,
+        data: Option<&accesskit::ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let event = crate::accessibility::action_event_for(spec, data);
+        let Some(node) = self.tree.find(&spec.node_id).cloned() else {
+            self.emit_action_event(event);
+            return;
+        };
+        if node.state.enabled {
+            match spec.action {
+                Action::Focus => {
+                    if focus::is_focusable(&node, &self.state.dismissed) {
+                        self.focus_node(&spec.node_id, window, cx);
+                    }
+                }
+                Action::SetValue | Action::SetText => {
+                    if let Some(value) = event.arg.clone() {
+                        self.apply_accessibility_value(&node, &value, window, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.emit_action_event(event);
+    }
+
+    fn apply_accessibility_value(
+        &mut self,
+        node: &Node,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if focus::is_editable(node) || node.role == Role::CommandPalette {
+            if !self.state.edits.contains_key(&node.id) {
+                let initial = if node.role == Role::CommandPalette {
+                    String::new()
+                } else {
+                    node.value.clone().unwrap_or_default()
+                };
+                self.state
+                    .edits
+                    .insert(node.id.clone(), EditBuffer::new(initial));
+            }
+            let max_chars = field_options(node).max_length;
+            let had_mark = self
+                .state
+                .edits
+                .get(&node.id)
+                .is_some_and(|edit| edit.marked.is_some());
+            let changed = self
+                .state
+                .edits
+                .get_mut(&node.id)
+                .map(|edit| edit.set_text(value, max_chars))
+                .unwrap_or(false);
+            if changed || had_mark {
+                self.notify_edit_changed(&node.id, window, cx);
+            }
+            self.notify_selection_changed(&node.id, window, cx);
+            if !changed && !had_mark {
+                cx.notify();
+            }
+            return;
+        }
+        match node.role {
+            Role::Checkbox | Role::Radio | Role::Switch => {
+                if let Some(checked) = parse_accessibility_bool(value) {
+                    self.set_toggle_preview(&node.id, checked, cx);
+                }
+            }
+            Role::Slider => {
+                if let Ok(raw) = value.trim().parse::<f32>() {
+                    if raw.is_finite() {
+                        let (min, max, step, _current, _suffix) =
+                            crate::components::extra::slider_parts(node);
+                        let mut next = raw.clamp(min, max);
+                        if step > 0.0 {
+                            next = min + ((next - min) / step).round() * step;
+                            next = next.clamp(min, max);
+                        }
+                        self.set_control_preview(
+                            &node.id,
+                            node.role,
+                            crate::components::extra::format_number(next),
+                            cx,
+                        );
+                    }
+                }
+            }
+            Role::Rating => {
+                if let Ok(raw) = value.trim().parse::<f32>() {
+                    if raw.is_finite() {
+                        let max = crate::components::more::rating_max(node);
+                        let rating = raw.round().clamp(0.0, max as f32) as usize;
+                        self.set_control_preview(&node.id, node.role, rating.to_string(), cx);
+                    }
+                }
+            }
+            Role::Pagination => {
+                if let Ok(raw) = value.trim().parse::<usize>() {
+                    let (_current, pages) = crate::components::extra::pagination_state(node);
+                    let page = raw.clamp(1, pages);
+                    self.set_control_preview(&node.id, node.role, page.to_string(), cx);
+                }
+            }
+            Role::DatePicker | Role::Calendar => {
+                if let Some(date) = crate::calendar::CivilDate::parse(value.trim()) {
+                    self.set_control_preview(&node.id, node.role, date.format(), cx);
+                }
+            }
+            Role::TimePicker => {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    self.set_control_preview(&node.id, node.role, trimmed.to_string(), cx);
+                }
+            }
+            Role::Combobox => {
+                let options = crate::components::more::combobox_options(node);
+                let trimmed = value.trim();
+                if !trimmed.is_empty()
+                    && (options.is_empty() || options.iter().any(|option| option == trimmed))
+                {
+                    self.set_control_preview(&node.id, node.role, trimmed.to_string(), cx);
+                }
+            }
+            Role::ColorPicker => {
+                let trimmed = value.trim();
+                if crate::theme::Color::parse(trimmed).is_some() {
+                    self.set_control_preview(&node.id, node.role, trimmed.to_ascii_lowercase(), cx);
+                }
+            }
+            Role::Carousel => {
+                if let Ok(index) = value.trim().parse::<usize>() {
+                    if index < node.children.len() {
+                        self.set_control_preview(&node.id, node.role, index.to_string(), cx);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -840,6 +1071,26 @@ impl TrelView {
         cx.notify();
     }
 
+    pub(crate) fn set_control_preview(
+        &mut self,
+        node_id: &str,
+        role: Role,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.state
+            .value_previews
+            .insert(node_id.to_string(), value.clone());
+        if let Some(callback) = &self.on_value_change {
+            callback(crate::components::ValueChangeEvent {
+                node_id: node_id.to_string(),
+                role,
+                value,
+            });
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_control_value(
         &mut self,
         node_id: &str,
@@ -849,27 +1100,71 @@ impl TrelView {
         let Some(role) = self.tree.find(node_id).map(|node| node.role) else {
             return;
         };
-        self.state
-            .value_previews
-            .insert(node_id.to_string(), value.clone());
-        if let Some(callback) = &self.on_value_change {
-            callback(crate::components::ValueChangeEvent {
-                node_id: node_id.to_string(),
-                role,
-                value: value.clone(),
-            });
-        }
-        if let Some(node) = self.tree.find(node_id) {
+        self.set_control_preview(node_id, role, value, cx);
+        if let Some(node) = self.tree.find(node_id).cloned() {
             if node.state.enabled {
-                if let Some(action) = preferred_action(node, &[Action::SetValue, Action::Click]) {
+                if let Some(action) = preferred_action(&node, &[Action::SetValue, Action::Click]) {
                     self.emit_action_event(ActionEvent {
-                        node_id: node_id.to_string(),
+                        node_id: node.id.clone(),
                         role,
                         action,
                         arg: None,
                     });
                 }
             }
+        }
+    }
+
+    /// Updates a Checkbox/Radio/Switch local preview and reports the change
+    /// through `on_value_change` without emitting a semantic action event.
+    pub(crate) fn set_toggle_preview(
+        &mut self,
+        node_id: &str,
+        value: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.tree.find(node_id).cloned() else {
+            return;
+        };
+        if !node.state.enabled {
+            return;
+        }
+        if node.role == Role::Radio && value {
+            let others: Vec<(String, bool)> = self
+                .tree
+                .root
+                .flatten()
+                .into_iter()
+                .filter(|(other, _)| other.role == Role::Radio && other.id != node.id)
+                .map(|(other, _)| (other.id.clone(), other.state.checked.unwrap_or(false)))
+                .collect();
+            for (other_id, other_base) in others {
+                let preview_checked = self
+                    .state
+                    .toggle_previews
+                    .get(&other_id)
+                    .is_some_and(|preview| preview.value);
+                if other_base || preview_checked {
+                    self.state.toggle_previews.insert(
+                        other_id,
+                        crate::state::TogglePreview {
+                            value: false,
+                            base: other_base,
+                        },
+                    );
+                }
+            }
+        }
+        let base = node.state.checked.unwrap_or(false);
+        self.state
+            .toggle_previews
+            .insert(node.id.clone(), crate::state::TogglePreview { value, base });
+        if let Some(callback) = &self.on_value_change {
+            callback(crate::components::ValueChangeEvent {
+                node_id: node.id.clone(),
+                role: node.role,
+                value: value.to_string(),
+            });
         }
         cx.notify();
     }
@@ -989,45 +1284,13 @@ impl TrelView {
         }
         match node.role {
             Role::Checkbox | Role::Radio | Role::Switch => {
-                let base = node.state.checked.unwrap_or(false);
                 let current = self.state.effective_checked(&node);
                 let next = if node.role == Role::Radio {
                     true
                 } else {
                     !current
                 };
-                if node.role == Role::Radio {
-                    for (other, _) in self.tree.root.flatten() {
-                        if other.role == Role::Radio && other.id != node.id {
-                            let other_base = other.state.checked.unwrap_or(false);
-                            let preview_checked = self
-                                .state
-                                .toggle_previews
-                                .get(&other.id)
-                                .is_some_and(|preview| preview.value);
-                            if other_base || preview_checked {
-                                self.state.toggle_previews.insert(
-                                    other.id.clone(),
-                                    crate::state::TogglePreview {
-                                        value: false,
-                                        base: other_base,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                }
-                self.state.toggle_previews.insert(
-                    node.id.clone(),
-                    crate::state::TogglePreview { value: next, base },
-                );
-                if let Some(callback) = &self.on_value_change {
-                    callback(crate::components::ValueChangeEvent {
-                        node_id: node.id.clone(),
-                        role: node.role,
-                        value: next.to_string(),
-                    });
-                }
+                self.set_toggle_preview(node_id, next, cx);
                 if let Some(action) = preferred_action(&node, &[Action::Click, Action::Select]) {
                     self.emit_action_event(ActionEvent {
                         node_id: node.id.clone(),
@@ -1036,7 +1299,6 @@ impl TrelView {
                         arg: None,
                     });
                 }
-                cx.notify();
             }
             Role::ExpansionTile | Role::TreeView => self.toggle_expansion(node_id, cx),
             Role::Combobox => self.cycle_combobox(node_id, cx),
@@ -1923,6 +2185,14 @@ impl TrelView {
     }
 }
 
+fn parse_accessibility_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "on" | "yes" | "checked" => Some(true),
+        "false" | "0" | "off" | "no" | "unchecked" => Some(false),
+        _ => None,
+    }
+}
+
 fn char_index_of_byte(text: &str, byte: usize) -> usize {
     let byte = byte.min(text.len());
     text[..byte].chars().count()
@@ -1953,7 +2223,10 @@ fn node_visible(root: &Node, node: &Node, state: &ViewState) -> bool {
 
 fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let a11y_children = std::mem::take(&mut ctx.a11y_children);
+    let crate::accessibility::SyntheticSubtree {
+        top_level: a11y_top_level,
+        nodes: a11y_nodes,
+    } = std::mem::take(&mut ctx.a11y);
     let a11y_label = if ctx.root.label.trim().is_empty() {
         SharedString::from("Trel")
     } else {
@@ -2064,9 +2337,10 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .role(accesskit::Role::Group)
         .aria_label(a11y_label)
         .a11y_synthetic_children(move |builder| {
-            for (id, node) in a11y_children {
+            for (id, node) in a11y_nodes {
                 builder.push_child(id, node);
             }
+            builder.parent_node().set_children(a11y_top_level);
         })
         .on_mouse_down(MouseButton::Right, move |event, _, cx| {
             right_view.update(cx, |view, cx| {

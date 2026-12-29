@@ -41,9 +41,15 @@
 //!   `Canvas` are safe static/sandbox placeholders that perform no network or
 //!   media playback; `RenderKind::Fallback` remains for future roles only.
 //! * Accessibility integrates with GPUI 0.3's built-in AccessKit adapters:
-//!   [`TrelView`] publishes semantic nodes as synthetic children and forwards
-//!   Click/Focus/SetValue actions through `Window::on_a11y_action`; the pure
-//!   [`accessibility::build_tree`] mapper remains available for non-GPUI hosts.
+//!   [`TrelView`] publishes one synthetic AccessKit node per semantic node with
+//!   parent/child links (a `Window` root maps to the rendered root container; a
+//!   non-`Window` root is emitted top-level) and handles Click/Focus/SetValue
+//!   actions through `Window::on_a11y_action`. `Focus` moves native GPUI
+//!   keyboard focus and `SetValue`/`SetText` updates local editable drafts or
+//!   value/toggle previews in addition to forwarding `ActionEvent`s; real
+//!   screen-reader verification on each desktop OS remains a QA boundary. The
+//!   pure [`accessibility::build_tree`] mapper remains available for non-GPUI
+//!   hosts.
 //! * GPUI 0.3.0 tracks the latest stable Rust (its dependency graph currently
 //!   needs Rust 1.100), newer than the rest of the workspace's 1.85 MSRV.
 

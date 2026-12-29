@@ -137,6 +137,26 @@ impl EditBuffer {
         }
     }
 
+    /// Replaces the entire draft with `text`, placing the caret at the end and
+    /// clearing any IME composition. Enforces optional `max_chars` and returns
+    /// `true` when the draft text changed.
+    pub fn set_text(&mut self, text: &str, max_chars: Option<u32>) -> bool {
+        let mut next = text.to_string();
+        if let Some(max) = max_chars.map(|value| value as usize) {
+            if next.chars().count() > max {
+                next = next.chars().take(max).collect();
+            }
+        }
+        let changed = next != self.text;
+        if changed {
+            self.push_undo();
+            self.text = next;
+        }
+        self.selection = TextSelection::caret(self.text.len());
+        self.marked = None;
+        changed
+    }
+
     /// Synchronizes with a new semantic-tree value.
     ///
     /// If the tree value changed since the last sync, the local draft is
@@ -1142,5 +1162,28 @@ mod tests {
         assert_eq!(buffer.selection.head, after_family);
         buffer.backspace(None);
         assert_eq!(buffer.text, format!("a{flag}b"));
+    }
+
+    #[test]
+    fn set_text_replaces_draft_resets_selection_and_unmarks_ime() {
+        let mut buffer = EditBuffer::new("old");
+        buffer.replace_and_mark(0..3, "compose", None, None);
+        assert!(buffer.marked.is_some());
+        assert!(buffer.set_text("new value", None));
+        assert_eq!(buffer.text, "new value");
+        assert_eq!(buffer.selection, TextSelection::caret(9));
+        assert_eq!(buffer.marked, None);
+        // Re-applying the same value still resets selection and unmarks.
+        buffer.replace_and_mark(0..9, "new value", None, None);
+        assert!(buffer.marked.is_some());
+        buffer.move_home(false);
+        assert!(!buffer.set_text("new value", None));
+        assert_eq!(buffer.selection, TextSelection::caret(9));
+        assert_eq!(buffer.marked, None);
+        // Optional max_chars is enforced.
+        let mut limited = EditBuffer::new("ab");
+        assert!(limited.set_text("abcdef", Some(4)));
+        assert_eq!(limited.text, "abcd");
+        assert_eq!(limited.selection, TextSelection::caret(4));
     }
 }

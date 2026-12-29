@@ -412,14 +412,32 @@ macOS platform helpers have unit tests in `trel-platform-macos`.
 ## Accessibility and keyboard shortcuts
 
 `TrelView` integrates with GPUI 0.3's built-in AccessKit support: when
-`window.is_a11y_active()` it publishes every semantic node as a synthetic child of the
+`window.is_a11y_active()` it publishes one synthetic node per semantic node under the
 root container (`a11y_synthetic_children`, stable hashed `NodeId`, mapped role,
-label/value/description/state, previous-frame physical-pixel bounds) and registers
-`Window::on_a11y_action` listeners converting AccessKit Click/Focus/SetValue into
-`ActionEvent`s (see `tests/a11y_integration.rs`). GPUI's platform adapters handle
-macOS/Windows/Linux system bridging. `accessibility::build_tree` /
-`build_tree_with_bounds` remain pure mapping helpers for non-GPUI hosts (and
-`trel_platform_windows::UiaBridge` for Windows hosts not using GPUI's adapter).
+label/value/description/state, previous-frame physical-pixel bounds) with each node's
+`children` linked to its semantic children's synthetic ids. A semantic `Window` root
+maps to the rendered root container, so only its direct semantic children become
+top-level synthetic children; a non-`Window` root is emitted top-level so no node is
+dropped.
+
+`Window::on_a11y_action` listeners handle AccessKit Click/Focus/SetValue requests:
+every action forwards an `ActionEvent` (with the value argument for SetValue/SetText);
+`Focus` additionally moves native GPUI keyboard focus to the enabled/focusable node
+using the renderer's focus handles/state; `SetValue`/`SetText` updates local renderer
+state in addition: editable text roles replace the draft `EditBuffer` (caret at end,
+IME mark cleared), notify GPUI text input/selection handlers and report
+`TextChangeEvent` through `on_text_change`; Slider/Rating/Pagination/DatePicker/Calendar/
+TimePicker/Combobox/ColorPicker/Carousel update their local preview and report
+`on_value_change`; Checkbox/Radio/Switch update their local checked preview and report
+`on_value_change`. The host-owned semantic tree is never mutated. Other value-bearing
+roles keep the forwarded `ActionEvent.arg` for host handling.
+`TrelView::handle_accessibility_action` exposes the same path for hosts/tests that
+dispatch AccessKit actions directly. See `tests/a11y_integration.rs`. GPUI's platform
+adapters handle macOS/Windows/Linux system bridging, but real VoiceOver/Narrator/NVDA/
+Orca announcements and system action delivery remain a desktop QA boundary.
+`accessibility::build_tree` / `build_tree_with_bounds` remain pure mapping helpers for
+non-GPUI hosts (and `trel_platform_windows::UiaBridge` for Windows hosts not using
+GPUI's adapter).
 
 `shortcuts` provides a pure optional shortcut registry (`Shortcut`/`ShortcutModifiers`
 parsing, deterministic first-match dispatch, conflict/duplicate helpers) installed on
@@ -606,10 +624,15 @@ virtualized `List` + `RichText` chat. Matching tests live in `tests/input_contra
   `Video` validate/display allowlisted URLs without loading frames/media/network, and
   `Map`/`Canvas` draw static frames. They are not real embedded/map/video backends.
 - Accessibility uses GPUI's built-in AccessKit tree (`a11y_synthetic_children`) with
-  flat synthetic children under the root container and Click/Focus/SetValue action
-  forwarding; the pure `accessibility::build_tree` mapper and Windows `UiaBridge` remain
-  for hosts not using GPUI's adapter. Real screen-reader verification per OS is still a
-  desktop QA item.
+  hierarchical synthetic nodes (semantic parent/child links; `Window` root mapped to
+  the rendered root container, non-`Window` root emitted top-level). Click/Focus/SetValue
+  actions forward `ActionEvent`s and apply local Focus/SetValue effects (native GPUI
+  focus, editable drafts plus `on_text_change`, value/toggle previews plus
+  `on_value_change`); host tree mutation remains host-owned. The pure
+  `accessibility::build_tree` mapper and Windows `UiaBridge` remain for hosts not using
+  GPUI's adapter. Real screen-reader verification and system action delivery per OS
+  (VoiceOver, Narrator/UIA, NVDA, Orca) remain a desktop QA boundary not exercised by
+  GPUI mock-platform tests.
 - HoverCard delay/leave grace and toast auto-dismiss use GPUI background timers; the
   leave grace default is zero unless `RenderOptions::hover_card_leave_delay` or
   `leave-delay=N` is set. Focus-driven HoverCard triggers remain limited to the
