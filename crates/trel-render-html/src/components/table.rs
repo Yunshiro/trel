@@ -141,10 +141,10 @@ pub(crate) fn render_table(node: &Node) -> String {
         }
     }
 
-    let table_tokens = node.parse_props();
-    if let Some(page_size) = table_tokens.u32("page-size") {
-        let page_size = page_size.clamp(1, 500) as usize;
-        let page = table_tokens.u32("page").unwrap_or(1).max(1) as usize;
+    let table_props = node.compile_props().table_props();
+    if let Some(page_size) = table_props.page_size {
+        let page_size = page_size as usize;
+        let page = table_props.page as usize;
         rows = rows
             .into_iter()
             .skip((page - 1).saturating_mul(page_size))
@@ -152,8 +152,13 @@ pub(crate) fn render_table(node: &Node) -> String {
             .collect();
     }
     let mut table_classes = String::from("table");
-    for token in ["sticky", "virtual", "dense", "striped"] {
-        if table_tokens.has_flag(token) {
+    for (enabled, token) in [
+        (table_props.sticky, "sticky"),
+        (table_props.virtualized, "virtual"),
+        (table_props.dense, "dense"),
+        (table_props.striped, "striped"),
+    ] {
+        if enabled {
             table_classes.push_str(" table--");
             table_classes.push_str(token);
         }
@@ -166,14 +171,10 @@ pub(crate) fn render_table(node: &Node) -> String {
         if i >= column_count {
             break;
         }
-        let tokens = header.parse_props();
-        hidden[i] = tokens.has_flag("hidden");
-        widths[i] = tokens.u32("w");
-        pins[i] = match tokens.prop("pin").map(|prop| prop.value) {
-            Some("left") => Some("left"),
-            Some("right") => Some("right"),
-            _ => None,
-        };
+        let header_props = header.compile_props().column_header_props();
+        hidden[i] = header_props.hidden;
+        widths[i] = header_props.width;
+        pins[i] = header_props.pin.map(|side| side.as_str());
     }
     let visible: Vec<usize> = (0..column_count).filter(|i| !hidden[*i]).collect();
     let visible_count = visible.len().max(1);
@@ -273,8 +274,7 @@ pub(crate) fn render_table(node: &Node) -> String {
             if !row.state.enabled {
                 classes.push_str(" is-locked");
             }
-            let row_tokens = row.parse_props();
-            let depth = row_tokens.u32("depth").unwrap_or(0);
+            let depth = row.compile_props().row_props().depth;
             if depth > 0 {
                 classes.push_str(" row--tree");
             }
@@ -318,8 +318,7 @@ pub(crate) fn render_table(node: &Node) -> String {
 }
 
 pub(crate) fn render_pagination(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let pages = tokens.u32("pages").unwrap_or(1).max(1) as usize;
+    let pages = node.compile_props().int("pages").unwrap_or(1).max(1) as usize;
     let current = node
         .value
         .as_deref()

@@ -3,48 +3,14 @@
 use super::*;
 use crate::icons::*;
 use crate::util::*;
-#[derive(Default)]
-pub(crate) struct TextFieldOptions {
-    hint: String,
-    password: bool,
-    clear: bool,
-    mono: bool,
-    counter: bool,
-    max_length: Option<u32>,
-    prefix: Option<String>,
-    suffix: Option<String>,
-}
-
-pub(crate) fn parse_text_field_options(node: &Node) -> TextFieldOptions {
-    // Schema-driven parsing: the `TextInput` schema declares the flag and prop keys and
-    // treats any remaining bare words (or unknown `key=value` tokens) as free hint text.
-    let props = node.parse_props();
-    TextFieldOptions {
-        hint: props.free_text.clone(),
-        password: props.has_flag("password"),
-        clear: props.has_flag("clear"),
-        mono: props.has_flag("mono"),
-        counter: props.has_flag("counter"),
-        max_length: props.u32("maxlength"),
-        prefix: props
-            .prop("prefix")
-            .map(|prop| prop.value)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        suffix: props
-            .prop("suffix")
-            .map(|prop| prop.value)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-    }
-}
-
 pub(crate) fn render_text_field(node: &Node) -> String {
     let id = dom_id(node);
     let label = escape_html(&node.label);
     let value = node.value.clone().unwrap_or_default();
     let invalid = node.state.invalid.clone();
-    let options = parse_text_field_options(node);
+    // Schema-driven compiled parsing: the `TextInput` schema declares the flag and prop
+    // keys and treats remaining bare words (or unknown `key=value` tokens) as hint text.
+    let options = node.compile_props().text_input_props();
     let required_mark = if node.state.required {
         r#"<span class="req" aria-hidden="true">*</span>"#
     } else {
@@ -242,16 +208,10 @@ pub(crate) fn render_textarea_field(node: &Node) -> String {
 }
 
 pub(crate) fn render_slider(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let min = tokens.f64("min").unwrap_or(0.0);
-    let mut max = tokens.f64("max").unwrap_or(100.0);
-    if max <= min {
-        max = min + 1.0;
-    }
-    let step = tokens
-        .f64("step")
-        .filter(|value| *value > 0.0)
-        .unwrap_or(1.0);
+    let slider = node.compile_props().slider_props();
+    let min = slider.min;
+    let max = slider.max;
+    let step = slider.step;
     let value = node
         .value
         .as_deref()
@@ -259,7 +219,7 @@ pub(crate) fn render_slider(node: &Node) -> String {
         .filter(|value| value.is_finite())
         .unwrap_or(min)
         .clamp(min, max);
-    let suffix = tokens.prop("suffix").map(|prop| prop.value).unwrap_or("");
+    let suffix = slider.suffix.as_str();
     let suffix_escaped = escape_html(suffix);
     let id = dom_id(node);
     let output = format!("{}{suffix_escaped}", fmt_num(value));
@@ -278,7 +238,7 @@ pub(crate) fn render_slider(node: &Node) -> String {
 }
 
 pub(crate) fn render_number_input(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let input = node.compile_props().number_input_props();
     let id = dom_id(node);
     let label = escape_html(&node.label);
     let value = escape_html(node.value.as_deref().unwrap_or(""));
@@ -295,35 +255,26 @@ pub(crate) fn render_number_input(node: &Node) -> String {
     } else {
         ""
     };
-    let prefix = tokens
-        .prop("prefix")
-        .map(|prop| {
-            format!(
-                r#"<span class="trel-affix">{}</span>"#,
-                escape_html(prop.value)
-            )
-        })
+    let prefix = input
+        .prefix
+        .as_deref()
+        .map(|value| format!(r#"<span class="trel-affix">{}</span>"#, escape_html(value)))
         .unwrap_or_default();
-    let suffix = tokens
-        .prop("suffix")
-        .map(|prop| {
-            format!(
-                r#"<span class="trel-affix">{}</span>"#,
-                escape_html(prop.value)
-            )
-        })
+    let suffix = input
+        .suffix
+        .as_deref()
+        .map(|value| format!(r#"<span class="trel-affix">{}</span>"#, escape_html(value)))
         .unwrap_or_default();
-    let min_attr = tokens
-        .f64("min")
+    let min_attr = input
+        .min
         .map(|value| format!(r#" min="{}""#, fmt_num(value)))
         .unwrap_or_default();
-    let max_attr = tokens
-        .f64("max")
+    let max_attr = input
+        .max
         .map(|value| format!(r#" max="{}""#, fmt_num(value)))
         .unwrap_or_default();
-    let step_attr = tokens
-        .f64("step")
-        .filter(|value| *value > 0.0)
+    let step_attr = input
+        .step
         .map(|value| format!(r#" step="{}""#, fmt_num(value)))
         .unwrap_or_default();
     let error = field_error_html(node);
@@ -477,14 +428,13 @@ pub(crate) fn render_segmented_button(node: &Node) -> String {
 }
 
 pub(crate) fn render_date_picker(node: &Node) -> String {
-    let tokens = node.parse_props();
     let selected = node.value.as_deref().and_then(Date::parse);
     let (year, month) = selected
         .map(|date| (date.year() as i32, date.month() as u32))
         .or_else(|| {
-            tokens
-                .prop("month")
-                .and_then(|prop| parse_year_month(prop.value))
+            node.compile_props()
+                .year_month("month")
+                .map(|month| (month.year, month.month))
         })
         .unwrap_or((2026, 1));
     let (prev_year, prev_month) = shift_month(year, month, -1);
@@ -550,7 +500,11 @@ pub(crate) fn render_date_picker(node: &Node) -> String {
 }
 
 pub(crate) fn render_time_picker(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let step = node
+        .compile_props()
+        .int("step")
+        .unwrap_or(60)
+        .clamp(1, 3600);
     let id = dom_id(node);
     let label = escape_html(&node.label);
     let value = escape_html(node.value.as_deref().unwrap_or(""));
@@ -567,7 +521,6 @@ pub(crate) fn render_time_picker(node: &Node) -> String {
     } else {
         ""
     };
-    let step = tokens.u32("step").unwrap_or(60).clamp(1, 3600);
     let error = field_error_html(node);
     format!(
         r#"<div class="field"><div class="field-row"><label class="field-label" for="{id}">{label}{required_mark}</label></div><div class="trel-time-wrap"><span class="trel-icon" aria-hidden="true">{icon}</span><input class="input trel-time{invalid_class}" id="{id}" type="time" value="{value}" step="{step}"{required}{aria_invalid}{disabled} data-node="{node_id}"{action_attr}></div>{error}</div>"#,
@@ -597,8 +550,7 @@ pub(crate) fn render_color_picker(node: &Node) -> String {
 }
 
 pub(crate) fn render_rating(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let max = tokens.u32("max").unwrap_or(5).clamp(1, 10);
+    let max = node.compile_props().int("max").unwrap_or(5).clamp(1, 10);
     let value = node
         .value
         .as_deref()
@@ -718,8 +670,7 @@ pub(crate) fn render_masked_input(node: &Node) -> String {
 
 pub(crate) fn render_otp_input(node: &Node) -> String {
     let id = dom_id(node);
-    let tokens = node.parse_props();
-    let length = tokens.u32("length").unwrap_or(6).clamp(4, 10);
+    let length = node.compile_props().int("length").unwrap_or(6).clamp(4, 10);
     let value = escape_html(node.value.as_deref().unwrap_or(""));
     let error = field_error_html(node);
     let action_attr = declared_action_attr(node, Action::SetText);

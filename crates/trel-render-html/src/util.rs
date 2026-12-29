@@ -74,17 +74,6 @@ pub(crate) fn calendar_weekday_monday(year: i32, month: u32, day: u32) -> u32 {
     ((sunday_based + 6) % 7) as u32
 }
 
-pub(crate) fn parse_year_month(raw: &str) -> Option<(i32, u32)> {
-    let (year_part, month_part) = raw.split_once('-')?;
-    let year = year_part.parse::<i32>().ok()?;
-    let month = month_part.parse::<u32>().ok()?;
-    if (1..=9999).contains(&year) && (1..=12).contains(&month) {
-        Some((year, month))
-    } else {
-        None
-    }
-}
-
 pub(crate) fn shift_month(year: i32, month: u32, delta: i32) -> (i32, u32) {
     let total = year * 12 + (month as i32 - 1) + delta;
     let next_year = total.div_euclid(12).clamp(1, 9999);

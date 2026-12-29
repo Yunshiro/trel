@@ -18,7 +18,14 @@
 //! `0..=1`, Grid `1..=12` or Slider `min..=max`) are checked by node validation and
 //! strict rendering. Schema descriptors implement `serde::Serialize` for external
 //! tooling such as `trel catalog schema:<role>`.
+//!
+//! For renderers and native backends, [`CompiledProps`] compiles a `description` once
+//! into owned typed [`PropValue`]s and role-shaped views (`GridProps`, `PaddingEdges`,
+//! `TextInputProps`, ...) without changing `Node`'s serialized shape. Call
+//! [`Node::compile_props`], [`Role::compile_props`] or [`ComponentSchema::compile_props`]
+//! and reuse the result instead of re-parsing strings on every layout/paint pass.
 
+use crate::builders::{Alignment, PinSide};
 use crate::{Action, Date, Node, NodeState, Role, SemanticTree};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -101,6 +108,40 @@ pub struct FlagSpec {
     pub doc: &'static str,
 }
 
+/// Calendar month (`YYYY-MM`) parsed from a `YearMonth` description prop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct YearMonth {
+    pub year: i32,
+    pub month: u32,
+}
+
+impl YearMonth {
+    /// Parses a strict `YYYY-MM` month (years `1..=9999`, months `1..=12`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (year, month) = raw.split_once('-')?;
+        let year = year
+            .parse::<i32>()
+            .ok()
+            .filter(|year| (1..=9999).contains(year))?;
+        let month = month
+            .parse::<u32>()
+            .ok()
+            .filter(|month| (1..=12).contains(month))?;
+        Some(Self { year, month })
+    }
+
+    /// Builds a month when both components are inside the supported range.
+    pub fn new(year: i32, month: u32) -> Option<Self> {
+        ((1..=9999).contains(&year) && (1..=12).contains(&month)).then_some(Self { year, month })
+    }
+}
+
+impl fmt::Display for YearMonth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}", self.year, self.month)
+    }
+}
+
 /// Constraint applied to a `key=value` description token.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,18 +203,9 @@ impl ValueConstraint {
                 }
             }
             ValueConstraint::YearMonth => {
-                let (year, month) = raw.split_once('-').ok_or(ConstraintFailure::Malformed)?;
-                let year = year
-                    .parse::<i32>()
-                    .ok()
-                    .filter(|year| (1..=9999).contains(year))
-                    .ok_or(ConstraintFailure::Malformed)?;
-                let month = month
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|month| (1..=12).contains(month))
-                    .ok_or(ConstraintFailure::Malformed)?;
-                let _ = (year, month);
+                if YearMonth::parse(raw).is_none() {
+                    return Err(ConstraintFailure::Malformed);
+                }
             }
         }
         Ok(())
@@ -346,6 +378,14 @@ impl ComponentSchema {
             .parse(self.role, description.unwrap_or_default())
     }
 
+    /// Compiles a description string into owned, typed props for this component.
+    ///
+    /// The result keeps the parsed typed values and structured diagnostics; invalid
+    /// tokens are still reported in [`CompiledProps::diagnostics`].
+    pub fn compile_props(&self, description: Option<&str>) -> CompiledProps {
+        CompiledProps::compile(self.role, description)
+    }
+
     /// Validates only the description string, returning structured diagnostics.
     pub fn validate_description(&self, description: Option<&str>) -> Vec<PropDiagnostic> {
         self.parse(description).into_diagnostics()
@@ -432,6 +472,673 @@ impl<'a> ParsedProps<'a> {
     pub fn into_diagnostics(self) -> Vec<PropDiagnostic> {
         self.diagnostics
     }
+}
+
+// ---------------------------------------------------------------------------
+// Typed / compiled props layer.
+// ---------------------------------------------------------------------------
+
+/// Typed value of a compiled `key=value` description prop.
+///
+/// Values are parsed once when [`CompiledProps`] is compiled. Range and enum-membership
+/// violations are reported separately through [`CompiledProps::diagnostics`]; callers can
+/// check [`CompiledProps::is_valid`] or [`CompiledProps::validate`] for strict mode, while
+/// tolerant renderers can still clamp parsed numbers as before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum PropValue {
+    Int(u32),
+    Number(f64),
+    Enum(String),
+    Text(String),
+    YearMonth(YearMonth),
+}
+
+impl PropValue {
+    pub fn as_int(&self) -> Option<u32> {
+        match self {
+            PropValue::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            PropValue::Number(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Text for `Text` or valid `Enum` values.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            PropValue::Enum(value) | PropValue::Text(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Text for a valid `Enum` value only.
+    pub fn as_enum(&self) -> Option<&str> {
+        match self {
+            PropValue::Enum(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_year_month(&self) -> Option<YearMonth> {
+        match self {
+            PropValue::YearMonth(value) => Some(*value),
+            _ => None,
+        }
+    }
+}
+
+/// One schema-declared `key=value` prop compiled into its typed value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompiledProp {
+    key: String,
+    raw: String,
+    value: Option<PropValue>,
+    valid: bool,
+}
+
+impl CompiledProp {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Original token value text.
+    pub fn raw(&self) -> &str {
+        &self.raw
+    }
+
+    /// Typed value when the raw text could be parsed for the declared constraint.
+    pub fn value(&self) -> Option<&PropValue> {
+        self.value.as_ref()
+    }
+
+    /// Whether the raw value satisfied its schema [`ValueConstraint`].
+    pub fn is_valid(&self) -> bool {
+        self.valid
+    }
+
+    pub fn as_int(&self) -> Option<u32> {
+        self.value.as_ref().and_then(PropValue::as_int)
+    }
+
+    pub fn as_number(&self) -> Option<f64> {
+        self.value.as_ref().and_then(PropValue::as_number)
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        self.value.as_ref().and_then(PropValue::as_str)
+    }
+
+    pub fn as_enum(&self) -> Option<&str> {
+        self.value.as_ref().and_then(PropValue::as_enum)
+    }
+
+    pub fn as_year_month(&self) -> Option<YearMonth> {
+        self.value.as_ref().and_then(PropValue::as_year_month)
+    }
+}
+
+/// Owned, typed snapshot of a node's `description` compiled against its role schema.
+///
+/// [`Node`] keeps storing its props as the backward-compatible `description` string so
+/// existing constructors, JSON payloads and equality remain unchanged. Renderers and
+/// native backends should compile once per node (for example at the start of a component
+/// renderer or when a semantic tree snapshot changes) and reuse the [`CompiledProps`]
+/// instead of calling `parse_props` / string parsing repeatedly:
+///
+/// ```rust
+/// use trel_core::{Node, Role};
+///
+/// let node = Node::new("grid", Role::Grid, "Grid").description("cols=3 gap=8");
+/// let props = node.compile_props();
+/// assert!(props.is_valid());
+/// let grid = props.grid_props(None);
+/// assert_eq!((grid.columns, grid.gap), (3, 8));
+/// ```
+///
+/// Typed accessors return defaults when a prop is absent. Schema violations (out-of-range
+/// numbers, unknown flags/props, invalid enum values) are available from
+/// [`CompiledProps::diagnostics`] / [`CompiledProps::validate`], and
+/// [`Node::compile_props_checked`] / [`Role::compile_props_checked`] fail with those
+/// diagnostics when invalid tokens must be rejected.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompiledProps {
+    role: Role,
+    description: String,
+    flags: Vec<String>,
+    props: Vec<CompiledProp>,
+    raw_tokens: Vec<String>,
+    raw_pairs: Vec<(String, String)>,
+    free_text: String,
+    diagnostics: Vec<PropDiagnostic>,
+}
+
+impl CompiledProps {
+    /// Compiles `description` (if any) with the schema for `role`.
+    pub fn compile(role: Role, description: Option<&str>) -> Self {
+        let description = description.unwrap_or_default();
+        let parsed = schema(role).parse(Some(description));
+        Self::from_parsed(&parsed)
+    }
+
+    fn from_parsed(parsed: &ParsedProps<'_>) -> Self {
+        let component = schema(parsed.role);
+        let props = parsed
+            .props
+            .iter()
+            .map(|prop| {
+                let spec = component
+                    .prop(prop.key)
+                    .expect("parsed props are schema-declared");
+                let value = compile_prop_value(spec.constraint, prop.value);
+                let valid = spec.constraint.validate(prop.value).is_ok();
+                CompiledProp {
+                    key: spec.key.to_string(),
+                    raw: prop.value.to_string(),
+                    value,
+                    valid,
+                }
+            })
+            .collect();
+        Self {
+            role: parsed.role,
+            description: parsed.description.to_string(),
+            flags: parsed
+                .flags
+                .iter()
+                .map(|flag| (*flag).to_string())
+                .collect(),
+            props,
+            raw_tokens: parsed
+                .raw_tokens
+                .iter()
+                .map(|token| (*token).to_string())
+                .collect(),
+            raw_pairs: parsed
+                .raw_pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect(),
+            free_text: parsed.free_text.clone(),
+            diagnostics: parsed.diagnostics().to_vec(),
+        }
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// Schema-declared flags present in the description, in token order.
+    pub fn flags(&self) -> &[String] {
+        &self.flags
+    }
+
+    /// Schema-declared `key=value` props in token order.
+    pub fn props(&self) -> &[CompiledProp] {
+        &self.props
+    }
+
+    /// Free-form text not consumed by flags or props.
+    pub fn free_text(&self) -> &str {
+        &self.free_text
+    }
+
+    /// All whitespace-separated tokens (legacy-compatible raw access).
+    pub fn raw_tokens(&self) -> &[String] {
+        &self.raw_tokens
+    }
+
+    /// Whether a bare token equal to `name` appears in the description.
+    pub fn has_flag(&self, name: &str) -> bool {
+        self.raw_tokens.iter().any(|token| token == name)
+    }
+
+    /// First raw `key=value` value for `key`, regardless of schema classification.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.raw_pairs
+            .iter()
+            .find_map(|(name, value)| (name == key).then_some(value.as_str()))
+    }
+
+    /// Legacy-compatible raw unsigned integer parse for `key`.
+    pub fn u32(&self, key: &str) -> Option<u32> {
+        self.get(key).and_then(|value| value.parse::<u32>().ok())
+    }
+
+    /// Legacy-compatible raw finite number parse for `key`.
+    pub fn f64(&self, key: &str) -> Option<f64> {
+        self.get(key)
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+    }
+
+    /// Returns the first schema-declared prop for `key`.
+    pub fn prop(&self, key: &str) -> Option<&CompiledProp> {
+        self.props.iter().find(|prop| prop.key == key)
+    }
+
+    /// Validation diagnostics collected while compiling the description.
+    pub fn diagnostics(&self) -> &[PropDiagnostic] {
+        &self.diagnostics
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+
+    /// Strict validation helper: `Ok(())` when no diagnostics were produced.
+    pub fn validate(&self) -> Result<(), &[PropDiagnostic]> {
+        if self.is_valid() {
+            Ok(())
+        } else {
+            Err(&self.diagnostics)
+        }
+    }
+
+    /// Consumes the compiled props and returns only the diagnostics.
+    pub fn into_diagnostics(self) -> Vec<PropDiagnostic> {
+        self.diagnostics
+    }
+
+    /// Typed value of the first schema-declared `key=value` prop.
+    pub fn value(&self, key: &str) -> Option<&PropValue> {
+        self.prop(key).and_then(CompiledProp::value)
+    }
+
+    /// Parsed integer for a schema-declared integer prop.
+    ///
+    /// Out-of-range values still return `Some(value)` for tolerant renderers that clamp
+    /// (check [`Self::diagnostics`] / [`Self::is_valid`] for strict validation); malformed
+    /// text returns `None`.
+    pub fn int(&self, key: &str) -> Option<u32> {
+        self.value(key).and_then(PropValue::as_int)
+    }
+
+    /// Parsed finite number for a schema-declared number prop (same tolerant semantics
+    /// as [`Self::int`] for out-of-range values).
+    pub fn number(&self, key: &str) -> Option<f64> {
+        self.value(key).and_then(PropValue::as_number)
+    }
+
+    /// String value for `Text` props (including empty text, which is diagnosed) or
+    /// schema-valid `Enum` props.
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.value(key).and_then(PropValue::as_str)
+    }
+
+    /// String value for a valid `Enum` prop.
+    pub fn enum_value(&self, key: &str) -> Option<&str> {
+        self.value(key).and_then(PropValue::as_enum)
+    }
+
+    pub fn year_month(&self, key: &str) -> Option<YearMonth> {
+        self.value(key).and_then(PropValue::as_year_month)
+    }
+
+    pub fn int_or(&self, key: &str, default: u32) -> u32 {
+        self.int(key).unwrap_or(default)
+    }
+
+    pub fn number_or(&self, key: &str, default: f64) -> f64 {
+        self.number(key).unwrap_or(default)
+    }
+
+    pub fn text_or<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
+        self.text(key).unwrap_or(default)
+    }
+
+    /// Stack/Positioned alignment: first recognized alignment flag, defaulting to top-left.
+    pub fn alignment(&self) -> Alignment {
+        self.flags
+            .iter()
+            .find_map(|token| Alignment::parse(token))
+            .unwrap_or(Alignment::TopLeft)
+    }
+
+    /// Wrap cross-axis alignment, defaulting to center.
+    pub fn wrap_alignment(&self) -> WrapAlignment {
+        if self.has_flag("start") {
+            WrapAlignment::Start
+        } else if self.has_flag("end") {
+            WrapAlignment::End
+        } else {
+            WrapAlignment::Center
+        }
+    }
+
+    /// Tooltip placement flag, defaulting to top.
+    pub fn tooltip_placement(&self) -> TooltipPlacement {
+        if self.has_flag("bottom") {
+            TooltipPlacement::Bottom
+        } else if self.has_flag("left") {
+            TooltipPlacement::Left
+        } else if self.has_flag("right") {
+            TooltipPlacement::Right
+        } else {
+            TooltipPlacement::Top
+        }
+    }
+
+    /// Grid layout with renderer-compatible defaults and clamps.
+    pub fn grid_props(&self, fallback_columns: Option<u32>) -> GridProps {
+        let columns = self
+            .int("cols")
+            .or(fallback_columns)
+            .unwrap_or(2)
+            .clamp(1, 12);
+        let gap = self.int("gap").unwrap_or(12).clamp(0, 96);
+        GridProps { columns, gap }
+    }
+
+    /// Wrap layout with renderer-compatible defaults and clamps.
+    pub fn wrap_props(&self) -> WrapProps {
+        let gap = self.int("gap").unwrap_or(12).clamp(0, 96);
+        WrapProps {
+            gap,
+            alignment: self.wrap_alignment(),
+        }
+    }
+
+    /// Resolved padding sides. `fallback_base` is the node-level `value` fallback
+    /// (the legacy preview lets it take precedence over `p`, then falls back to 12).
+    pub fn padding(&self, fallback_base: Option<u32>) -> PaddingEdges {
+        let base = fallback_base
+            .or_else(|| self.int("p"))
+            .unwrap_or(12)
+            .clamp(0, 256);
+        let px = self.int("px").unwrap_or(base).clamp(0, 256);
+        let py = self.int("py").unwrap_or(base).clamp(0, 256);
+        let top = self.int("pt").unwrap_or(py).clamp(0, 256);
+        let right = self.int("pr").unwrap_or(px).clamp(0, 256);
+        let bottom = self.int("pb").unwrap_or(py).clamp(0, 256);
+        let left = self.int("pl").unwrap_or(px).clamp(0, 256);
+        PaddingEdges {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
+    /// Scroll viewport metrics with renderer-compatible orientation and clamps.
+    pub fn scroll_props(&self, fallback_extent: Option<u32>) -> ScrollProps {
+        let horizontal = self.has_flag("horizontal");
+        if horizontal {
+            let max_width = self
+                .int("max-w")
+                .or(fallback_extent)
+                .map(|value| value.clamp(32, 4096));
+            ScrollProps {
+                horizontal,
+                max_width,
+                max_height: None,
+            }
+        } else {
+            let max_height = Some(
+                self.int("max-h")
+                    .or(fallback_extent)
+                    .unwrap_or(240)
+                    .clamp(32, 4096),
+            );
+            ScrollProps {
+                horizontal,
+                max_width: None,
+                max_height,
+            }
+        }
+    }
+
+    /// Typed TextInput options (flags, maxlength, prefix/suffix and hint free text).
+    pub fn text_input_props(&self) -> TextInputProps {
+        TextInputProps {
+            hint: self.free_text.clone(),
+            password: self.has_flag("password"),
+            clear: self.has_flag("clear"),
+            mono: self.has_flag("mono"),
+            counter: self.has_flag("counter"),
+            max_length: self.int("maxlength"),
+            prefix: self
+                .text("prefix")
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            suffix: self
+                .text("suffix")
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+        }
+    }
+
+    /// Typed Table options (flags, page and clamped page size).
+    pub fn table_props(&self) -> TableProps {
+        TableProps {
+            sticky: self.has_flag("sticky"),
+            virtualized: self.has_flag("virtual"),
+            dense: self.has_flag("dense"),
+            striped: self.has_flag("striped"),
+            page: self.int("page").unwrap_or(1).max(1),
+            page_size: self.int("page-size").map(|value| value.clamp(1, 500)),
+        }
+    }
+
+    /// Typed ColumnHeader options.
+    pub fn column_header_props(&self) -> ColumnHeaderProps {
+        ColumnHeaderProps {
+            hidden: self.has_flag("hidden"),
+            width: self.int("w").map(|value| value.clamp(32, 960)),
+            pin: self.enum_value("pin").and_then(PinSide::parse),
+        }
+    }
+
+    /// Typed Row options.
+    pub fn row_props(&self) -> RowProps {
+        RowProps {
+            depth: self.int("depth").unwrap_or(0),
+        }
+    }
+
+    /// Typed Slider options with renderer-compatible normalization.
+    pub fn slider_props(&self) -> SliderProps {
+        let min = self.number("min").unwrap_or(0.0);
+        let mut max = self.number("max").unwrap_or(100.0);
+        if max <= min {
+            max = min + 1.0;
+        }
+        let step = self
+            .number("step")
+            .filter(|value| *value > 0.0)
+            .unwrap_or(1.0);
+        let suffix = self.text("suffix").unwrap_or("").to_string();
+        SliderProps {
+            min,
+            max,
+            step,
+            suffix,
+        }
+    }
+
+    /// Typed NumberInput options.
+    pub fn number_input_props(&self) -> NumberInputProps {
+        NumberInputProps {
+            min: self.number("min"),
+            max: self.number("max"),
+            step: self.number("step").filter(|value| *value > 0.0),
+            prefix: self.text("prefix").map(str::to_string),
+            suffix: self.text("suffix").map(str::to_string),
+        }
+    }
+}
+
+fn compile_prop_value(constraint: ValueConstraint, raw: &str) -> Option<PropValue> {
+    match constraint {
+        ValueConstraint::Int { .. } => raw.parse::<u32>().ok().map(PropValue::Int),
+        ValueConstraint::Number { .. } => raw
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(PropValue::Number),
+        ValueConstraint::Enum(values) => values
+            .contains(&raw)
+            .then(|| PropValue::Enum(raw.to_string())),
+        ValueConstraint::Text => Some(PropValue::Text(raw.to_string())),
+        ValueConstraint::YearMonth => YearMonth::parse(raw).map(PropValue::YearMonth),
+    }
+}
+
+/// Wrap cross-axis alignment (`start`, `center`, `end`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrapAlignment {
+    Start,
+    Center,
+    End,
+}
+
+impl WrapAlignment {
+    pub const ALL: [WrapAlignment; 3] = [
+        WrapAlignment::Start,
+        WrapAlignment::Center,
+        WrapAlignment::End,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WrapAlignment::Start => "start",
+            WrapAlignment::Center => "center",
+            WrapAlignment::End => "end",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|value| value.as_str() == raw)
+    }
+}
+
+/// Tooltip bubble placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TooltipPlacement {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl TooltipPlacement {
+    pub const ALL: [TooltipPlacement; 4] = [
+        TooltipPlacement::Top,
+        TooltipPlacement::Bottom,
+        TooltipPlacement::Left,
+        TooltipPlacement::Right,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TooltipPlacement::Top => "top",
+            TooltipPlacement::Bottom => "bottom",
+            TooltipPlacement::Left => "left",
+            TooltipPlacement::Right => "right",
+        }
+    }
+}
+
+/// Resolved four-side padding in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaddingEdges {
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+    pub left: u32,
+}
+
+/// Resolved Grid layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridProps {
+    pub columns: u32,
+    pub gap: u32,
+}
+
+/// Resolved Wrap layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrapProps {
+    pub gap: u32,
+    pub alignment: WrapAlignment,
+}
+
+/// Resolved Scroll viewport metrics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollProps {
+    pub horizontal: bool,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+}
+
+/// Resolved TextInput options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextInputProps {
+    pub hint: String,
+    pub password: bool,
+    pub clear: bool,
+    pub mono: bool,
+    pub counter: bool,
+    pub max_length: Option<u32>,
+    pub prefix: Option<String>,
+    pub suffix: Option<String>,
+}
+
+/// Resolved Table options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableProps {
+    pub sticky: bool,
+    pub virtualized: bool,
+    pub dense: bool,
+    pub striped: bool,
+    pub page: u32,
+    pub page_size: Option<u32>,
+}
+
+/// Resolved ColumnHeader options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnHeaderProps {
+    pub hidden: bool,
+    pub width: Option<u32>,
+    pub pin: Option<PinSide>,
+}
+
+/// Resolved Row options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowProps {
+    pub depth: u32,
+}
+
+/// Resolved Slider options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SliderProps {
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub suffix: String,
+}
+
+/// Resolved NumberInput options.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NumberInputProps {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    pub prefix: Option<String>,
+    pub suffix: Option<String>,
 }
 
 /// Stable error code for a [`PropDiagnostic`].
@@ -535,6 +1242,29 @@ impl Role {
         schema(self)
     }
 
+    /// Parses a description string with this role's schema (borrowed raw tokens).
+    pub fn parse_props<'a>(self, description: &'a str) -> ParsedProps<'a> {
+        schema(self).description.parse(self, description)
+    }
+
+    /// Compiles a description string into owned, typed props for this role.
+    pub fn compile_props(self, description: &str) -> CompiledProps {
+        CompiledProps::compile(self, Some(description))
+    }
+
+    /// Compiles a description and returns its diagnostics when any token is invalid.
+    pub fn compile_props_checked(
+        self,
+        description: &str,
+    ) -> Result<CompiledProps, Vec<PropDiagnostic>> {
+        let props = self.compile_props(description);
+        if props.is_valid() {
+            Ok(props)
+        } else {
+            Err(props.diagnostics().to_vec())
+        }
+    }
+
     /// Validates a description string against this role's token schema.
     pub fn validate_description(self, description: &str) -> Vec<PropDiagnostic> {
         schema(self).validate_description(Some(description))
@@ -545,6 +1275,25 @@ impl Node {
     /// Parses this node's `description` with its role schema.
     pub fn parse_props(&self) -> ParsedProps<'_> {
         schema(self.role).parse(self.description.as_deref())
+    }
+
+    /// Compiles this node's `description` into owned, typed props.
+    ///
+    /// Call this once per node render / native layout pass and reuse the result instead
+    /// of re-parsing strings. `Node` itself is unchanged so its serde shape, `Clone` and
+    /// equality semantics stay backward compatible.
+    pub fn compile_props(&self) -> CompiledProps {
+        CompiledProps::compile(self.role, self.description.as_deref())
+    }
+
+    /// Compiles this node's description and fails with diagnostics when any token is invalid.
+    pub fn compile_props_checked(&self) -> Result<CompiledProps, Vec<PropDiagnostic>> {
+        let props = self.compile_props();
+        if props.is_valid() {
+            Ok(props)
+        } else {
+            Err(props.diagnostics().to_vec())
+        }
     }
 
     /// Validates this node's label, description tokens, value, state and actions.

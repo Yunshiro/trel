@@ -70,13 +70,14 @@ fn render_tree_node_at(node: &Node, level: u32, first: &mut bool) -> String {
     } else {
         " is-disabled"
     };
-    let tree_tokens = node.parse_props();
-    let desc = if tree_tokens.free_text.is_empty() {
+    let tree_props = node.compile_props();
+    let free_text = tree_props.free_text();
+    let desc = if free_text.is_empty() {
         String::new()
     } else {
         format!(
             r#"<span class="trel-tree-desc">{}</span>"#,
-            escape_html(&tree_tokens.free_text)
+            escape_html(free_text)
         )
     };
     format!(
@@ -119,13 +120,14 @@ pub(crate) fn render_stepper(node: &Node) -> String {
         } else {
             ""
         };
-        let step_tokens = child.parse_props();
-        let desc = if step_tokens.free_text.is_empty() {
+        let step_props = child.compile_props();
+        let free_text = step_props.free_text();
+        let desc = if free_text.is_empty() {
             String::new()
         } else {
             format!(
                 r#"<span class="trel-step-desc">{}</span>"#,
-                escape_html(&step_tokens.free_text)
+                escape_html(free_text)
             )
         };
         let marker = if index < current {

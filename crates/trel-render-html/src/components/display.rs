@@ -45,7 +45,7 @@ pub(crate) fn render_empty(node: &Node) -> String {
 }
 
 pub(crate) fn render_tag(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let selected = node.state.selected;
     let mut classes = String::from("tag");
     if selected {
@@ -95,7 +95,7 @@ pub(crate) fn render_progress(node: &Node) -> String {
         .as_deref()
         .and_then(|v| v.trim().trim_end_matches('%').trim().parse::<f32>().ok())
         .map(|v| v.clamp(0.0, 100.0));
-    if node.parse_props().has_flag("circular") {
+    if node.compile_props().has_flag("circular") {
         let pct = parsed.unwrap_or(0.0);
         let radius = 18.0_f32;
         let circumference = 2.0 * std::f32::consts::PI * radius;
@@ -131,7 +131,7 @@ pub(crate) fn render_progress(node: &Node) -> String {
 }
 
 pub(crate) fn render_spinner(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let size = if tokens.has_flag("sm") {
         " spinner--sm"
     } else if tokens.has_flag("lg") {
@@ -147,7 +147,7 @@ pub(crate) fn render_spinner(node: &Node) -> String {
 }
 
 pub(crate) fn render_skeleton(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let shape = if tokens.has_flag("title") {
         " skeleton--title"
     } else if tokens.has_flag("circle") {
@@ -172,7 +172,7 @@ pub(crate) fn render_skeleton(node: &Node) -> String {
 }
 
 pub(crate) fn render_avatar(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let size = if tokens.has_flag("sm") {
         " avatar--sm"
     } else if tokens.has_flag("lg") {
@@ -181,9 +181,9 @@ pub(crate) fn render_avatar(node: &Node) -> String {
         ""
     };
     let status = tokens
-        .flags
+        .flags()
         .iter()
-        .copied()
+        .map(String::as_str)
         .find(|token| matches!(*token, "online" | "away" | "offline"))
         .map(|token| {
             format!(
@@ -212,7 +212,7 @@ pub(crate) fn render_avatar(node: &Node) -> String {
 }
 
 pub(crate) fn render_banner(node: &Node) -> String {
-    let inverse = node.parse_props().has_flag("inverse");
+    let inverse = node.compile_props().has_flag("inverse");
     let mut classes = String::from("banner");
     if inverse {
         classes.push_str(" banner--inverse");
@@ -288,7 +288,7 @@ pub(crate) fn render_tab_list(node: &Node) -> String {
 }
 
 pub(crate) fn render_card(node: &Node) -> String {
-    let wide = node.parse_props().has_flag("wide");
+    let wide = node.compile_props().has_flag("wide");
     let class = if wide { "card card--wide" } else { "card" };
     let body: String = node.children.iter().map(render_component).collect();
     format!(
@@ -318,9 +318,9 @@ pub(crate) fn render_text_node(node: &Node) -> String {
 }
 
 pub(crate) fn render_list(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let virtual_list = tokens.has_flag("virtual");
-    let max_h = tokens.u32("max-h");
+    let max_h = tokens.int("max-h");
     let mut classes = String::from("stack");
     if virtual_list || max_h.is_some() {
         classes.push_str(" stack--virtual");
@@ -337,17 +337,18 @@ pub(crate) fn render_list(node: &Node) -> String {
 }
 
 pub(crate) fn render_list_item(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let mut classes = String::from("stack-item");
     if tokens.has_flag("swipe") {
         classes.push_str(" stack-item--swipe");
     }
+    let free_text = tokens.free_text();
     let inner = if node.children.is_empty() {
         let mut html = render_text_node(node);
-        if !tokens.free_text.is_empty() {
+        if !free_text.is_empty() {
             html.push_str(&format!(
                 r#"<p class="stack-item-desc">{}</p>"#,
-                escape_html(&tokens.free_text)
+                escape_html(free_text)
             ));
         }
         html
@@ -368,7 +369,7 @@ pub(crate) fn render_list_item(node: &Node) -> String {
 }
 
 pub(crate) fn render_badge(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let dot = tokens.has_flag("dot");
     let mut tone = String::new();
     if tokens.has_flag("accent") {
@@ -420,7 +421,7 @@ pub(crate) fn render_badge(node: &Node) -> String {
 }
 
 pub(crate) fn render_chip(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let input = tokens.has_flag("input");
     let mut classes = String::from("trel-chip");
     for variant in ["filter", "choice", "input", "action"] {
@@ -582,8 +583,8 @@ pub(crate) fn render_chart(node: &Node) -> String {
 }
 
 pub(crate) fn render_heatmap(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let cols = tokens.u32("cols").unwrap_or(7).clamp(1, 52);
+    let tokens = node.compile_props();
+    let cols = tokens.int("cols").unwrap_or(7).clamp(1, 52);
     let values = parse_csv_numbers(node.value.as_deref());
     let cells: String = values
         .iter()
@@ -600,9 +601,9 @@ pub(crate) fn render_heatmap(node: &Node) -> String {
 }
 
 pub(crate) fn render_code_viewer(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let diff = tokens.has_flag("diff");
-    let lang = tokens.prop("lang").map(|prop| prop.value).unwrap_or("");
+    let lang = tokens.text("lang").unwrap_or("");
     let code = node.value.clone().unwrap_or_else(|| node.label.clone());
     let lines: String = code
         .lines()

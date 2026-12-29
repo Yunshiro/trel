@@ -26,13 +26,14 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 |---|---|---|
 | 单元测试 | 各 crate `src/` 内 `#[cfg(test)]` | 解析、布局/渲染片段、运行时策略、脚手架模板 |
 | 角色 schema 与构建器 | `crates/trel-core/tests/schema_consistency.rs`、`crates/trel-core/tests/model_extensions.rs` | 94 个 `Role` schema 完整性、token 约束边界、数值 `value` 语义范围边界（Progress/Scrollbar/Pagination/Grid/Padding/Scroll/Rating/Slider/NumberInput/Carousel）、`parse_props`/`validate_props` 诊断、`validate_tree_props`、全部 typed builders；`model_extensions.rs` 覆盖 `NodeState` 瞬态字段（`hovered`/`pressed`/`dragging`/`drop_target`）与 `Action` 新增变体（`hover`/`resize`/`scroll`/`close`/`window-event`/`compose-text`）的旧 JSON 兼容、序列化往返、`needs_arg`、构建器辅助方法、角色 schema 接受/拒绝诊断与树级校验 |
+| 编译后的 typed props | `crates/trel-core/tests/compiled_props.rs` | `CompiledProps` 的 typed 访问器/默认值/约束钳制与角色视图（Grid/Padding/Wrap/Scroll/Alignment/Tooltip/Table/ColumnHeader/Row/TextInput/Slider/NumberInput/DatePicker）、非法 token 诊断与 `compile_props_checked`、旧 `Node` 构造/serde/`parse_props` 兼容、构建器编译结果；对全部 94 个 Role 与固定种子随机 description 逐一比对 `CompiledProps` 与 `parse_description`/`ParsedProps` 的 flags/props/raw 访问器/诊断/free_text 及 serde 往返 |
 | 标识符/参数边界与模糊 | `crates/trel-core/tests/id_boundaries.rs` | `Uuid`/`Date` 严格解析、固定种子随机输入不 panic、`params` 任意 JSON |
 | 主题解析模糊 | `crates/trel-theme/tests/theme_fuzz.rs` | 随机/畸形 TOML 与结构化 token/扩展段（`[css]`/`[dark.css]`/`[component.*]`/`[dark.component.*]`/`[dark.*]`）文档不 panic；接受主题的全部输出 API（`:root`/暗色/媒体查询/scoped/组件 CSS）不得注入声明、未闭合引号括号或资源加载函数；失败结果诊断非空；另含合法扩展段输出与分隔符回归测试 |
 | 规格解析模糊 | `crates/trel-spec/tests/spec_fuzz.rs` | `parse_str` 随机/变异 TOML 不 panic、诊断结构完整、`FieldType`/theme 路径边界 |
 | 运行时状态机不变量 | `crates/trel-runtime/tests/runtime_invariants.rs` | 随机操作序列下 rev 单调、日志/快照上限、state hash 可复现、失败操作不可观测、undo/timer/taint 恢复、权限+taint 组合、`observe` 与 `tree_diff` 一致、同脚本重放一致 |
 | 解析器/校验器模糊 | `crates/trel-runtime/tests/parser_fuzz.rs` | 状态查询词法/解析、JSON Schema `validate_with_defaults` 随机输入不 panic 与边界/默认值 |
 | 全角色 HTML 安全矩阵 | `crates/trel-render-html/tests/role_safety_matrix.rs` | 94 个 Role 的恶意文本/属性转义、`data-node` 覆盖、ARIA/语义标记、URL allowlist 回退（image/avatar/web_view/video/rich_text link）、重复节点 id/label、gallery 树全角色可渲染 |
-| HTML 稳定性 | `crates/trel-render-html/tests/html_stability.rs` | 关键组件树的确定性、语义/ARIA 断言、节点 id 列表与结构摘要（非全页字节快照） |
+| HTML 稳定性 | `crates/trel-render-html/tests/html_stability.rs` | 关键组件树的确定性、语义/ARIA 断言、节点 id 列表与结构摘要（非全页字节快照）；渲染器布局/表格/输入热路径使用 `CompiledProps` 后保持既有字节级输出与宽容钳制行为 |
 | 原生 GPUI 渲染（T0） | `crates/trel-render-gpui/src/*` 与 `tests/mock_render.rs` | 主题 token→GPUI 映射、字体栈 CJK 回退、layout token 解析、32 角色分发与通用回退、GPUI mock 平台（`TestAppContext`）全角色树布局/绘制与点击 `ActionEvent`；不包含 PNG 像素快照（GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`） |
 | 交互脚本行为 | `crates/trel-render-html/tests/js_harness.js`（由 `tests/interactive_js.rs` 调用） | 零 npm 依赖的 Node harness 从 `js.rs` 提取 IIFE 并配最小 DOM/fetch stub，真实执行队列按最后编辑顺序合并、Upload 子按钮与拖放、旧响应不覆盖新输入、clear 控件、Disabled/未声明 action 控件不请求且不本地改写（含 Upload/TagInput/Rating/Row/Slider/通用按钮）、小数 Rating roving、CommandPalette 关闭重开不泄漏过滤值、CommandPalette/Dialog Escape、TagInput/Masked/Otp、Markdown 代码块复制按钮（成功/失败反馈且不发预览请求），以及 gallery 与 Rust 渲染 fixture（disabled upload/tag、rating 2.5、Row 声明 select）实际标记；本机无 `node` 时测试打印 skip 说明并通过 |
 | 结构化 Markdown | `crates/trel-render-html/tests/markdown.rs` | 块/行内解析模型、HTML 渲染、新元素 XSS/转义与手写恶意模型防绕过、部分/未闭合流式输入容错、表格对齐与代码/转义管道 |
@@ -52,7 +53,7 @@ cargo test -p trel-cli --test cli_e2e --locked
 cargo test -p trel-runtime --test runtime_invariants --locked
 cargo test -p trel-spec --test spec_fuzz --locked
 cargo test -p trel-theme --test theme_fuzz --locked
-cargo test -p trel-core --test schema_consistency --test id_boundaries --test model_extensions --locked
+cargo test -p trel-core --test schema_consistency --test id_boundaries --test model_extensions --test compiled_props --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
 cargo build -p trel-cli --locked

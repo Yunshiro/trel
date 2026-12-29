@@ -183,6 +183,32 @@ let html = render_document(&tree, &options); // 合法时与默认渲染一致�
 let checked = render_document_checked(&tree, &RenderOptions::default()); // Err(Vec<PropIssue>)
 ```
 
+#### 编译后的 typed props（CompiledProps）
+
+`Node` 的 `description` 字符串仍是唯一持久化/JSON 形态，旧构造函数、序列化格式与 HTML 输出保持不变。需要强类型访问或避免渲染时反复解析字符串时，可显式把 props 编译一次：
+
+```rust
+use trel::prelude::*;
+
+let node = Node::new("grid", Role::Grid, "Grid").description("cols=3 gap=8");
+let props = node.compile_props(); // 或 Role::Grid.compile_props("cols=3 gap=8")
+assert!(props.is_valid());
+let grid = props.grid_props(None); // GridProps { columns: 3, gap: 8 }
+let gap = props.int_or("gap", 12); // 带默认值的 typed 访问
+let _ = (grid, gap);
+
+// 严格模式：有非法 token 时返回结构化诊断
+let bad = Role::Grid.compile_props("cols=99 bogus=1");
+assert!(bad.validate().is_err());
+let errors = Node::new("grid", Role::Grid, "Grid")
+    .description("cols=99")
+    .compile_props_checked()
+    .unwrap_err();
+assert_eq!(errors[0].code(), "props/out-of-range");
+```
+
+`CompiledProps` 提供通用 typed 访问器（`has_flag`/`get`/`prop`/`value`/`int`/`number`/`text`/`enum_value`/`year_month`，以及 `int_or`/`number_or`/`text_or` 默认值访问），以及按角色形态解析的强类型视图（`Alignment`、`WrapAlignment`/`WrapProps`、`TooltipPlacement`、`GridProps`、`PaddingEdges`、`ScrollProps`、`TextInputProps`、`TableProps`、`ColumnHeaderProps`、`RowProps`、`SliderProps`、`NumberInputProps`、`YearMonth`）。数值越界仍保留可钳制的 typed 值并在 `diagnostics()` 中报告（与宽容 HTML 渲染一致），格式错误、未知 token 与非法枚举值同样给出结构化诊断；`validate()` 与 `compile_props_checked()` 供严格调用方直接失败。`CompiledProps` 自身支持 `Clone`/`PartialEq`/`serde` 往返，但不会写回 `Node` 的持久字段。HTML 渲染器的布局/间距/网格/滚动/表格/输入等热路径已改用 `compile_props()` 与这些 typed 视图，输出保持逐字节兼容；`trel-render-gpui` 可后续在原生布局遍历中复用同一 API（当前未改动）。
+
 每个角色都有专用构建器（`trel::components::*`，同时通过 `trel::prelude::*` 导出）以及通用入口 `Role::builder(id, label) -> ComponentBuilder`；所有构建器都实现 `Into<Node>` 并提供 `build()` / `try_build()`。常用交互组件保留强类型方法，方法名与 schema token 对应，数值自动收敛到合法范围，`try_build()` 运行完整校验：
 
 ```rust
@@ -305,7 +331,7 @@ run(tree, RenderOptions::default().title("Trel Demo").size(960.0, 640.0));
 | crate | 职责 |
 |---|---|
 | `trel` | 门面 crate：`trel::prelude::*`、`trel::render_html`、`trel::theme`、`trel::test`、`trel::proto`、`trel::components`、`trel::props`、`#[trel::test]` |
-| `trel-core` | `Uuid`、`Date`、`Action`、`Node`/`Role`/`NodeState`/`Origin` 语义树、`IntentSpec`、`Effect`、`TransitionOutcome`、`UserError`、94 角色组件 schema/校验与类型化构建器 |
+| `trel-core` | `Uuid`、`Date`、`Action`、`Node`/`Role`/`NodeState`/`Origin` 语义树、`IntentSpec`、`Effect`、`TransitionOutcome`、`UserError`、94 角色组件 schema/校验、`CompiledProps` typed props 与类型化构建器 |
 | `trel-theme` | 设计 token TOML 模型（完整主题 / `extends = "light"` 覆盖与校验、`[dark.*]` 暗色覆盖、`[css]` 变量与 `[component.<key>]` 安全覆盖）、Geist Light/dark token 与 CSS 变量 |
 | `trel-render-html` | 语义树 → 自包含 HTML/CSS 渲染器（含交互脚本、公开结构化 Markdown 模型与组件画廊示例） |
 | `trel-render-gpui` | 实验性 T0 原生 GPUI 渲染器：主题 token 桥接、字体 CJK 回退、32 个核心 Role 与通用回退（只读输入、占位图片/图标；需要 Rust 1.89+） |
@@ -336,6 +362,7 @@ cd examples/tasks
 ## 当前状态与边界
 
 - 组件库默认仍是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动）；实验性的 `trel-render-gpui` 仅提供 T0 原生窗口/GPU 渲染骨架（GPUI 0.3.0、32 个核心角色、只读输入、占位图片/图标与 mock-platform 测试，独立于 `trel` 门面且需要 Rust 1.89+），完整原生文本编辑/整形布局引擎与 PNG 黄金截图流水线仍属于后续独立里程碑，不纳入 0.x HTML 预览层。`preview` 支持 `--theme light|dark|auto`（默认 light；`dark` 启用主题暗色 token；`auto` 用 `prefers-color-scheme` 媒体查询同时输出两套）、`--theme-file <path>`（自定义主题覆盖 `app.theme`，同样只接受项目内相对 `.toml` 路径）、`--rtl` 与 `--lang`；`app.toml` 的 `app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，不可读/非法主题报 `TREL-SPEC-0013`）。主题可用 `[dark.*]` 覆盖暗色 token（未覆盖继承内置 dark），用 `[css]` 声明 `--trel-*` 自定义变量或用 `[component.<key>]` 做白名单组件级覆盖（暗色版本放 `[dark.css]` / `[dark.component.<key>]`）；渲染器内置样式表的颜色/阴影/遮罩/焦点环/间距（`gap`/`padding`/`margin` 走 `--space-*` 标度，含可选 `xxs`/`2xl`/`3xl`）与圆角均来自主题变量，仅保留 `transparent`、`currentColor`、`50%`/`999px` 形状常量、1px 级边框/光学微调与组件尺寸。预览页面默认完全自包含，不输出任何 Google Fonts 外链，字体依赖 `font` token 的系统回退栈。原生后端缺口与推进顺序见 [NATIVE_RENDERER_GAP.md](NATIVE_RENDERER_GAP.md)。
+- 组件 props 仍以 `Node.description` 字符串保存（保证旧构造函数、JSON 与语义快照兼容）；`trel-core` 提供显式编译的 `CompiledProps` 与 typed 视图（`Node::compile_props` / `Role::compile_props` / `ComponentSchema::compile_props`），HTML 预览各渲染函数在入口编译一次并复用，非法 token 仍由 `diagnostics()`/严格渲染报告；`Node` 不新增缓存字段，原生后端应在自己的布局/绘制状态中编译并缓存。
 - 规格生成器目前支持单个 `table` 屏 + 至多一个 `form` 对话框；数据保存在内存状态中（`app.store` 仅接受 `memory`，其他值会得到 `TREL-SPEC-0014` 诊断），尚未接入 SQLite 持久化；`confirm = "always"` 现已在运行时拦截 `invoke`（未确认返回 `confirm/required`，需 `trel invoke ... --confirm` / RPC `confirmed: true` / `TestApp::invoke_confirmed`），并新增 `confirm_dialog` 语义组件用于确认 UI；generated UI 自动编排确认弹窗与多屏路由栈属于后续平台里程碑。
 - 运行时默认以 `Principal::admin()` 启动（`Session::launch` / `launch_as` 行为不变），可用 `Session::launch_with_principal` / `set_principal` 限制调用方；每个 intent 需要 `IntentSpec::required_capability()`（可选 `capability` 覆盖，否则为 intent 名；`app.toml` 可写可选 `capability`），缺失时返回 `forbidden`（details 含 `capability` / `intent` / `principal`），且权限检查先于确认检查。`confirm = "when_tainted"` 具备真实污点语义：`mark_tainted` 显式来源、`invoke_with_trust` 的不可信输入、或语义树中 `origin.trust` 为 `user_content` / `agent_output` 的节点都会使会话带污点，未确认返回 `confirm/required`（details 含 `confirm: "when_tainted"` 与 `taint_sources`），显式污点随 undo/redo 快照恢复，也随检查点保存/恢复。
 - 运行时新增 **宿主信号**：`Effect::Signal { name, payload }` 让纯转移发出命名信号，运行时在同一命令链内回灌为 `HostEvent::Signal`（每次回灌各自记录 rev、日志与 diff，效果状态为 `dispatched`），单条命令最多 64 跳（`MAX_SIGNAL_HOPS`），超限返回结构化 `runtime/signal-loop` 并整体回滚状态/日志/revision；`OpReport.delta` 合并信号链中每一步（包括最后不再发信号的处理器）的 domain delta：仅 object delta 参与合并（`null`/数组等非 object delta 被忽略），同名数组按跳顺序追加、其他同名值后者覆盖，且领域 delta 永远不会覆盖语义树保留键 `added`/`removed`/`changed`。`wait()` 也是原子的：任何定时器处理器错误、信号回环或超过 1000 步的定时器级联都会完整恢复 `clock_ms`、定时器队列、app 状态、rev、日志与 undo/redo 栈并返回原错误（失败的 `wait()` 不丢定时器，可重试）。宿主也可用 `Session::signal(name, payload)`、RPC `signal` 或 `trel signal <name> '<json>'` 注入外部信号（名称 1..=128 非空白字符，信号转移不可撤销）。**redo** 栈与 undo 栈对称（上限 64 帧，保存 app 快照、timers 与 taint），`Session::redo` / `TestApp::redo` / RPC `redo` / `trel redo` 恢复被撤销的操作并记 `CommandRecord::Redo`，任何新的可撤销操作清空 redo，空栈返回 `redo/empty`。**检查点**：`Session::export_checkpoint`/`export_checkpoint_compact`/`restore_checkpoint`/`from_checkpoint`/`from_checkpoint_as`/`from_checkpoint_with_principal`/`save_checkpoint`/`from_checkpoint_file`（及 `_as`/`_with_principal` 变体）与 `trel_proto` 的 `checkpoint { history? }` / `restore { checkpoint }` / 分块 `restore_begin`/`restore_chunk`/`restore_commit`/`restore_abort`、CLI `trel checkpoint [--out FILE] [--compact]` / `trel restore FILE` 保存并恢复确定性状态（seed、RNG、rev/clock、app 快照、timers、undo/redo、taint、日志、能力、树快照）。**检查点安全语义**：`restore_checkpoint`（RPC/CLI restore 与已有会话）永不采纳检查点声明的 `actor`/`principal`，始终保留接收会话当前身份；已有 taint 与检查点 taint 及恢复的 undo/redo 帧 taint 合并（去重），因此恢复或 undo 都不能清除目标会话已有污点；log/timers/snapshots/undo/redo 帧形状（标签、timer order、连续性、时间戳、effect id/状态、边界上限）都会被校验，且每个 undo/redo 帧快照必须能被当前应用 `restore` 才会原子提交。`from_checkpoint`/`from_checkpoint_file` 默认使用不携带任何能力的安全身份（`Actor::agent()` + 无能力 `checkpoint` principal），忽略文件声明的身份；需要特定身份（如受限会话）时调用方显式用 `from_checkpoint_with_principal`/`from_checkpoint_as`（文件对应 `_file_with_principal`/`_file_as`）；`TestApp::from_checkpoint` 与其 `TestApp::new` 一致使用 `Actor::test()` + admin。校验失败原子返回 `checkpoint/invalid`/`checkpoint/version`/`checkpoint/io`/`checkpoint/too-large`。运行时热路径保持快照共享（`Arc`）、逐字段节点 diff 与流式 hash/令牌估算，信号回滚快照仅在转移确实发出 `Effect::Signal` 时才采集；真实多屏路由、SQLite/自动持久化、异步 I/O、每次 transition 的全量 `App::snapshot`/`view`/`state` 开销与完整自定义 intent 白名单仍属后续边界。

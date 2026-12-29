@@ -4,16 +4,7 @@ use super::*;
 use crate::icons::*;
 use crate::util::*;
 pub(crate) fn tooltip_placement(node: &Node) -> &'static str {
-    let tokens = node.parse_props();
-    if tokens.has_flag("bottom") {
-        "bottom"
-    } else if tokens.has_flag("left") {
-        "left"
-    } else if tokens.has_flag("right") {
-        "right"
-    } else {
-        "top"
-    }
+    node.compile_props().tooltip_placement().as_str()
 }
 
 pub(crate) fn render_tooltip_bubble(node: &Node, static_specimen: bool) -> String {
@@ -56,7 +47,7 @@ pub(crate) fn render_tooltip(node: &Node) -> String {
 
 /// Side sheet overlay. `description = "left"` anchors it to the left; default is right.
 pub(crate) fn render_drawer(node: &Node) -> String {
-    let left = node.parse_props().has_flag("left");
+    let left = node.compile_props().has_flag("left");
     let wrap_class = if left {
         "drawer-wrap drawer-wrap--left"
     } else {
@@ -144,13 +135,14 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
     for child in &node.children {
         match child.role {
             Role::Button => {
-                let meta_text = child.parse_props().free_text;
+                let meta_props = child.compile_props();
+                let meta_text = meta_props.free_text();
                 let meta = if meta_text.is_empty() {
                     String::new()
                 } else {
                     format!(
                         r#"<span class="trel-menu-meta">{}</span>"#,
-                        escape_html(&meta_text)
+                        escape_html(meta_text)
                     )
                 };
                 let tabindex = if first_enabled == Some(child.id.as_str()) {
@@ -168,13 +160,14 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
                 );
             }
             Role::ListItem => {
-                let meta_text = child.parse_props().free_text;
+                let meta_props = child.compile_props();
+                let meta_text = meta_props.free_text();
                 let meta = if meta_text.is_empty() {
                     String::new()
                 } else {
                     format!(
                         r#"<span class="trel-menu-meta">{}</span>"#,
-                        escape_html(&meta_text)
+                        escape_html(meta_text)
                     )
                 };
                 let _ = write!(
@@ -290,11 +283,12 @@ pub(crate) fn render_popover(node: &Node, hover_card: bool) -> String {
 }
 
 pub(crate) fn render_command_palette(node: &Node) -> String {
-    let palette_tokens = node.parse_props();
-    let placeholder = if palette_tokens.free_text.is_empty() {
+    let palette_props = node.compile_props();
+    let palette_text = palette_props.free_text();
+    let placeholder = if palette_text.is_empty() {
         "Type a command…"
     } else {
-        palette_tokens.free_text.as_str()
+        palette_text
     };
     let label = escape_html(if node.label.trim().is_empty() {
         "Command palette"
@@ -304,13 +298,14 @@ pub(crate) fn render_command_palette(node: &Node) -> String {
     let mut list = String::new();
     for child in &node.children {
         if child.role == Role::Button {
-            let meta_text = child.parse_props().free_text;
+            let meta_props = child.compile_props();
+            let meta_text = meta_props.free_text();
             let meta = if meta_text.is_empty() {
                 String::new()
             } else {
                 format!(
                     r#"<span class="trel-menu-meta">{}</span>"#,
-                    escape_html(&meta_text)
+                    escape_html(meta_text)
                 )
             };
             let _ = write!(

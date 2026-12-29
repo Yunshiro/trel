@@ -4,7 +4,7 @@ use super::*;
 use crate::icons::*;
 use crate::util::*;
 pub(crate) fn render_icon(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let size = if tokens.has_flag("sm") {
         14
     } else if tokens.has_flag("lg") {
@@ -36,7 +36,7 @@ pub(crate) fn render_icon(node: &Node) -> String {
 }
 
 pub(crate) fn render_image(node: &Node) -> String {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let mut classes = String::from("trel-image");
     if tokens.has_flag("rounded") {
         classes.push_str(" trel-image--rounded");
@@ -56,8 +56,8 @@ pub(crate) fn render_image(node: &Node) -> String {
     } else {
         (120, 80)
     };
-    let width = tokens.u32("w").unwrap_or(default_w).clamp(16, 640);
-    let height = tokens.u32("h").unwrap_or(default_h).clamp(16, 640);
+    let width = tokens.int("w").unwrap_or(default_w).clamp(16, 640);
+    let height = tokens.int("h").unwrap_or(default_h).clamp(16, 640);
     let style = if tokens.has_flag("circle") {
         format!("width:{width}px;height:{width}px;")
     } else {
@@ -141,9 +141,9 @@ pub(crate) fn render_video(node: &Node) -> String {
 }
 
 pub(crate) fn render_canvas(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let width = tokens.u32("w").unwrap_or(240).clamp(16, 1920);
-    let height = tokens.u32("h").unwrap_or(140).clamp(16, 1080);
+    let tokens = node.compile_props();
+    let width = tokens.int("w").unwrap_or(240).clamp(16, 1920);
+    let height = tokens.int("h").unwrap_or(140).clamp(16, 1080);
     let label = if node.label.trim().is_empty() {
         "Canvas".to_string()
     } else {

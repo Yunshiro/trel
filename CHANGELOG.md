@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Typed/compiled component props: `trel-core` now exposes `CompiledProps` (`Node::compile_props()` /
+  `compile_props_checked()`, `Role::compile_props()` / `compile_props_checked()`,
+  `ComponentSchema::compile_props()`), `CompiledProp`, typed `PropValue`
+  (`Int`/`Number`/`Enum`/`Text`/`YearMonth`), `YearMonth`, and role-shaped views
+  (`Alignment`, `WrapAlignment`/`WrapProps`, `TooltipPlacement`, `GridProps`,
+  `PaddingEdges`, `ScrollProps`, `TextInputProps`, `TableProps`, `ColumnHeaderProps`,
+  `RowProps`, `SliderProps`, `NumberInputProps`). Typed accessors include defaults
+  (`int_or`/`number_or`/`text_or`), preserve legacy tolerant clamping where the HTML
+  renderer relied on it, and report invalid tokens via `diagnostics()` / `validate()`.
+  `CompiledProps` is an owned, `Clone`/`PartialEq`/serde-round-trippable snapshot that is
+  compiled explicitly once per render/layout pass; `Node` keeps its existing
+  `description` string, constructors and JSON shape unchanged. The HTML preview renderer
+  now compiles props once per component and consumes the typed views for layout, grid,
+  spacing, scroll, table, text-input, slider/number/date/time/rating/heatmap/canvas/media
+  option parsing while preserving byte-identical output (existing stability, interactive
+  JS and role-safety tests pass unchanged). Added `crates/trel-core/tests/compiled_props.rs`
+  covering defaults/clamps, invalid-token diagnostics, old Node serde/description
+  compatibility, builders, and parity with `parse_description`/`ParsedProps` across all
+  94 roles plus fixed-seed random descriptions.
 - Core semantic model extensions: `NodeState` adds opt-in transient interaction
   state fields `hovered`, `pressed`, `dragging` and `drop_target` (default `false`,
   omitted from JSON when false, and old JSON without them still deserializes).

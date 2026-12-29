@@ -22,12 +22,10 @@ pub(crate) fn render_toolbar(node: &Node) -> String {
 }
 
 pub(crate) fn render_stack(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let (align_items, justify_items) = tokens
-        .flags
-        .iter()
-        .find_map(|token| alignment_pair(token))
-        .unwrap_or(("start", "start"));
+    let props = node.compile_props();
+    let alignment = props.alignment();
+    let (align_items, justify_items) =
+        alignment_pair(alignment.as_token()).unwrap_or(("start", "start"));
     let body: String = node.children.iter().map(render_component).collect();
     format!(
         r#"<div class="trel-stack" style="align-items:{align_items};justify-items:{justify_items};" role="group"{aria} data-node="{id}">{body}</div>"#,
@@ -37,12 +35,10 @@ pub(crate) fn render_stack(node: &Node) -> String {
 }
 
 pub(crate) fn render_positioned(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let (align_self, justify_self) = tokens
-        .flags
-        .iter()
-        .find_map(|token| alignment_pair(token))
-        .unwrap_or(("start", "start"));
+    let props = node.compile_props();
+    let alignment = props.alignment();
+    let (align_self, justify_self) =
+        alignment_pair(alignment.as_token()).unwrap_or(("start", "start"));
     let body: String = node.children.iter().map(render_component).collect();
     format!(
         r#"<div class="trel-positioned" style="align-self:{align_self};justify-self:{justify_self};" data-node="{}">{body}</div>"#,
@@ -51,17 +47,13 @@ pub(crate) fn render_positioned(node: &Node) -> String {
 }
 
 pub(crate) fn render_grid(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let cols = tokens
-        .u32("cols")
-        .or_else(|| {
-            node.value
-                .as_deref()
-                .and_then(|v| v.trim().parse::<u32>().ok())
-        })
-        .unwrap_or(2)
-        .clamp(1, 12);
-    let gap = tokens.u32("gap").unwrap_or(12).clamp(0, 96);
+    let fallback = node
+        .value
+        .as_deref()
+        .and_then(|v| v.trim().parse::<u32>().ok());
+    let grid = node.compile_props().grid_props(fallback);
+    let cols = grid.columns;
+    let gap = grid.gap;
     let body: String = node.children.iter().map(render_component).collect();
     format!(
         r#"<div class="trel-grid" style="grid-template-columns:repeat({cols},minmax(0,1fr));gap:{gap}px;" role="group"{aria} data-node="{id}">{body}</div>"#,
@@ -71,14 +63,12 @@ pub(crate) fn render_grid(node: &Node) -> String {
 }
 
 pub(crate) fn render_wrap(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let gap = tokens.u32("gap").unwrap_or(12).clamp(0, 96);
-    let align = if tokens.has_flag("start") {
-        "flex-start"
-    } else if tokens.has_flag("end") {
-        "flex-end"
-    } else {
-        "center"
+    let wrap = node.compile_props().wrap_props();
+    let gap = wrap.gap;
+    let align = match wrap.alignment {
+        WrapAlignment::Start => "flex-start",
+        WrapAlignment::End => "flex-end",
+        WrapAlignment::Center => "center",
     };
     let body: String = node.children.iter().map(render_component).collect();
     format!(
@@ -89,20 +79,15 @@ pub(crate) fn render_wrap(node: &Node) -> String {
 }
 
 pub(crate) fn render_padding(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let base = node
+    let fallback = node
         .value
         .as_deref()
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .or_else(|| tokens.u32("p"))
-        .unwrap_or(12)
-        .clamp(0, 256);
-    let px = tokens.u32("px").unwrap_or(base).clamp(0, 256);
-    let py = tokens.u32("py").unwrap_or(base).clamp(0, 256);
-    let top = tokens.u32("pt").unwrap_or(py).clamp(0, 256);
-    let right = tokens.u32("pr").unwrap_or(px).clamp(0, 256);
-    let bottom = tokens.u32("pb").unwrap_or(py).clamp(0, 256);
-    let left = tokens.u32("pl").unwrap_or(px).clamp(0, 256);
+        .and_then(|v| v.trim().parse::<u32>().ok());
+    let padding = node.compile_props().padding(fallback);
+    let top = padding.top;
+    let right = padding.right;
+    let bottom = padding.bottom;
+    let left = padding.left;
     let body: String = node.children.iter().map(render_component).collect();
     format!(
         r#"<div class="trel-padding" style="padding:{top}px {right}px {bottom}px {left}px;" data-node="{}">{body}</div>"#,
@@ -118,21 +103,20 @@ pub(crate) fn render_spacer(node: &Node) -> String {
 }
 
 pub(crate) fn render_scroll(node: &Node) -> String {
-    let tokens = node.parse_props();
-    let horizontal = tokens.has_flag("horizontal");
     let fallback = node
         .value
         .as_deref()
         .and_then(|v| v.trim().parse::<u32>().ok());
+    let scroll = node.compile_props().scroll_props(fallback);
+    let horizontal = scroll.horizontal;
     let style = if horizontal {
-        let max_w = tokens.u32("max-w").or(fallback);
-        match max_w {
-            Some(w) => format!("max-width:{}px;", w.clamp(32, 4096)),
+        match scroll.max_width {
+            Some(w) => format!("max-width:{w}px;"),
             None => String::new(),
         }
     } else {
-        let max_h = tokens.u32("max-h").or(fallback).unwrap_or(240);
-        format!("max-height:{}px;", max_h.clamp(32, 4096))
+        let max_h = scroll.max_height.unwrap_or(240);
+        format!("max-height:{max_h}px;")
     };
     let class = if horizontal {
         "trel-scroll trel-scroll--h"
@@ -149,7 +133,7 @@ pub(crate) fn render_scroll(node: &Node) -> String {
 
 pub(crate) fn render_separator(node: &Node) -> String {
     let id = escape_html(&node.id);
-    if node.parse_props().has_flag("vertical") {
+    if node.compile_props().has_flag("vertical") {
         format!(
             r#"<span class="separator separator--v" role="separator" aria-orientation="vertical" data-node="{id}"></span>"#
         )
