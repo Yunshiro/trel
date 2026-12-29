@@ -869,12 +869,6 @@ fn cmd_preview(
     lang: Option<String>,
 ) -> i32 {
     let direction = if rtl { Some("rtl".to_string()) } else { None };
-    // Session commands (including `--serve`) are Unix-only; keep the clear platform error
-    // without trying to read project theme files first.
-    #[cfg(not(unix))]
-    if serve {
-        return serve_preview(project, port, open, pretty, theme, None, direction, lang);
-    }
     let theme_flag = match normalize_theme_flag(theme.as_deref()) {
         Ok(flag) => flag,
         Err(message) => {
@@ -975,7 +969,6 @@ fn open_in_browser(path: &Path) -> std::io::Result<()> {
     open_target(&absolute.to_string_lossy())
 }
 
-#[cfg(unix)]
 fn open_url(url: &str) -> std::io::Result<()> {
     open_target(url)
 }
@@ -1005,10 +998,8 @@ fn open_target(target: &str) -> std::io::Result<()> {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 const MAX_PREVIEW_BODY: usize = 256 * 1024;
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn html_escape(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -1017,7 +1008,6 @@ fn html_escape(input: &str) -> String {
         .replace('"', "&quot;")
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -1030,28 +1020,24 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Exact `Host` header allowlist match (case-insensitive); the header is mandatory.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn host_allowed(host: &str, allowed: &[String]) -> bool {
     allowed
         .iter()
         .any(|candidate| candidate.eq_ignore_ascii_case(host))
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn host_header_allowed(host: Option<&str>, allowed: &[String]) -> bool {
     host.map(|value| host_allowed(value, allowed))
         .unwrap_or(false)
 }
 
 /// Same-origin check: `Origin` is optional, but when present it must be `http://<allowed host>`.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn origin_allowed(origin: &str, allowed: &[String]) -> bool {
     allowed
         .iter()
         .any(|host| format!("http://{host}").eq_ignore_ascii_case(origin))
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn origin_header_allowed(origin: Option<&str>, allowed: &[String]) -> bool {
     match origin {
         Some(value) => origin_allowed(value, allowed),
@@ -1061,7 +1047,6 @@ fn origin_header_allowed(origin: Option<&str>, allowed: &[String]) -> bool {
 
 /// Splits the request line and headers of an HTTP/1.1 request head. Header names are
 /// lowercased and values trimmed; malformed header lines without `:` are ignored.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn parse_request_head(
     header_text: &str,
 ) -> (String, String, std::collections::HashMap<String, String>) {
@@ -1078,7 +1063,6 @@ fn parse_request_head(
     (method, path, headers)
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn request_content_length(headers: &std::collections::HashMap<String, String>) -> usize {
     headers
         .get("content-length")
@@ -1087,7 +1071,6 @@ fn request_content_length(headers: &std::collections::HashMap<String, String>) -
 }
 
 /// `POST /action` requires `Content-Type: application/json` (parameters such as charset allowed).
-#[cfg_attr(not(unix), allow(dead_code))]
 fn content_type_is_json(value: &str) -> bool {
     value
         .split(';')
@@ -1098,7 +1081,6 @@ fn content_type_is_json(value: &str) -> bool {
 }
 
 /// Extracts the `act` RPC parameters from a parsed action request body.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn action_request_params(request: &Value) -> Map<String, Value> {
     let node = request.get("node").and_then(|v| v.as_str()).unwrap_or("");
     let action = request.get("action").and_then(|v| v.as_str()).unwrap_or("");
@@ -1110,7 +1092,6 @@ fn action_request_params(request: &Value) -> Map<String, Value> {
     }
     params
 }
-#[cfg(unix)]
 fn render_live_html(
     project: &Path,
     token: &str,
@@ -1147,7 +1128,6 @@ fn render_live_html(
     Ok(trel_render_html::render_document(&tree, &options))
 }
 
-#[cfg(unix)]
 fn http_respond(
     stream: &mut std::net::TcpStream,
     status: &str,
@@ -1164,12 +1144,10 @@ fn http_respond(
     stream.flush()
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn preview_error_value(code: &str, message: &str) -> Value {
     json!({ "ok": false, "error": { "code": code, "message": message } })
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn action_response_value(ok: bool, payload: Value, html: Option<String>) -> Value {
     if ok {
         json!({
@@ -1183,7 +1161,6 @@ fn action_response_value(ok: bool, payload: Value, html: Option<String>) -> Valu
     }
 }
 
-#[cfg(unix)]
 fn preview_json_error(
     stream: &mut std::net::TcpStream,
     status: &str,
@@ -1199,23 +1176,6 @@ fn preview_json_error(
     )
 }
 
-#[cfg(not(unix))]
-#[allow(clippy::too_many_arguments)]
-fn serve_preview(
-    _project: &Path,
-    _port: u16,
-    _open: bool,
-    _pretty: bool,
-    _theme: Option<String>,
-    _theme_tokens: Option<trel_theme::Theme>,
-    _direction: Option<String>,
-    _lang: Option<String>,
-) -> i32 {
-    eprintln!("error: `trel preview --serve` requires Unix domain sockets (macOS / Linux)");
-    1
-}
-
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn serve_preview(
     project: &Path,
@@ -1281,7 +1241,6 @@ fn serve_preview(
     0
 }
 
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn handle_preview_connection(
     mut stream: std::net::TcpStream,

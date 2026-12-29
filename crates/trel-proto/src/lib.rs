@@ -1,14 +1,17 @@
-//! `trel-proto`: line-delimited JSON session protocol over a local Unix domain socket.
-//! Every request must carry the per-session token; the socket and descriptor are user-only.
+//! `trel-proto`: line-delimited JSON session protocol over a local transport.
+//!
+//! Unix builds use a user-only Unix domain socket. Windows (and other non-Unix builds) use a
+//! loopback-only TCP listener (`127.0.0.1:0`) whose chosen address is published in the
+//! `--socket` endpoint discovery file. Every request must carry the per-session token.
 
 use serde_json::{json, Map, Value};
-use std::io::BufRead;
-#[cfg(unix)]
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, Write};
 use trel_core::{Action, UserError};
 use trel_runtime::{App, AppInit, NodeCheck, Session, TreeQuery};
 
 /// Arguments accepted by a generated session binary (`--session --socket X --token Y --seed N`).
+/// On Unix `socket` is the Unix domain socket path; on non-Unix it is the path where the server
+/// publishes its loopback TCP endpoint (`127.0.0.1:<port>`).
 #[derive(Clone, Debug)]
 pub struct SessionArgs {
     pub socket: String,
@@ -65,36 +68,27 @@ pub fn serve<A: App>(session: Session<A>, socket: &str, token: &str) {
     }
     #[cfg(not(unix))]
     {
-        let _ = (session, socket, token);
-        eprintln!("trel-proto: the MVP session server supports Unix domain sockets only");
-        std::process::exit(1);
+        serve_loopback_tcp(session, socket, token);
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 enum DispatchOut {
     Reply(Value),
     Shutdown(Value),
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 /// Largest checkpoint accepted by chunked restore (`restore_begin` total bytes).
-#[cfg_attr(not(unix), allow(dead_code))]
 pub const MAX_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
 /// Largest text chunk accepted by one `restore_chunk` call. Even with JSON escaping a
 /// valid request line stays well below the 1 MiB line limit.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub const MAX_RESTORE_CHUNK_BYTES: usize = 128 * 1024;
 /// A partial chunked restore is discarded after this much inactivity.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub const RESTORE_UPLOAD_IDLE_MS: u64 = 60_000;
-#[cfg(unix)]
 const IDLE_TIMEOUT_SECS: u64 = 30;
 
 /// Reads one newline-terminated line without ever buffering more than `limit` bytes.
 /// Returns `Ok(None)` at EOF, or an `InvalidData` error when a line exceeds `limit`.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn read_line_bounded<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
     loop {
@@ -138,7 +132,6 @@ fn read_line_bounded<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Resul
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug)]
 struct StagedRestore {
     id: String,
@@ -149,14 +142,12 @@ struct StagedRestore {
 
 /// Single-slot, bounded staging area for chunked checkpoint uploads. All protocol
 /// connections for a session share one staging instance on the session thread.
-#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Default)]
 struct RestoreStaging {
     next_id: u64,
     upload: Option<StagedRestore>,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn restore_upload_not_found() -> UserError {
     UserError::new(
         "protocol/upload-not-found",
@@ -164,7 +155,6 @@ fn restore_upload_not_found() -> UserError {
     )
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 impl RestoreStaging {
     fn new() -> Self {
         Self::default()
@@ -276,7 +266,6 @@ impl RestoreStaging {
     }
 }
 
-#[cfg(unix)]
 struct SessionJob {
     line: String,
     reply: std::sync::mpsc::Sender<(String, bool)>,
@@ -433,7 +422,178 @@ fn serve_unix<A: App>(mut session: Session<A>, socket_path: &str, token: &str) {
     let _ = std::fs::remove_file(socket_path);
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+/// Handles one loopback TCP connection on its own thread, mirroring the Unix worker:
+/// requests are serialized through the session channel, bounded by the 1 MiB line limit and
+/// the 30 s read/write idle timeouts.
+#[cfg(not(unix))]
+fn handle_tcp_connection(
+    mut stream: std::net::TcpStream,
+    job_tx: std::sync::mpsc::Sender<SessionJob>,
+) {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let Ok(read_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_stream);
+    loop {
+        match read_line_bounded(&mut reader, MAX_REQUEST_BYTES) {
+            Ok(Some(bytes)) => {
+                let line = String::from_utf8_lossy(&bytes).to_string();
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let (reply_tx, reply_rx) = mpsc::channel();
+                let (ack_tx, ack_rx) = mpsc::channel();
+                if job_tx
+                    .send(SessionJob {
+                        line,
+                        reply: reply_tx,
+                        ack: ack_rx,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                let Ok((text, should_shutdown)) =
+                    reply_rx.recv_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS))
+                else {
+                    break;
+                };
+                let written = writeln!(stream, "{text}")
+                    .and_then(|_| stream.flush())
+                    .is_ok();
+                let _ = ack_tx.send(());
+                if !written || should_shutdown {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) {
+                    break;
+                }
+                let response = error_response(
+                    Value::Null,
+                    UserError::new(
+                        "protocol/request-too-large",
+                        format!("request line rejected: {error}"),
+                    ),
+                );
+                let text = serde_json::to_string(&response).unwrap_or_else(|_| {
+                    "{\"ok\":false,\"error\":{\"code\":\"protocol/request-too-large\",\"message\":\"request line rejected\"}}"
+                        .into()
+                });
+                let _ = writeln!(stream, "{text}").and_then(|_| stream.flush());
+                break;
+            }
+        }
+    }
+}
+
+/// Publishes the loopback endpoint chosen by the OS into the `--socket` discovery file.
+#[cfg(not(unix))]
+fn publish_loopback_endpoint(path: &str, endpoint: &str) -> std::io::Result<()> {
+    std::fs::write(path, format!("{endpoint}\n"))
+}
+
+/// Non-Unix session server: binds an IPv4 loopback listener on an ephemeral port, publishes
+/// the endpoint to the discovery file, then serves the same line-delimited JSON protocol.
+#[cfg(not(unix))]
+fn serve_loopback_tcp<A: App>(mut session: Session<A>, endpoint_file: &str, token: &str) {
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("trel-proto: cannot bind loopback TCP listener: {error}");
+            std::process::exit(1);
+        }
+    };
+    let endpoint = match listener.local_addr() {
+        Ok(addr) if addr.ip().is_loopback() && addr.port() != 0 => {
+            format!("127.0.0.1:{}", addr.port())
+        }
+        Ok(addr) => {
+            eprintln!("trel-proto: loopback listener returned non-loopback address {addr}");
+            std::process::exit(1);
+        }
+        Err(error) => {
+            eprintln!("trel-proto: cannot read loopback listener address: {error}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(error) = publish_loopback_endpoint(endpoint_file, &endpoint) {
+        eprintln!("trel-proto: cannot publish endpoint {endpoint_file}: {error}");
+        std::process::exit(1);
+    }
+    if let Err(error) = listener.set_nonblocking(true) {
+        let _ = std::fs::remove_file(endpoint_file);
+        eprintln!("trel-proto: cannot configure listener: {error}");
+        std::process::exit(1);
+    }
+
+    let (job_tx, job_rx) = mpsc::channel::<SessionJob>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let accept_stop = Arc::clone(&stop);
+    let accept_handle = std::thread::spawn(move || {
+        while !accept_stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(IDLE_TIMEOUT_SECS)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(IDLE_TIMEOUT_SECS)));
+                    let job_tx = job_tx.clone();
+                    std::thread::spawn(move || handle_tcp_connection(stream, job_tx));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    });
+
+    let mut staging = RestoreStaging::new();
+    let clock_start = std::time::Instant::now();
+    let elapsed_ms = || clock_start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    loop {
+        let job = match job_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(job) => job,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Drop expired partial uploads even while the session is idle.
+                staging.expire(elapsed_ms());
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let (response, should_shutdown) =
+            handle_line_with_staging(&mut session, token, &job.line, &mut staging, elapsed_ms());
+        let text = serde_json::to_string(&response).unwrap_or_else(|_| {
+            "{\"ok\":false,\"error\":{\"code\":\"internal\",\"message\":\"failed to serialize response\"}}"
+                .into()
+        });
+        let _ = job.reply.send((text, should_shutdown));
+        if should_shutdown {
+            // Wait for the worker to flush the shutdown reply before returning/exiting.
+            let _ = job.ack.recv_timeout(Duration::from_secs(5));
+            break;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = accept_handle.join();
+    let _ = std::fs::remove_file(endpoint_file);
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -445,7 +605,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn error_response(id: Value, error: UserError) -> Value {
     json!({ "id": id, "ok": false, "error": error })
 }
@@ -456,7 +615,6 @@ fn handle_line<A: App>(session: &mut Session<A>, token: &str, line: &str) -> (Va
     handle_line_with_staging(session, token, line, &mut staging, 0)
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn handle_line_with_staging<A: App>(
     session: &mut Session<A>,
     token: &str,
@@ -510,7 +668,6 @@ fn handle_line_with_staging<A: App>(
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, UserError> {
     params
         .get(key)
@@ -518,12 +675,10 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, UserError> {
         .ok_or_else(|| UserError::invalid_input(format!("missing `{key}`")).with_field(key))
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn opt_usize(params: &Value, key: &str) -> Option<usize> {
     params.get(key).and_then(|v| v.as_u64()).map(|n| n as usize)
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn dispatch<A: App>(
     session: &mut Session<A>,
     method: &str,

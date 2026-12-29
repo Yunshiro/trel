@@ -579,7 +579,7 @@ fn restore_command_reports_file_errors_before_contacting_a_session() {
         .contains("invalid checkpoint JSON"));
 
     // A syntactically valid file proceeds to the session RPC layer, which fails cleanly
-    // without a running session on every platform (Unix socket only).
+    // without a running session on every platform (Unix socket / Windows loopback TCP).
     let valid = root.path.join("valid.json");
     fs::write(&valid, "{}").unwrap();
     let output = run_in(&root.path, &["--json", "restore", &valid.to_string_lossy()]);

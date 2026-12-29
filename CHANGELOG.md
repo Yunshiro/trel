@@ -17,6 +17,18 @@ All notable changes to this project are documented in this file.
   unclosed fences/partial inline markers for streaming chat content. Added
   preview CSS for the new blocks, parsing/rendering/XSS tests and JS harness
   coverage for the copy button.
+- Windows session transport: Unix builds keep the user-only Unix domain socket,
+  while Windows (and other non-Unix builds) serve the same line-delimited JSON
+  protocol on an IPv4 loopback-only TCP listener (`127.0.0.1:0`). The server
+  publishes its chosen `127.0.0.1:<port>` endpoint in the `--socket` temporary
+  discovery file; the CLI validates and connects only to numeric loopback
+  addresses and records `socket_file` in `.trel/session.json` for cleanup.
+  `trel run`, `invoke`, `act`, `observe`, `expect`, `trace`, `wait`, `undo`,
+  `redo`, `signal`, `checkpoint`, `restore`, `stop` and `preview --serve` now
+  work on Windows with the same per-session token auth, 1 MiB request line
+  limit, 30 s idle/RPC timeouts, per-connection threads, chunked restore limits
+  and preview `Host`/`Origin`/`Content-Type`/token checks; `trel stop` falls
+  back to `tasklist`/`taskkill` for pid termination on Windows.
 - Deterministic session checkpoints: `Session::export_checkpoint` /
   `export_checkpoint_compact` / `restore_checkpoint` / `from_checkpoint` and
   file helpers `save_checkpoint` / `save_checkpoint_compact` /
@@ -275,10 +287,11 @@ All notable changes to this project are documented in this file.
   cannot block other clients.
 - `trel run` now runs `cargo build --bin <session>` and spawns the executable
   directly instead of `cargo run`, records the real session pid, and cleans up
-  stale descriptors/socket files left by crashed sessions.
-- `trel stop` removes stale descriptor/socket files and falls back to
-  `kill -TERM`/`kill -KILL` for the recorded pid when RPC shutdown is
-  unreachable.
+  stale descriptors/socket (or Windows endpoint discovery) files left by crashed
+  sessions.
+- `trel stop` removes stale descriptor/socket (or endpoint discovery) files and
+  falls back to `kill -TERM`/`kill -KILL` (Unix) or `taskkill` (Windows) for the
+  recorded pid when RPC shutdown is unreachable.
 - Session RPC client applies 30 second read/write timeouts; the interactive
   preview server applies 10 second read/write timeouts.
 
@@ -299,8 +312,8 @@ All notable changes to this project are documented in this file.
 - `trel new` now pins the `trel` dependency to the CLI's release version by
   default (`trel = "0.1.0"`); use `--trel-path` for local development.
 - Declared MSRV raised from 1.80 to 1.85 to match the locked dependency tree.
-- CLI builds on Windows; session commands fail with a clear Unix-socket
-  message instead of failing to compile.
+- CLI and session commands build and run on Windows through the loopback TCP
+  session transport; Unix behavior remains on Unix domain sockets.
 
 ### Fixed
 - Signal-chain domain delta merging now skips non-object deltas (including

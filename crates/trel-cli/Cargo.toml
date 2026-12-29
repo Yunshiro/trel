@@ -24,5 +24,9 @@ trel-codegen.workspace = true
 trel-render-html.workspace = true
 trel-theme.workspace = true
 
+[dev-dependencies]
+trel-proto.workspace = true
+trel-runtime.workspace = true
+
 [lints]
 workspace = true

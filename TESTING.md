@@ -18,7 +18,7 @@ sh scripts/check.sh
 4. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`
 5. 构建 `trel` CLI，并在 `examples/tasks` 中运行 `trel check` 与 `trel test`
 
-CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MSRV（Rust 1.85）`cargo check --workspace --all-targets --locked` 与脚手架 e2e。Windows 上会话类命令依赖 Unix domain socket，因此不运行 `trel run/invoke/preview --serve`；静态 CLI 命令与所有纯逻辑/渲染/解析测试均在 Windows 运行。Windows 本地请用 Git Bash 运行 `scripts/check.sh`。
+CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MSRV（Rust 1.85）`cargo check --workspace --all-targets --locked` 与脚手架 e2e。Windows 上会话协议通过仅绑定 `127.0.0.1` 的回环 TCP 与临时端点 discovery 文件运行，因此跨平台测试覆盖真实会话的 `run`/`invoke`/`observe`/`signal`/`checkpoint`/`restore`/`preview --serve` 与 `stop`（包括 pid 兜底终止）；静态 CLI 命令与所有纯逻辑/渲染/解析测试同样在 Windows 运行。Windows 本地请用 Git Bash 运行 `scripts/check.sh`（若本机 shell/PATH 环境导致脚本失败，可直接分别运行等价的 cargo 命令）。
 
 ## 测试分层与位置
 
@@ -36,6 +36,7 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | 交互脚本行为 | `crates/trel-render-html/tests/js_harness.js`（由 `tests/interactive_js.rs` 调用） | 零 npm 依赖的 Node harness 从 `js.rs` 提取 IIFE 并配最小 DOM/fetch stub，真实执行队列按最后编辑顺序合并、Upload 子按钮与拖放、旧响应不覆盖新输入、clear 控件、Disabled/未声明 action 控件不请求且不本地改写（含 Upload/TagInput/Rating/Row/Slider/通用按钮）、小数 Rating roving、CommandPalette 关闭重开不泄漏过滤值、CommandPalette/Dialog Escape、TagInput/Masked/Otp、Markdown 代码块复制按钮（成功/失败反馈且不发预览请求），以及 gallery 与 Rust 渲染 fixture（disabled upload/tag、rating 2.5、Row 声明 select）实际标记；本机无 `node` 时测试打印 skip 说明并通过 |
 | 结构化 Markdown | `crates/trel-render-html/tests/markdown.rs` | 块/行内解析模型、HTML 渲染、新元素 XSS/转义与手写恶意模型防绕过、部分/未闭合流式输入容错、表格对齐与代码/转义管道 |
 | CLI 跨平台 e2e | `crates/trel-cli/tests/cli_e2e.rs` | `trel new`/`gen`/`check --no-cargo`/`explain`/`catalog`/`docs`，JSON/人类输出、退出码、诊断码、`gen` 幂等与漂移检测（`TREL-GEN-0001/0002/0003`）、CRLF 归一化、临时目录清理 |
+| 会话传输与 CLI 会话 e2e | `crates/trel-proto/tests/transport_roundtrip.rs`、`crates/trel-cli/tests/session_e2e.rs` | 跨平台（含 Windows 回环 TCP）真实会话服务器连接发现与清理、token 鉴权、`describe`/`invoke`/`observe`/`signal`/`checkpoint`/`restore`（含分块）/`undo`/`redo`/shutdown，以及 CLI 子进程的会话命令、`preview --serve` 安全头/token 拒绝与 `trel stop` pid 兜底终止 |
 | 预览安全纯函数 | `crates/trel-cli/src/main.rs` 内 `preview_security_tests` | 跨平台（含 Windows）验证 `Host`/`Origin`/token 常量时间比较、HTML 转义、HTTP 请求头解析、`Content-Type` 与 `Content-Length` 边界 |
 | 示例应用 | `examples/tasks/tests/` | 手写流程、生成测试与语义快照、HTML 预览断言 |
 | 性能与规模 | `crates/trel-runtime/tests/runtime_perf.rs` | 大树 diff/observe/undo 正确性；忽略基准用 `cargo test -p trel-runtime --test runtime_perf -- --ignored --nocapture` 手动运行 |
@@ -60,7 +61,7 @@ cargo build -p trel-cli --locked
 
 - **不引入新依赖**：模糊/属性式测试使用固定种子的本地伪随机数（xorshift），所有命令使用 `--locked`。交互脚本行为测试只调用环境中的 `node` 运行手写 harness，不提交 `package.json`/`node_modules` 或前端打包链；缺少 `node` 时按 skip 处理并通过。
 - **确定性**：随机测试必须固定种子，失败可复现；不要使用真实时间、网络或未播种随机数。
-- **跨平台**：路径比较先归一化 `\`/`/`；文件内容比较先归一化 CRLF/LF；依赖 Unix domain socket 的测试保持 `#[cfg(unix)]`。标记为 cross-platform 的测试应在 Windows 可编译可运行。
+- **跨平台**：路径比较先归一化 `\`/`/`；文件内容比较先归一化 CRLF/LF；会话传输测试通过平台端点工作（Unix socket / Windows 回环 TCP），仅平台专属逻辑（如 Unix socket 文件类型检查、Windows `taskkill` 路径）使用 `#[cfg(unix)]`/`#[cfg(not(unix))]`。标记为 cross-platform 的测试应在 Windows 可编译可运行。
 - **临时目录**：CLI e2e 在系统临时目录创建唯一目录并在 `Drop` 中清理；若测试中断，可手动删除名称以 `trel cli e2e-` 开头的残留目录。
 - **HTML 稳定性摘要**：`crates/trel-render-html/tests/html_stability.rs` 中的 `STABLE_STRUCTURE_HASH` 由 body 内语义标签、`data-node`、`role`/`aria-*`/`data-*` 及少量结构属性计算，忽略 `<style>`、文案与 `class`/`style` 展示属性。仅当有意修改组件标记/ARIA/节点结构时，运行测试并把断言输出中的新摘要更新到常量；主题、CSS 与纯文案改动不应改动它。
 - **生成文件**：不要手改 `examples/tasks/src/generated/**`、`examples/tasks/tests/generated_*.rs` 或 `previews/**`；修改规格或生成器后运行 `trel gen`，语义快照更新先审阅 diff 再 `trel bless`。
