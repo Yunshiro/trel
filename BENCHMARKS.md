@@ -39,7 +39,7 @@ cargo run -p trel-bench --release -- --rows 2000 --iterations 300 \
 - `html.render` / `html.render.dark`：语义树 → 完整 HTML 文档（默认/暗色主题）吞吐
 - `html.render.gallery`：全角色画廊树的 HTML 渲染
 - `native.mock_frame`：GPUI mock-platform 上大列表树的布局+绘制帧时间
-- `native.chat_stream`：1000 条虚拟化聊天消息（每项含 `RichText` 聊天 Markdown 块）持续追加 token 流的帧时间、增量解析统计（`full_parses`/`incremental_feeds`/`appended_bytes`）与虚拟化渲染项数/粘底偏移；`--only chat` 只跑该场景，`--chat-messages`/`--chat-updates` 控制规模
+- `native.chat_stream`：1000 条虚拟化聊天消息（每项含 `RichText` 聊天 Markdown 块）持续追加 token 流的帧时间、增量解析统计（`full_parses`/`incremental_feeds`/`appended_bytes`）与虚拟化渲染项数/粘底偏移；并附加进程常驻内存字段 `rss_before_kb`/`rss_after_kb`/`rss_delta_kb`（单位 KiB，见下文内存口径）；`--only chat` 只跑该场景，`--chat-messages`/`--chat-updates` 控制规模
 
 `cargo run -p trel-bench -- --help` 打印完整参数说明。`--quick` / `--large` 与显式参数可
 组合（后面的显式参数覆盖 profile）；默认配置为：`rows=1200`、`runtime_iterations=200`、
@@ -58,6 +58,7 @@ cargo run -p trel-bench --release -- --rows 2000 --iterations 300 \
 - `large_list.diff_observe` 的 `tree_diff` 重复 5 次取均值/最小/最大；`observe` 对同一会话
   只读重复观测。
 - `native.chat_stream` 同样使用 mock 平台（不测 GPU 帧时间/真实像素），但驱动真实 `TrelView` 虚拟列表 + `RichText` 增量解析缓存；`mock_fps` 是 update 循环吞吐倒数。
+- `native.chat_stream` 的进程内存字段单位为 KiB（1024 字节），仅使用标准库与平台 API/系统调用，不引入新依赖：Linux 读取 `/proc/self/status` 的 `VmRSS:`（kB），macOS 调用 `task_info(MACH_TASK_BASIC_INFO)` 取 `resident_size`（失败时回退到单次 `ps -o rss= -p <pid>`），Windows 调用 `GetProcessMemoryInfo` 取工作集大小（`WorkingSetSize / 1024`）。`rss_before_kb` 在构建聊天消息列表之前采样，`rss_after_kb` 在全部流式更新、最终绘制与统计读取之后采样，`rss_delta_kb = rss_after_kb - rss_before_kb`（有符号整数，内存回落时可为负）。它反映整个进程 RSS（含 GPUI mock 上下文、解析缓存与分配器保留的空闲页），不是精确堆分配量或泄漏判定；`rss_delta_kb` 受首次初始化/分配器行为影响，跨机器仅作量级参考。某个平台无法取得 RSS 时相应字段打印 `-`（`rss_delta_kb` 也打印 `-`）。
 - `native.mock_frame` 使用 `gpui::TestAppContext` 的 mock 平台执行真实元素树布局与绘制记录，
   **不创建 GPU 设备/窗口、不测量真实 GPU 帧时间，也不产生 PNG 像素**（GPUI 0.3.0 在 Windows
   不提供 `PlatformHeadlessRenderer`）。`mock_fps` 只是 mock 平台布局+绘制吞吐的倒数，不能
@@ -93,10 +94,12 @@ native.mock_frame items=400 frames=15 setup_first_draw_ms=85.816 frame_avg_ms=19
 `cargo run -p trel-bench --release --locked -- --quick --only chat`
 
 ```text
-native.chat_stream messages=1000 updates=15 setup_first_draw_ms=29.477 total_ms=84.53 frame_avg_ms=5.635 frame_min_ms=4.363 frame_max_ms=10.146 mock_fps=177.5 full_parses=1 incremental_feeds=15 appended_bytes=110 total_items=1000 rendered_items=9 scroll_offset=71841.0 max_offset=71841.0
+native.chat_stream messages=1000 updates=15 setup_first_draw_ms=28.766 total_ms=86.59 frame_avg_ms=5.773 frame_min_ms=4.422 frame_max_ms=10.703 mock_fps=173.2 full_parses=1 incremental_feeds=15 appended_bytes=110 total_items=1000 rendered_items=9 scroll_offset=71841.0 max_offset=71841.0 rss_before_kb=9872 rss_after_kb=27968 rss_delta_kb=18096
 ```
 
-（`full_parses=1` 表示 1000 条消息首次解析后 15 次追加只做增量尾部解析；`rendered_items=9` 说明虚拟列表只渲染可见项。）
+（`full_parses=1` 表示 1000 条消息首次解析后 15 次追加只做增量尾部解析；`rendered_items=9` 说明虚拟列表只渲染可见项；`rss_*` 为本次运行的进程 RSS 采样，单位 KiB。）
+
+`trel-bench` 的 RSS 辅助带有小型单元测试（`cargo test -p trel-bench --locked`），在支持的平台上断言返回正值并校验缺失值的 `-` 格式化。
 
 - 解读：`runtime.transition` / `runtime.streaming_batch` 每次 `Session::invoke` 都重建 1200 行
   `ScaleApp` 的完整语义树并走快照/diff/日志/undo 路径，因此单次耗时约数十毫秒，反映当前运行时

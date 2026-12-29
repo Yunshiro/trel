@@ -19,6 +19,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 trel-store-sqlite.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

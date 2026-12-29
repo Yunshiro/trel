@@ -1308,7 +1308,8 @@ fn chat_tree(messages: &[ChatMessage]) -> SemanticTree {
   `INSERT/UPDATE/DELETE`）。`session.app()` 可读取提交后的 `&App`（`App` 无需暴露额外接口）。
 - 领域表需要自己维护 schema 版本/迁移；`trel-store-sqlite` 的内部表不能当作领域表使用。
 
-`rusqlite` 最小示意（仅为草图，错误类型按项目统一转换）：
+`rusqlite` 最小示意（错误类型按项目统一转换；完整可编译测试见
+[`crates/trel-runtime/tests/handwritten_rusqlite.rs`](crates/trel-runtime/tests/handwritten_rusqlite.rs)）：
 
 ```rust
 use rusqlite::{params, Connection};
@@ -1402,6 +1403,22 @@ if let Ok(report) = session.act("notes/add", Action::Click, None) {
 操作做校验并在事务中保存、成功后再 `Session` 提交），或改用 6.2 的运行时存储钩子（它
 在提交前调用 `save_to_store`，失败会回滚内存转换）。仅在 `Ok` 后保存的简单模式在写入
 失败时需要自行补偿/上报，不能静默忽略。
+
+**可编译参考**：[`crates/trel-runtime/tests/handwritten_rusqlite.rs`](crates/trel-runtime/tests/handwritten_rusqlite.rs)
+直接使用 `rusqlite::Connection` 建立显式领域表（`projects`/`tasks`，含列类型、外键
+`tasks.project_id REFERENCES projects(id) ON DELETE CASCADE` 与 `idx_tasks_project` 索引），
+启动时读行并经 `Session::launch(seed, |_| DomainApp::from_rows(...))` 构造应用；每次成功
+提交后把 `session.app()` 在单个事务里写回。测试覆盖：
+
+- 成功提交后 `session.app()` 与数据库行一致，跨重启（重新打开连接、读行、启动新
+  `Session`）恢复持久化状态与 `state_hash`；
+- 领域转换失败（空标题 `validation/field`、未知任务 `not-found`）后 Session（含 `rev`）
+  与 SQLite 均保持不变；
+- `act`/`undo`/`redo` 等成功提交都经宿主事务持久化；
+- 注入“Session 已提交但宿主 SQL 写入失败”后，利用可撤销操作的 `session.undo()` 补偿
+  回滚内存状态并重新持久化（非撤销的 signal/on_event 提交不能这样补偿，需要重试/上报
+  或改用 6.2 的 `Store` 钩子）；
+- 外键约束拒绝指向不存在项目的任务行，并清理临时数据库文件。
 
 ### 6.2 运行时托管：`Store` trait 与 `Session::launch_with_store`
 
@@ -1678,6 +1695,7 @@ let with_bounds = build_tree_with_bounds(&tree, |node_id| {
 | [`crates/trel-render-gpui/tests/runtime_integration.rs`](crates/trel-render-gpui/tests/runtime_integration.rs) | mock-platform 端到端：`on_action`、`on_text_change`（跳过 composing）、`set_tree`、undo/redo 与 Session 树一致。 |
 | [`crates/trel-render-gpui/tests/input_contracts.rs`](crates/trel-render-gpui/tests/input_contracts.rs) | Enter 提交/Shift+Enter/IME 组合守卫、macOS 行/文档编辑键、流式 `set_tree` 保持草稿/焦点/IME 的 mock 测试。 |
 | [`crates/trel-render-gpui/tests/a11y_integration.rs`](crates/trel-render-gpui/tests/a11y_integration.rs) | 激活 GPUI 内置 AccessKit 并校验 Trel 语义节点发布到 `debug_a11y_tree_json`。 |
+| [`crates/trel-runtime/tests/handwritten_rusqlite.rs`](crates/trel-runtime/tests/handwritten_rusqlite.rs) | 6.1 宿主自有 `rusqlite` 领域库：显式 schema/外键/索引、启动读行构造 `App`、提交后事务写回、失败转换不改变 Session/SQLite、undo/redo 持久化、宿主写失败后的补偿回滚、跨重启恢复与外键约束断言。 |
 | [`crates/trel-runtime/tests/handwritten_store_guide.rs`](crates/trel-runtime/tests/handwritten_store_guide.rs) | 手写 `DomainApp` + `SqliteStore`：`projects`/`tasks` 集合行映射、`Session::launch_with_store` 启动加载与提交后持久化、失败不落盘、undo 持久化与跨会话重启断言。 |
 | [`crates/trel-render-gpui/tests/board_drag.rs`](crates/trel-render-gpui/tests/board_drag.rs) / [`examples/board_drag.rs`](crates/trel-render-gpui/examples/board_drag.rs) | 3 列看板拖拽（同列重排、跨列、空列）与 `on_host_event → Session::act_drag` recipe。 |
 | [`crates/trel-render-gpui/tests/chat_stream.rs`](crates/trel-render-gpui/tests/chat_stream.rs) / [`examples/chat_stream.rs`](crates/trel-render-gpui/examples/chat_stream.rs) | 1000 条虚拟化消息 + RichText 流式追加/粘底与增量缓存统计；基准 `trel-bench -- --quick --only chat`。 |

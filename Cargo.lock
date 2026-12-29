@@ -5485,6 +5485,7 @@ dependencies = [
 name = "trel-runtime"
 version = "0.1.0"
 dependencies = [
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",

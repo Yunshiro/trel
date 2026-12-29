@@ -183,6 +183,167 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+/// Current-process resident set size in KiB (`None` when unavailable).
+mod rss {
+    #[cfg(target_os = "linux")]
+    pub fn current_rss_kb() -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+                return Some(kb);
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn current_rss_kb() -> Option<u64> {
+        mach::current_rss_kb().or_else(ps_fallback)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ps_fallback() -> Option<u64> {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8(output.stdout).ok()?.trim().parse().ok()
+    }
+
+    #[cfg(target_os = "macos")]
+    mod mach {
+        type KernReturn = i32;
+        type MachPort = u32;
+        type NaturalT = u32;
+
+        #[repr(C)]
+        struct MachTaskBasicInfo {
+            virtual_size: u64,
+            resident_size: u64,
+            resident_size_max: u64,
+            user_time: [u32; 2],
+            system_time: [u32; 2],
+            policy: i32,
+            suspend_count: i32,
+        }
+
+        const MACH_TASK_BASIC_INFO: u32 = 20;
+
+        extern "C" {
+            static mach_task_self_: MachPort;
+            fn task_info(
+                target_task: MachPort,
+                flavor: u32,
+                task_info_out: *mut MachTaskBasicInfo,
+                task_info_count: *mut u32,
+            ) -> KernReturn;
+        }
+
+        pub fn current_rss_kb() -> Option<u64> {
+            let mut info = std::mem::MaybeUninit::<MachTaskBasicInfo>::zeroed();
+            let mut count =
+                (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<NaturalT>()) as u32;
+            let kr = unsafe {
+                task_info(
+                    mach_task_self_,
+                    MACH_TASK_BASIC_INFO,
+                    info.as_mut_ptr(),
+                    &mut count,
+                )
+            };
+            if kr != 0 {
+                return None;
+            }
+            let info = unsafe { info.assume_init() };
+            Some(info.resident_size / 1024)
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn current_rss_kb() -> Option<u64> {
+        win::current_rss_kb()
+    }
+
+    #[cfg(windows)]
+    mod win {
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+        }
+
+        #[link(name = "psapi")]
+        extern "system" {
+            fn GetProcessMemoryInfo(
+                process: *mut c_void,
+                counters: *mut ProcessMemoryCounters,
+                cb: u32,
+            ) -> i32;
+        }
+
+        pub fn current_rss_kb() -> Option<u64> {
+            let mut counters = ProcessMemoryCounters {
+                cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+                page_fault_count: 0,
+                peak_working_set_size: 0,
+                working_set_size: 0,
+                quota_peak_paged_pool_usage: 0,
+                quota_paged_pool_usage: 0,
+                quota_peak_non_paged_pool_usage: 0,
+                quota_non_paged_pool_usage: 0,
+                pagefile_usage: 0,
+                peak_pagefile_usage: 0,
+            };
+            let ok = unsafe {
+                GetProcessMemoryInfo(
+                    GetCurrentProcess(),
+                    &mut counters,
+                    std::mem::size_of::<ProcessMemoryCounters>() as u32,
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+            Some((counters.working_set_size / 1024) as u64)
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    pub fn current_rss_kb() -> Option<u64> {
+        None
+    }
+}
+
+fn format_rss(value: Option<u64>) -> String {
+    value.map_or_else(|| "-".to_string(), |kb| kb.to_string())
+}
+
+fn format_rss_delta(before: Option<u64>, after: Option<u64>) -> String {
+    match (before, after) {
+        (Some(before), Some(after)) => (after as i64 - before as i64).to_string(),
+        _ => "-".to_string(),
+    }
+}
+
 fn stats(samples: &[f64]) -> (f64, f64, f64) {
     let total: f64 = samples.iter().sum();
     let min = samples.iter().copied().fold(f64::INFINITY, f64::min);
@@ -737,6 +898,7 @@ fn bench_chat(config: &Config) {
         return;
     }
     let count = config.chat_messages;
+    let rss_before_kb = rss::current_rss_kb();
     let mut messages: Vec<String> = (0..count).map(chat_message_markdown).collect();
     if let Some(last) = messages.last_mut() {
         *last = chat_streaming_prefix(count.saturating_sub(1));
@@ -779,6 +941,7 @@ fn bench_chat(config: &Config) {
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
+    let rss_after_kb = rss::current_rss_kb();
     let (avg, min, max) = stats(&samples);
     let updates_per_sec = if total_ms > 0.0 {
         config.chat_updates as f64 / (total_ms / 1000.0)
@@ -807,8 +970,11 @@ fn bench_chat(config: &Config) {
         })
         .unwrap_or((0, 0, 0.0, 0.0));
     println!(
-        "native.chat_stream messages={count} updates={} setup_first_draw_ms={setup_ms:.3} total_ms={total_ms:.2} frame_avg_ms={avg:.3} frame_min_ms={min:.3} frame_max_ms={max:.3} mock_fps={updates_per_sec:.1} full_parses={full_parses} incremental_feeds={incremental_feeds} appended_bytes={appended_bytes} total_items={total_items} rendered_items={rendered_items} scroll_offset={scroll_offset:.1} max_offset={max_offset:.1}",
-        config.chat_updates
+        "native.chat_stream messages={count} updates={} setup_first_draw_ms={setup_ms:.3} total_ms={total_ms:.2} frame_avg_ms={avg:.3} frame_min_ms={min:.3} frame_max_ms={max:.3} mock_fps={updates_per_sec:.1} full_parses={full_parses} incremental_feeds={incremental_feeds} appended_bytes={appended_bytes} total_items={total_items} rendered_items={rendered_items} scroll_offset={scroll_offset:.1} max_offset={max_offset:.1} rss_before_kb={} rss_after_kb={} rss_delta_kb={}",
+        config.chat_updates,
+        format_rss(rss_before_kb),
+        format_rss(rss_after_kb),
+        format_rss_delta(rss_before_kb, rss_after_kb)
     );
 }
 
@@ -835,4 +1001,25 @@ fn main() {
     bench_html(&config);
     bench_native(&config);
     bench_chat(&config);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn current_rss_reports_positive_kb_on_supported_os() {
+        let rss = super::rss::current_rss_kb();
+        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+            let kb = rss.expect("RSS should be available on supported OSes");
+            assert!(kb > 0, "RSS should be positive, got {kb} KiB");
+        }
+    }
+
+    #[test]
+    fn rss_formatting_handles_missing_values() {
+        assert_eq!(super::format_rss(Some(42)), "42");
+        assert_eq!(super::format_rss(None), "-");
+        assert_eq!(super::format_rss_delta(Some(10), Some(25)), "15");
+        assert_eq!(super::format_rss_delta(Some(25), Some(10)), "-15");
+        assert_eq!(super::format_rss_delta(None, Some(10)), "-");
+    }
 }
