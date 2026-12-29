@@ -34,15 +34,20 @@
 //!   needs Rust 1.89), newer than the rest of the workspace's 1.85 MSRV.
 
 pub mod components;
+pub mod focus;
 pub mod icons;
+pub mod interaction;
 pub mod layout;
+pub mod overlay;
+mod state;
 pub mod text;
 pub mod theme;
 pub mod view;
 
 pub use components::{
-    fallback_roles, is_supported, render_node, supported_roles, ActionCallback, ActionEvent,
-    RenderContext, RenderKind, SUPPORTED_ROLES,
+    fallback_roles, is_local_image_path, is_supported, render_node, supported_roles,
+    ActionCallback, ActionEvent, RenderContext, RenderKind, TextChangeCallback, TextChangeEvent,
+    SUPPORTED_ROLES,
 };
 pub use text::{FontKind, FontStack, Fonts, TypeScale, TypeSpec, Typography};
 pub use theme::{

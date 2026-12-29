@@ -287,9 +287,9 @@ cd examples/tasks
 | | List (`list` / `list_item`)、Row (`row`) | 纵向堆叠 / 横向排列容器；`Toolbar` 用于页面工具栏 |
 | 页面骨架 | Window、Screen、Toolbar、Heading、Text、Status | 1120px 双轨页面框架、顶栏、hero、工具栏分区与统计 |
 
-## 原生 GPU 渲染（trel-render-gpui，T0 实验）
+## 原生 GPU 渲染（trel-render-gpui，T0/T1 实验）
 
-`crates/trel-render-gpui` 在 GPUI 0.3.0 上提供原生窗口渲染的 T0 骨架：读取同一份 `SemanticTree`，把 `trel-theme` 的颜色/字体/圆角/间距/阴影/动效 token 映射为 GPUI 类型，并渲染核心角色。它独立于 HTML 预览与 `trel` 门面 crate，不改变现有 `trel` 的依赖与行为。GPUI 0.3.0 跟踪最新 stable（其依赖图当前需要 Rust 1.89+，高于工作区其余部分的 1.85 MSRV）。完整用法、迁移步骤与角色矩阵说明见 [NATIVE_RENDERER_GUIDE.md](NATIVE_RENDERER_GUIDE.md)，版本/兼容/MSRV 策略见 [VERSIONING.md](VERSIONING.md)，可运行基准见 [BENCHMARKS.md](BENCHMARKS.md)，可运行窗口示例为 `cargo run -p trel-render-gpui --example hello`。
+`crates/trel-render-gpui` 在 GPUI 0.3.0 上提供原生窗口渲染与 T1 交互层：读取同一份 `SemanticTree`，把 `trel-theme` 的颜色/字体/圆角/间距/阴影/动效 token 映射为 GPUI 类型，并原生渲染 49 个角色。它独立于 HTML 预览与 `trel` 门面 crate，不改变现有 `trel` 的依赖与行为。GPUI 0.3.0 跟踪最新 stable（其依赖图当前需要 Rust 1.89+，高于工作区其余部分的 1.85 MSRV）。完整用法、迁移步骤与角色矩阵说明见 [NATIVE_RENDERER_GUIDE.md](NATIVE_RENDERER_GUIDE.md)，版本/兼容/MSRV 策略见 [VERSIONING.md](VERSIONING.md)，可运行基准见 [BENCHMARKS.md](BENCHMARKS.md)，可运行窗口示例为 `cargo run -p trel-render-gpui --example hello`。
 
 ```rust
 use trel_core::{Node, Role, SemanticTree};
@@ -305,26 +305,30 @@ let tree = SemanticTree::new(
 run(tree, RenderOptions::default().title("Trel Demo").size(960.0, 640.0));
 ```
 
-在已有 GPUI `App` 中可调用 `trel_render_gpui::open_window(cx, tree, options)`，或直接使用实现 `Render` 的 `TrelView`（`TrelView::set_tree` 更新语义树并重绘）。`RenderOptions::theme(Theme)` 接收自定义 `trel-theme` 主题，`color_scheme(ColorScheme::Dark)` 切换暗色 token；`on_action(...)` 在声明的动作（如 `Action::Click`）触发时收到 `ActionEvent { node_id, role, action }`，T0 不自行修改语义树。
+在已有 GPUI `App` 中可调用 `trel_render_gpui::open_window(cx, tree, options)`，或直接使用实现 `Render` 的 `TrelView`（`TrelView::set_tree` 更新语义树并重绘）。`RenderOptions::theme(Theme)` 接收自定义 `trel-theme` 主题，`color_scheme(ColorScheme::Dark)` 切换暗色 token；`on_action(...)` 在声明的动作（如 `Action::Click`）触发时收到 `ActionEvent { node_id, role, action }`；`on_text_change(...)` 在可编辑输入框草稿变化时收到 `TextChangeEvent { node_id, text, composing }`（不自动改写语义树，宿主更新模型后调用 `TrelView::set_tree`）；`TrelView::text_value` / `focused_node_id` / `tree` 提供本地草稿、当前焦点与宿主语义树查询。`allow_local_images(true)` 显式允许通过 GPUI 图片缓存加载本地图片文件。
 
 字体族来自主题 `--font-display` / `--font-body` / `--font-mono`，并始终追加 CJK 回退：`Noto Sans SC`、`Noto Sans CJK SC`，在 Windows 追加 `Microsoft YaHei`（macOS 追加 `PingFang SC`）。类型比例、状态视觉与角色参数（Grid cols/gap、Padding 简写、Stack 对齐、Scroll 上限、Progress 百分比、Tag/Badge/Avatar 变体等）与 HTML 预览默认值保持一致。
 
-**角色支持矩阵**（`SUPPORTED_ROLES` / `RenderKind`，当前基线共 32 个；其余 62 个角色回退为通用虚线容器并保留角色名、标签与子节点；`trel-contract-tests` 会校验 94 个 `Role` 的 schema/HTML/GPUI 分发覆盖与主题 token 一致性）：
+**角色支持矩阵**（`SUPPORTED_ROLES` / `RenderKind`，共 49 个；其余 45 个角色回退为通用虚线容器并保留角色名、标签与子节点；`trel-contract-tests` 会校验 94 个 `Role` 的 schema/HTML/GPUI 分发覆盖与主题 token 一致性）：
 
 | 分类 | 已原生渲染的 Role |
 |---|---|
 | 页面骨架与布局 | `Window`、`Screen`、`Toolbar`、`Row`、`Stack`、`Grid`、`Wrap`、`Padding`、`Spacer`、`Scroll`、`Separator` |
 | 文本与状态 | `Text`、`Heading`、`Status` |
-| 操作与输入（只读） | `Button`、`IconButton`、`TextInput`、`Textarea`、`Checkbox`、`Radio`、`Switch` |
-| 展示与媒体（占位） | `Tag`、`Avatar`、`Progress`、`Spinner`、`Skeleton`、`Card`、`Badge`、`Icon`、`Image` |
+| 操作与输入 | `Button`、`IconButton`、`TextInput`、`Textarea`、`Checkbox`、`Radio`、`Switch` |
+| 展示与媒体 | `Tag`、`Avatar`、`Progress`、`Spinner`、`Skeleton`、`Card`、`Badge`、`Icon`、`Image` |
 | 列表 | `List`、`ListItem` |
+| 浮层与导航 | `Dialog`、`Drawer`、`BottomSheet`、`ConfirmDialog`、`CommandPalette`、`Toast`、`Tooltip`、`PopupMenu`、`ContextMenu`、`Popover`、`HoverCard`、`TabList`、`Tab`、`TabPanel` |
+| 表单 | `Combobox`、`Form`、`FormField` |
 
 状态与边界：
 
-- 已映射 hover / pressed / selected / checked / focused / disabled / busy / invalid 等状态的视觉表现；输入控件为只读展示（不包含原生文本编辑、光标/选区、IME 或本地勾选状态），点击只通过 `on_action` 上报声明动作。
-- `Image` 仅渲染带 alt 文本的占位框，不加载 URL/本地文件；`Icon`/`IconButton` 使用单色文本字形，不打包 SVG 资源；`Progress` 的 `circular` 与不确定态仅为静态占位，动画未接入。
-- 只实现纯映射单测与 mock-platform 布局/绘制测试（`gpui::TestAppContext`，含点击触发 `ActionEvent`）；GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`，因此没有 PNG 像素快照黄金测试。Windows CI 的 `native-render-windows` 作业在 `windows-latest` 上以 headless mock platform 运行 `cargo test -p trel-render-gpui --locked`、`trel-contract-tests` 与 `trel-bench --quick --only native` 冒烟（不创建 GPU 设备/真实窗口，不宣称 GPU 像素渲染）。语义角色/状态尚未映射为 GPUI/AccessKit 无障碍节点，`IconButton` 的 `Tooltip` 子节点暂不展示；`[css]` / `[component.<key>]` 扩展仍仅用于 HTML 预览。
-- 非核心角色（Table/Dialog/Drawer/Tabs/Combobox/Calendar/Map/WebView/Video 等）走 `RenderKind::Fallback`，不宣称原生支持；`trel_render_gpui::is_supported(role)` / `supported_roles()` 可查询。
+- 原生可编辑 `TextInput`/`Textarea`：光标/选区（点击、Shift 点击、拖选、双击选词、三击选行）、键盘编辑（方向/Home/End/按词移动、Backspace/Delete、Enter、撤销/重做）、剪贴板复制/剪切/粘贴、密码遮罩与 `max-length`，以及通过 GPUI `EntityInputHandler` 接入的 IME composition/preedit（标记区间下划线、UTF-16 范围转换与 `bounds_for_range` 候选窗光标定位）。草稿变化通过 `on_text_change` 上报，渲染器不修改语义树；禁用输入不可聚焦且不接受编辑，只读输入可聚焦但不接受编辑。
+- 焦点与键盘：基于语义树确定 Tab 顺序（跳过禁用、隐藏、已关闭与未选中的 TabPanel），`Tab`/`Shift-Tab` 遍历，`Escape` 关闭最上层浮层或失焦，`Enter`/`Space` 按角色首选动作激活；模态角色（Dialog/Drawer/BottomSheet/ConfirmDialog/CommandPalette）捕获焦点并在关闭/宿主移除后恢复；菜单/列表/标签页支持方向键与 Home/End roving 导航；焦点环使用主题焦点 token。
+- 浮层与表单：Dialog/ConfirmDialog/Drawer/BottomSheet 带遮罩、焦点陷阱、Escape/点击遮罩/取消按钮关闭与焦点恢复；PopupMenu/ContextMenu/Popover/HoverCard/Tooltip 使用 GPUI 锚点定位（翻转与视口边距 clamp）、点击外部/Escape 关闭，菜单/命令面板支持导航与键盘激活；Toast 右下角堆叠显示最新 5 条并显示 `+N more`；CommandPalette 支持本地过滤、方向键选择、Enter 执行与 Escape 先清空查询再关闭；TabList/Tab/TabPanel、Combobox（触发动作上报）与 Form/FormField 原生渲染。
+- 图标改为内联 SVG 经 GPUI `svg()` 渲染（无需外部 SVG 资源，未知名称回退中性三角形）；`Image` 默认仍为带 alt 文本的占位框，只有 `allow_local_images(true)` 时才加载本地路径，远程 URL/data URI 永不加载，失败回退占位框。`Progress` 的 `circular` 与不确定态、Spinner 仍为静态占位，动画未接入。
+- 测试使用 `gpui::TestAppContext` / `VisualTestContext` mock 平台：布局/绘制、点击与键盘分发、剪贴板、焦点陷阱/恢复、模态/菜单/标签页/命令面板、IME handler 调用与本地图片路径分类；GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`，因此没有 PNG 像素快照，也没有真实操作系统 IME 候选窗 e2e。Windows CI 的 `native-render-windows` 作业在 `windows-latest` 上以 headless mock platform 运行 `cargo test -p trel-render-gpui --locked`、`trel-contract-tests` 与 `trel-bench --quick --only native` 冒烟（不创建 GPU 设备/真实窗口，不宣称 GPU 像素渲染）。语义角色/状态尚未映射为 GPUI/AccessKit 无障碍节点；`[css]` / `[component.<key>]` 扩展仍仅用于 HTML 预览。
+- 其余未覆盖角色（Table/Calendar/Map/WebView/Video 等）走 `RenderKind::Fallback`，不宣称原生支持；`trel_render_gpui::is_supported(role)` / `supported_roles()` 可查询。ContextMenu 由宿主打开语义节点、不自行监听右键；HoverCard 不实现悬停延迟计时；Toast 队列与自动消失由宿主维护；勾选/开关/下拉选择状态仍由宿主树驱动。
 
 ## 工作区结构
 
@@ -334,7 +338,7 @@ run(tree, RenderOptions::default().title("Trel Demo").size(960.0, 640.0));
 | `trel-core` | `Uuid`、`Date`、`Action`、`Node`/`Role`/`NodeState`/`Origin` 语义树、`IntentSpec`、`Effect`、`TransitionOutcome`、`UserError`、94 角色组件 schema/校验、`CompiledProps` typed props 与类型化构建器 |
 | `trel-theme` | 设计 token TOML 模型（完整主题 / `extends = "light"` 覆盖与校验、`[dark.*]` 暗色覆盖、`[css]` 变量与 `[component.<key>]` 安全覆盖）、Geist Light/dark token 与 CSS 变量 |
 | `trel-render-html` | 语义树 → 自包含 HTML/CSS 渲染器（含交互脚本、公开结构化 Markdown 模型与组件画廊示例） |
-| `trel-render-gpui` | 实验性 T0 原生 GPUI 渲染器：主题 token 桥接、字体 CJK 回退、32 个核心 Role 与通用回退（只读输入、占位图片/图标；需要 Rust 1.89+）；含 `examples/hello.rs` |
+| `trel-render-gpui` | 实验性 T0/T1 原生 GPUI 渲染器：主题 token 桥接、字体 CJK 回退、49 个 Role（含原生文本编辑/IME、焦点陷阱、浮层/表单/标签页）、内联 SVG 图标、可选本地图片与通用回退（需要 Rust 1.89+）；含 `examples/hello.rs` |
 | `trel-platform-windows` | Windows 平台集成原语：托盘图标/菜单、全局快捷键、单实例与激活转发、通知/闪烁/任务栏进度、DPI/深色标题栏/IME 定位、HDROP 辅助、语义树→AccessKit 映射与 Windows UIA 桥接；非 Windows 目标为可编译的 Unsupported 桩 |
 | `trel-contract-tests` | HTML/native 共享契约一致性集成测试（94 Role schema/分发/HTML 覆盖、主题 token 在 `trel-theme` → HTML CSS 变量 → GPUI `ResolvedTheme` 的 light/dark 一致性；需要 Rust 1.89+） |
 | `trel-bench` | `std::time` 基准二进制 `trel-bench`：启动/GPUI 上下文、运行时转移与流式批次、大列表 diff/observe、HTML 渲染、GPUI mock-platform 帧绘制（需要 Rust 1.89+，用法见 [BENCHMARKS.md](BENCHMARKS.md)） |
@@ -371,7 +375,7 @@ cd examples/tasks
 
 ## 当前状态与边界
 
-- 组件库默认仍是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动）；实验性的 `trel-render-gpui` 仅提供 T0 原生窗口/GPU 渲染骨架（GPUI 0.3.0、32 个核心角色、只读输入、占位图片/图标与 mock-platform 测试，独立于 `trel` 门面且需要 Rust 1.89+），完整原生文本编辑/整形布局引擎与 PNG 黄金截图流水线仍属于后续独立里程碑，不纳入 0.x HTML 预览层。`preview` 支持 `--theme light|dark|auto`（默认 light；`dark` 启用主题暗色 token；`auto` 用 `prefers-color-scheme` 媒体查询同时输出两套）、`--theme-file <path>`（自定义主题覆盖 `app.theme`，同样只接受项目内相对 `.toml` 路径）、`--rtl` 与 `--lang`；`app.toml` 的 `app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，不可读/非法主题报 `TREL-SPEC-0013`）。主题可用 `[dark.*]` 覆盖暗色 token（未覆盖继承内置 dark），用 `[css]` 声明 `--trel-*` 自定义变量或用 `[component.<key>]` 做白名单组件级覆盖（暗色版本放 `[dark.css]` / `[dark.component.<key>]`）；渲染器内置样式表的颜色/阴影/遮罩/焦点环/间距（`gap`/`padding`/`margin` 走 `--space-*` 标度，含可选 `xxs`/`2xl`/`3xl`）与圆角均来自主题变量，仅保留 `transparent`、`currentColor`、`50%`/`999px` 形状常量、1px 级边框/光学微调与组件尺寸。预览页面默认完全自包含，不输出任何 Google Fonts 外链，字体依赖 `font` token 的系统回退栈。原生后端缺口与推进顺序见 [NATIVE_RENDERER_GAP.md](NATIVE_RENDERER_GAP.md)。
+- 组件库默认仍是**语义树 → HTML/CSS 的预览渲染层**（含 `--serve` 交互式会话驱动）；实验性的 `trel-render-gpui` 提供 T0/T1 原生窗口/GPU 渲染与交互层（GPUI 0.3.0、49 个角色、原生可编辑输入与 IME 组合/预编辑路径、剪贴板/撤销重做、焦点遍历与模态陷阱/恢复、Dialog/Drawer/BottomSheet/ConfirmDialog/CommandPalette/Toast/PopupMenu/ContextMenu/Popover/HoverCard/Tooltip/Tabs/Combobox/Form/FormField、内联 SVG 图标与可选本地图片；mock-platform 测试，独立于 `trel` 门面且需要 Rust 1.89+）。完整原生文本整形/多光标编辑、虚拟滚动、拖拽状态机、真实 OS IME 候选窗与 PNG 黄金截图流水线仍属于后续独立里程碑，不纳入 0.x HTML 预览层。`preview` 支持 `--theme light|dark|auto`（默认 light；`dark` 启用主题暗色 token；`auto` 用 `prefers-color-scheme` 媒体查询同时输出两套）、`--theme-file <path>`（自定义主题覆盖 `app.theme`，同样只接受项目内相对 `.toml` 路径）、`--rtl` 与 `--lang`；`app.toml` 的 `app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，不可读/非法主题报 `TREL-SPEC-0013`）。主题可用 `[dark.*]` 覆盖暗色 token（未覆盖继承内置 dark），用 `[css]` 声明 `--trel-*` 自定义变量或用 `[component.<key>]` 做白名单组件级覆盖（暗色版本放 `[dark.css]` / `[dark.component.<key>]`）；渲染器内置样式表的颜色/阴影/遮罩/焦点环/间距（`gap`/`padding`/`margin` 走 `--space-*` 标度，含可选 `xxs`/`2xl`/`3xl`）与圆角均来自主题变量，仅保留 `transparent`、`currentColor`、`50%`/`999px` 形状常量、1px 级边框/光学微调与组件尺寸。预览页面默认完全自包含，不输出任何 Google Fonts 外链，字体依赖 `font` token 的系统回退栈。原生后端缺口与推进顺序见 [NATIVE_RENDERER_GAP.md](NATIVE_RENDERER_GAP.md)。
 - 组件 props 仍以 `Node.description` 字符串保存（保证旧构造函数、JSON 与语义快照兼容）；`trel-core` 提供显式编译的 `CompiledProps` 与 typed 视图（`Node::compile_props` / `Role::compile_props` / `ComponentSchema::compile_props`），HTML 预览各渲染函数在入口编译一次并复用，非法 token 仍由 `diagnostics()`/严格渲染报告；`Node` 不新增缓存字段，原生后端应在自己的布局/绘制状态中编译并缓存。
 - `trel-platform-windows` 是独立的 Windows 平台集成原语 crate：托盘图标/上下文菜单（`Shell_NotifyIconW`/`TrackPopupMenuEx`、回调与消息轮询）、全局快捷键（`RegisterHotKey`/`UnregisterHotKey` 与 `WM_HOTKEY`）、单实例（命名互斥量 + 隐藏窗口 `WM_COPYDATA` 激活转发，RAII 释放）、系统通知/窗口闪烁/任务栏进度（托盘气泡、`FlashWindowEx`、`ITaskbarList3`）、DPI 感知、深色标题栏/标题颜色、IME 候选窗定位辅助、`HDROP` 路径辅助，以及纯语义树→AccessKit 映射与 `accesskit_windows` UIA 桥接；非 Windows 目标可编译并返回 `ErrorKind::Unsupported`。明确边界：不注册原生 OLE `IDropTarget`（仅提供 `query_hdrop_paths`）、不含 WinRT toast 激活、单实例激活使用窗口消息而非命名管道、IME 仅提供定位辅助不接管组合事件，且无 macOS/Linux 原生实现。
 - 规格生成器目前支持单个 `table` 屏 + 至多一个 `form` 对话框；数据保存在内存状态中（`app.store` 仅接受 `memory`，其他值会得到 `TREL-SPEC-0014` 诊断），尚未接入 SQLite 持久化；`confirm = "always"` 现已在运行时拦截 `invoke`（未确认返回 `confirm/required`，需 `trel invoke ... --confirm` / RPC `confirmed: true` / `TestApp::invoke_confirmed`），并新增 `confirm_dialog` 语义组件用于确认 UI；generated UI 自动编排确认弹窗与多屏路由栈属于后续平台里程碑。

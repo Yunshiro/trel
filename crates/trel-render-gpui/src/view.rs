@@ -3,14 +3,16 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, size, App, AppContext, Bounds, Context, Render, Task, Window,
-    WindowBounds, WindowHandle, WindowOptions,
+    prelude::*, px, size, App, AppContext, Bounds, Context, Render, Task, Window, WindowBounds,
+    WindowHandle, WindowOptions,
 };
 use trel_core::SemanticTree;
 use trel_theme::Theme;
 
-use crate::components::{render_node, ActionCallback, ActionEvent, RenderContext};
-use crate::text::TypeScale;
+use crate::components::{
+    stateful, ActionCallback, ActionEvent, TextChangeCallback, TextChangeEvent,
+};
+use crate::state::ViewState;
 use crate::theme::{ColorScheme, ResolvedTheme};
 
 /// Options for opening a native Trel window.
@@ -26,8 +28,13 @@ pub struct RenderOptions {
     pub theme: Theme,
     /// Selects the light or dark token set from `theme`.
     pub color_scheme: ColorScheme,
-    /// Optional callback receiving semantic actions triggered by clicks.
+    /// Optional callback receiving semantic actions triggered by clicks or keys.
     pub on_action: Option<ActionCallback>,
+    /// Optional callback receiving native text draft updates from inputs.
+    pub on_text_change: Option<TextChangeCallback>,
+    /// Opt in to loading local image files through GPUI's asset cache.
+    /// Remote URLs and data URIs always render the alt-text placeholder.
+    pub allow_local_images: bool,
 }
 
 impl Default for RenderOptions {
@@ -39,6 +46,8 @@ impl Default for RenderOptions {
             theme: Theme::light(),
             color_scheme: ColorScheme::Light,
             on_action: None,
+            on_text_change: None,
+            allow_local_images: false,
         }
     }
 }
@@ -74,6 +83,22 @@ impl RenderOptions {
         self
     }
 
+    /// Registers the callback that receives editable input text changes.
+    ///
+    /// The renderer never mutates the semantic tree itself: apply the new text
+    /// to your model and call [`TrelView::set_tree`] to push it back.
+    pub fn on_text_change(mut self, callback: impl Fn(TextChangeEvent) + 'static) -> Self {
+        self.on_text_change = Some(Rc::new(callback));
+        self
+    }
+
+    /// Allows `Image` nodes with local file paths to be loaded (and cached)
+    /// through GPUI's asset system. Defaults to `false`.
+    pub fn allow_local_images(mut self, allow: bool) -> Self {
+        self.allow_local_images = allow;
+        self
+    }
+
     /// Resolves the source theme into GPUI-ready token values.
     pub fn resolved_theme(&self) -> ResolvedTheme {
         ResolvedTheme::new(&self.theme, self.color_scheme)
@@ -82,9 +107,12 @@ impl RenderOptions {
 
 /// Root GPUI view that renders a [`SemanticTree`] with resolved theme tokens.
 pub struct TrelView {
-    tree: SemanticTree,
-    theme: ResolvedTheme,
-    on_action: Option<ActionCallback>,
+    pub(crate) tree: SemanticTree,
+    pub(crate) theme: ResolvedTheme,
+    pub(crate) on_action: Option<ActionCallback>,
+    pub(crate) on_text_change: Option<TextChangeCallback>,
+    pub(crate) allow_local_images: bool,
+    pub(crate) state: ViewState,
 }
 
 impl TrelView {
@@ -94,6 +122,9 @@ impl TrelView {
             tree,
             theme: options.resolved_theme(),
             on_action: options.on_action.clone(),
+            on_text_change: options.on_text_change.clone(),
+            allow_local_images: options.allow_local_images,
+            state: ViewState::new(),
         }
     }
 
@@ -107,6 +138,9 @@ impl TrelView {
             tree,
             theme,
             on_action,
+            on_text_change: None,
+            allow_local_images: false,
+            state: ViewState::new(),
         }
     }
 
@@ -120,6 +154,21 @@ impl TrelView {
         &self.theme
     }
 
+    /// Returns the local draft text of an editable input, if it has been edited.
+    pub fn text_value(&self, node_id: &str) -> Option<&str> {
+        if let Some(edit) = self.state.edits.get(node_id) {
+            return Some(edit.text.as_str());
+        }
+        self.tree
+            .find(node_id)
+            .and_then(|node| node.value.as_deref())
+    }
+
+    /// Returns the id of the node that currently has native focus.
+    pub fn focused_node_id(&self) -> Option<&str> {
+        self.state.focused.as_deref()
+    }
+
     /// Replaces the semantic tree and schedules a redraw.
     pub fn set_tree(&mut self, tree: SemanticTree, cx: &mut Context<Self>) {
         self.tree = tree;
@@ -131,21 +180,21 @@ impl TrelView {
         self.on_action = callback;
         cx.notify();
     }
+
+    /// Replaces the text-change callback.
+    pub fn set_on_text_change(
+        &mut self,
+        callback: Option<TextChangeCallback>,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_text_change = callback;
+        cx.notify();
+    }
 }
 
 impl Render for TrelView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let render_ctx = RenderContext {
-            theme: &self.theme,
-            on_action: self.on_action.as_ref(),
-        };
-        let root = render_node(&self.tree.root, &render_ctx);
-        div()
-            .size_full()
-            .bg(self.theme.colors.canvas.to_gpui())
-            .text_color(self.theme.colors.ink.to_hsla())
-            .font(self.theme.typography.font(TypeScale::Body))
-            .child(root)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        stateful::render_view(self, window, cx)
     }
 }
 
@@ -185,6 +234,8 @@ pub fn open_window(
     let height = clamp_dimension(options.height, 640.0);
     let resolved = options.resolved_theme();
     let on_action = options.on_action.clone();
+    let on_text_change = options.on_text_change.clone();
+    let allow_local_images = options.allow_local_images;
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     cx.open_window(
         WindowOptions {
@@ -193,7 +244,9 @@ pub fn open_window(
         },
         move |window, cx| {
             window.set_window_title(&title);
-            let view = TrelView::with_theme(tree, resolved, on_action);
+            let mut view = TrelView::with_theme(tree, resolved, on_action);
+            view.on_text_change = on_text_change;
+            view.allow_local_images = allow_local_images;
             cx.new(|_| view)
         },
     )

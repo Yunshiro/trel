@@ -67,11 +67,28 @@ pub fn render_node(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         RenderKind::Image => render_image(node, ctx),
         RenderKind::List => render_list(node, ctx),
         RenderKind::ListItem => render_list_item(node, ctx),
+        RenderKind::Dialog => render_dialog_static(node, ctx),
+        RenderKind::Drawer => render_drawer_static(node, ctx),
+        RenderKind::BottomSheet => render_bottom_sheet_static(node, ctx),
+        RenderKind::ConfirmDialog => render_confirm_dialog_static(node, ctx),
+        RenderKind::CommandPalette => render_command_palette_static(node, ctx),
+        RenderKind::Toast => render_toast_static(node, ctx),
+        RenderKind::Tooltip => render_tooltip_static(node, ctx),
+        RenderKind::PopupMenu => render_menu_static(node, ctx, false),
+        RenderKind::ContextMenu => render_menu_static(node, ctx, true),
+        RenderKind::Popover => render_popover_static(node, ctx, false),
+        RenderKind::HoverCard => render_popover_static(node, ctx, true),
+        RenderKind::TabList => render_tab_list_static(node, ctx),
+        RenderKind::Tab => render_tab_static(node, ctx),
+        RenderKind::TabPanel => render_tab_panel_static(node, ctx),
+        RenderKind::Combobox => render_combobox_static(node, ctx),
+        RenderKind::Form => render_form_static(node, ctx),
+        RenderKind::FormField => render_form_field_static(node, ctx),
         RenderKind::Fallback => render_fallback(node, ctx),
     }
 }
 
-fn render_children(node: &Node, ctx: &RenderContext<'_>) -> Vec<AnyElement> {
+pub(crate) fn render_children(node: &Node, ctx: &RenderContext<'_>) -> Vec<AnyElement> {
     node.children
         .iter()
         .map(|child| render_node(child, ctx))
@@ -80,7 +97,12 @@ fn render_children(node: &Node, ctx: &RenderContext<'_>) -> Vec<AnyElement> {
 
 // ---- Shared styling helpers -------------------------------------------------
 
-fn styled_text<E: Styled>(element: E, theme: &ResolvedTheme, scale: TypeScale, color: Color) -> E {
+pub(crate) fn styled_text<E: Styled>(
+    element: E,
+    theme: &ResolvedTheme,
+    scale: TypeScale,
+    color: Color,
+) -> E {
     let spec = scale.spec();
     element
         .font(spec.font(&theme.fonts))
@@ -99,7 +121,7 @@ fn with_focus<E: Styled>(element: E, node: &Node, theme: &ResolvedTheme) -> E {
     }
 }
 
-fn preferred_action(node: &Node, preferred: &[Action]) -> Option<Action> {
+pub(crate) fn preferred_action(node: &Node, preferred: &[Action]) -> Option<Action> {
     if !node.state.enabled {
         return None;
     }
@@ -132,7 +154,7 @@ fn attach_click(
         .on_click(move |_, _, _| callback(event.clone()))
 }
 
-fn join_label_value(node: &Node) -> String {
+pub(crate) fn join_label_value(node: &Node) -> String {
     match node.value.as_deref().filter(|value| !value.is_empty()) {
         Some(value) if !node.label.is_empty() => format!("{} {}", node.label, value),
         Some(value) => value.to_string(),
@@ -140,7 +162,7 @@ fn join_label_value(node: &Node) -> String {
     }
 }
 
-fn button_label(node: &Node) -> String {
+pub(crate) fn button_label(node: &Node) -> String {
     if !node.label.is_empty() {
         node.label.clone()
     } else {
@@ -151,7 +173,7 @@ fn button_label(node: &Node) -> String {
     }
 }
 
-fn is_primary_heuristic(node: &Node) -> bool {
+pub(crate) fn is_primary_heuristic(node: &Node) -> bool {
     let label = node.label.to_ascii_lowercase();
     node.id.ends_with("/primary")
         || node.id.ends_with("/new")
@@ -160,7 +182,7 @@ fn is_primary_heuristic(node: &Node) -> bool {
         || label.starts_with("new ")
 }
 
-fn initials(label: &str) -> String {
+pub(crate) fn initials(label: &str) -> String {
     let mut letters = Vec::new();
     for word in label.split_whitespace() {
         if let Some(ch) = word.chars().next() {
@@ -177,7 +199,7 @@ fn initials(label: &str) -> String {
     }
 }
 
-fn hoverable(element: Stateful<Div>, enabled: bool, color: Color) -> Stateful<Div> {
+pub(crate) fn hoverable(element: Stateful<Div>, enabled: bool, color: Color) -> Stateful<Div> {
     if enabled {
         element.hover(move |style| style.bg(color.to_gpui()))
     } else {
@@ -185,7 +207,7 @@ fn hoverable(element: Stateful<Div>, enabled: bool, color: Color) -> Stateful<Di
     }
 }
 
-fn pressable(element: Stateful<Div>, enabled: bool, color: Color) -> Stateful<Div> {
+pub(crate) fn pressable(element: Stateful<Div>, enabled: bool, color: Color) -> Stateful<Div> {
     if enabled {
         element.active(move |style| style.bg(color.to_gpui()))
     } else {
@@ -553,16 +575,6 @@ fn render_icon_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
             theme.colors.hover,
         )
     };
-    let glyph = if busy {
-        "◌"
-    } else {
-        let name = node
-            .value
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(icons::DEFAULT_ICON);
-        icons::glyph(name)
-    };
     let mut element = div()
         .flex()
         .items_center()
@@ -572,11 +584,21 @@ fn render_icon_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .border_1()
         .border_color(border.to_hsla())
         .bg(bg.to_gpui())
-        .font(theme.fonts.body.font(500))
-        .text_size(px(glyph_size))
-        .line_height(px(glyph_size + 4.0))
-        .text_color(fg.to_hsla())
-        .child(glyph);
+        .text_color(fg.to_hsla());
+    if busy {
+        element = element
+            .font(theme.fonts.body.font(500))
+            .text_size(px(glyph_size))
+            .line_height(px(glyph_size + 4.0))
+            .child("◌");
+    } else {
+        let name = node
+            .value
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(icons::DEFAULT_ICON);
+        element = element.child(icons::icon_element(name, glyph_size, fg.to_hsla()));
+    }
     let inline_children: Vec<&Node> = node
         .children
         .iter()
@@ -605,18 +627,18 @@ fn render_icon_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 // ---- Inputs -----------------------------------------------------------------
 
-struct FieldOptions {
-    hint: String,
-    password: bool,
-    clear: bool,
-    mono: bool,
-    counter: bool,
-    max_length: Option<u32>,
-    prefix: Option<String>,
-    suffix: Option<String>,
+pub(crate) struct FieldOptions {
+    pub(crate) hint: String,
+    pub(crate) password: bool,
+    pub(crate) clear: bool,
+    pub(crate) mono: bool,
+    pub(crate) counter: bool,
+    pub(crate) max_length: Option<u32>,
+    pub(crate) prefix: Option<String>,
+    pub(crate) suffix: Option<String>,
 }
 
-fn field_options(node: &Node) -> FieldOptions {
+pub(crate) fn field_options(node: &Node) -> FieldOptions {
     let props = node.parse_props();
     FieldOptions {
         hint: props.free_text.clone(),
@@ -636,7 +658,11 @@ fn field_options(node: &Node) -> FieldOptions {
     }
 }
 
-fn field_header(node: &Node, theme: &ResolvedTheme, options: &FieldOptions) -> Option<Div> {
+pub(crate) fn field_header(
+    node: &Node,
+    theme: &ResolvedTheme,
+    options: &FieldOptions,
+) -> Option<Div> {
     let mut has_label = !node.label.is_empty();
     if node.state.required {
         has_label = true;
@@ -690,7 +716,7 @@ fn field_header(node: &Node, theme: &ResolvedTheme, options: &FieldOptions) -> O
     Some(row)
 }
 
-fn field_error(theme: &ResolvedTheme, node: &Node) -> Option<Div> {
+pub(crate) fn field_error(theme: &ResolvedTheme, node: &Node) -> Option<Div> {
     node.state.invalid.as_ref().map(|message| {
         styled_text(
             div().child(SharedString::from(format!("⚠ {message}"))),
@@ -1541,11 +1567,8 @@ fn render_icon(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let _ = ctx;
     div()
         .flex_shrink_0()
-        .font(theme.fonts.body.font(500))
-        .text_size(px(size))
-        .line_height(px(size + 2.0))
         .text_color(color.to_hsla())
-        .child(icons::glyph(name))
+        .child(icons::icon_element(name, size, color.to_hsla()))
         .into_any_element()
 }
 
@@ -1686,6 +1709,609 @@ fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     }
     stateful = with_focus(stateful, node, theme);
     stateful.into_any_element()
+}
+
+// ---- Overlays, forms and navigation (static preview path) --------------------
+
+fn overlay_panel<E: ParentElement + Styled>(theme: &ResolvedTheme, element: E) -> E {
+    element
+        .flex()
+        .flex_col()
+        .gap(px(theme.spacing.sm))
+        .rounded(px(theme.radii.lg))
+        .border_1()
+        .border_color(theme.colors.hairline.to_hsla())
+        .bg(theme.colors.canvas.to_gpui())
+        .p(px(theme.spacing.lg))
+        .shadow(theme.shadows.dialog.to_gpui())
+}
+
+fn overlay_title(node: &Node, theme: &ResolvedTheme, fallback: &str) -> Div {
+    let label = if node.label.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        node.label.clone()
+    };
+    styled_text(
+        div().child(SharedString::from(label)),
+        theme,
+        TypeScale::Title,
+        theme.colors.ink,
+    )
+}
+
+fn render_overlay_shell(node: &Node, ctx: &RenderContext<'_>, max_width: f32) -> AnyElement {
+    let theme = ctx.theme;
+    let panel = overlay_panel(
+        theme,
+        div()
+            .w(px(max_width))
+            .max_w(relative(0.92))
+            .child(overlay_title(node, theme, "Dialog")),
+    )
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.spacing.sm))
+            .children(render_children(node, ctx)),
+    );
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .p(px(theme.spacing.lg))
+        .rounded(px(theme.radii.lg))
+        .bg(theme.colors.scrim.to_gpui())
+        .child(panel)
+        .into_any_element()
+}
+
+fn render_dialog_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    render_overlay_shell(node, ctx, 520.0)
+}
+
+fn render_drawer_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let panel = overlay_panel(
+        theme,
+        div()
+            .w(px(360.0))
+            .h_full()
+            .child(overlay_title(node, theme, "Drawer")),
+    )
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.spacing.sm))
+            .children(render_children(node, ctx)),
+    );
+    let left = crate::overlay::drawer_side(node) == crate::overlay::OverlaySide::Left;
+    let mut shell = div()
+        .flex()
+        .flex_row()
+        .items_stretch()
+        .w_full()
+        .min_h(px(320.0))
+        .rounded(px(theme.radii.lg))
+        .bg(theme.colors.scrim.to_gpui());
+    if left {
+        shell = shell.justify_start();
+    } else {
+        shell = shell.justify_end();
+    }
+    shell.child(panel).into_any_element()
+}
+
+fn render_bottom_sheet_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let panel = overlay_panel(
+        theme,
+        div()
+            .w_full()
+            .rounded(px(theme.radii.lg))
+            .child(overlay_title(node, theme, "Sheet")),
+    );
+    let mut panel = panel.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.spacing.sm))
+            .children(render_children(node, ctx)),
+    );
+    if let Some(description) = node.description.as_deref().filter(|d| !d.is_empty()) {
+        panel = panel.child(styled_text(
+            div().child(SharedString::from(description.to_string())),
+            theme,
+            TypeScale::Small,
+            theme.colors.ink_secondary,
+        ));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .w_full()
+        .min_h(px(240.0))
+        .rounded(px(theme.radii.lg))
+        .bg(theme.colors.scrim.to_gpui())
+        .child(panel)
+        .into_any_element()
+}
+
+fn render_confirm_dialog_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let mut panel = overlay_panel(
+        theme,
+        div()
+            .w(px(420.0))
+            .max_w(relative(0.92))
+            .child(overlay_title(node, theme, "Confirm")),
+    );
+    if let Some(description) = node.description.as_deref().filter(|d| !d.is_empty()) {
+        panel = panel.child(styled_text(
+            div().child(SharedString::from(description.to_string())),
+            theme,
+            TypeScale::Body,
+            theme.colors.ink_secondary,
+        ));
+    }
+    panel = panel.child(
+        div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap(px(theme.spacing.sm))
+            .children(render_children(node, ctx)),
+    );
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .p(px(theme.spacing.lg))
+        .rounded(px(theme.radii.lg))
+        .bg(theme.colors.scrim.to_gpui())
+        .child(panel)
+        .into_any_element()
+}
+
+fn render_command_palette_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let label = if node.label.trim().is_empty() {
+        "Command palette".to_string()
+    } else {
+        node.label.clone()
+    };
+    let placeholder = {
+        let text = node.parse_props().free_text;
+        if text.is_empty() {
+            "Type a command…".to_string()
+        } else {
+            text
+        }
+    };
+    let panel = overlay_panel(
+        theme,
+        div()
+            .w(px(560.0))
+            .max_w(relative(0.94))
+            .gap(px(theme.spacing.sm))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme.spacing.sm))
+                    .rounded(px(theme.radii.md))
+                    .border_1()
+                    .border_color(theme.colors.hairline.to_hsla())
+                    .px(px(theme.spacing.md))
+                    .py(px(theme.spacing.sm))
+                    .child(icons::icon_element(
+                        "search",
+                        16.0,
+                        theme.colors.ink_muted.to_hsla(),
+                    ))
+                    .child(styled_text(
+                        div().child(SharedString::from(placeholder)),
+                        theme,
+                        TypeScale::Body,
+                        theme.colors.ink_muted,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(styled_text(
+                        div().child(SharedString::from(label)),
+                        theme,
+                        TypeScale::Caption,
+                        theme.colors.ink_muted,
+                    ))
+                    .children(render_children(node, ctx)),
+            ),
+    );
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .p(px(theme.spacing.lg))
+        .rounded(px(theme.radii.lg))
+        .bg(theme.colors.scrim.to_gpui())
+        .child(panel)
+        .into_any_element()
+}
+
+fn render_toast_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let mut card = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(theme.spacing.sm))
+        .min_w(px(260.0))
+        .max_w(px(420.0))
+        .rounded(px(theme.radii.md))
+        .border_1()
+        .border_color(theme.colors.hairline.to_hsla())
+        .bg(theme.colors.canvas.to_gpui())
+        .px(px(theme.spacing.md))
+        .py(px(theme.spacing.sm))
+        .shadow(theme.shadows.toast.to_gpui())
+        .child(
+            div()
+                .size(px(7.0))
+                .rounded_full()
+                .bg(theme.colors.accent_dot.to_gpui()),
+        )
+        .child(styled_text(
+            div().flex_1().child(SharedString::from(node.label.clone())),
+            theme,
+            TypeScale::Small,
+            theme.colors.ink,
+        ));
+    if !node.children.is_empty() {
+        card = card.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .children(render_children(node, ctx)),
+        );
+    }
+    let mut stateful = card.id(node.id.clone());
+    if !node.state.enabled {
+        stateful = stateful.opacity(0.55);
+    } else {
+        stateful = attach_click(stateful, node, ctx, &[Action::Click]);
+    }
+    stateful.into_any_element()
+}
+
+fn tooltip_bubble(node: &Node, theme: &ResolvedTheme) -> AnyElement {
+    let mut bubble = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .max_w(px(260.0))
+        .rounded(px(theme.radii.md))
+        .border_1()
+        .border_color(theme.colors.hairline.to_hsla())
+        .bg(theme.colors.btn_bg.to_gpui())
+        .px(px(theme.spacing.sm))
+        .py(px(5.0))
+        .shadow(theme.shadows.tooltip.to_gpui())
+        .child(styled_text(
+            div().child(SharedString::from(node.label.clone())),
+            theme,
+            TypeScale::Caption,
+            theme.colors.btn_ink,
+        ));
+    if let Some(value) = node.value.as_deref().filter(|value| !value.is_empty()) {
+        bubble = bubble.child(styled_text(
+            div().child(SharedString::from(value.to_string())),
+            theme,
+            TypeScale::Caption,
+            theme.colors.inverse_muted,
+        ));
+    }
+    bubble.into_any_element()
+}
+
+fn render_tooltip_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    tooltip_bubble(node, ctx.theme)
+}
+
+fn render_menu_static(node: &Node, ctx: &RenderContext<'_>, context: bool) -> AnyElement {
+    if node.state.expanded == Some(false) {
+        return div().into_any_element();
+    }
+    let theme = ctx.theme;
+    let mut menu = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .min_w(px(180.0))
+        .rounded(px(theme.radii.md))
+        .border_1()
+        .border_color(theme.colors.hairline.to_hsla())
+        .bg(theme.colors.canvas.to_gpui())
+        .p(px(4.0))
+        .shadow(theme.shadows.float.to_gpui());
+    if context {
+        menu = menu.shadow(theme.shadows.dialog.to_gpui());
+    }
+    if !node.children.is_empty() {
+        menu = menu.children(render_children(node, ctx));
+    }
+    menu.into_any_element()
+}
+
+fn render_popover_static(node: &Node, ctx: &RenderContext<'_>, hover: bool) -> AnyElement {
+    let theme = ctx.theme;
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .gap(px(theme.spacing.xs))
+        .max_w(px(320.0))
+        .rounded(px(theme.radii.md))
+        .border_1()
+        .border_color(theme.colors.hairline.to_hsla())
+        .bg(theme.colors.canvas.to_gpui())
+        .p(px(theme.spacing.md))
+        .shadow(if hover {
+            theme.shadows.tooltip.to_gpui()
+        } else {
+            theme.shadows.float.to_gpui()
+        });
+    if !node.label.trim().is_empty() {
+        panel = panel.child(styled_text(
+            div().child(SharedString::from(node.label.clone())),
+            theme,
+            TypeScale::Label,
+            theme.colors.ink,
+        ));
+    }
+    if let Some(description) = node.description.as_deref().filter(|d| !d.is_empty()) {
+        panel = panel.child(styled_text(
+            div()
+                .w_full()
+                .whitespace_normal()
+                .child(SharedString::from(description.to_string())),
+            theme,
+            TypeScale::Small,
+            theme.colors.ink_secondary,
+        ));
+    }
+    if !node.children.is_empty() {
+        panel = panel.children(render_children(node, ctx));
+    }
+    panel.into_any_element()
+}
+
+fn tab_strip_item(node: &Node, ctx: &RenderContext<'_>, active: bool, roving: bool) -> AnyElement {
+    let theme = ctx.theme;
+    let selected = node.state.selected;
+    let enabled = node.state.enabled;
+    let mut tab = div()
+        .id(node.id.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(theme.radii.md))
+        .px(px(theme.spacing.md))
+        .py(px(6.0))
+        .border_b_1()
+        .border_color(if selected {
+            theme.colors.ink.to_hsla()
+        } else {
+            Color::TRANSPARENT.to_hsla()
+        })
+        .bg(if selected {
+            theme.colors.subtle.to_gpui()
+        } else {
+            Color::TRANSPARENT.to_gpui()
+        })
+        .child(styled_text(
+            div().child(SharedString::from(node.label.clone())),
+            theme,
+            TypeScale::Label,
+            if !enabled {
+                theme.colors.ink_muted
+            } else if selected || active {
+                theme.colors.ink
+            } else {
+                theme.colors.ink_secondary
+            },
+        ));
+    if enabled {
+        tab = tab.hover(move |style| style.bg(theme.colors.hover.to_gpui()));
+        if !roving {
+            tab = attach_click(tab, node, ctx, &[Action::Select, Action::Click]);
+        }
+    } else {
+        tab = tab.opacity(0.55);
+    }
+    if selected {
+        tab = tab.shadow(theme.shadows.whisper.to_gpui());
+    }
+    tab.into_any_element()
+}
+
+fn render_tab_list_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let active = node
+        .children
+        .iter()
+        .enumerate()
+        .find(|(_, child)| child.role == Role::Tab && child.state.selected && child.state.enabled)
+        .or_else(|| {
+            node.children
+                .iter()
+                .enumerate()
+                .find(|(_, child)| child.role == Role::Tab && child.state.enabled)
+        })
+        .map(|(index, _)| index);
+    let mut strip = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .border_b_1()
+        .border_color(theme.colors.hairline.to_hsla())
+        .w_full();
+    for (index, child) in node.children.iter().enumerate() {
+        if child.role == Role::Tab {
+            strip = strip.child(tab_strip_item(
+                child,
+                ctx,
+                Some(index) == active,
+                Some(index) == active,
+            ));
+        } else {
+            strip = strip.child(render_node(child, ctx));
+        }
+    }
+    strip.into_any_element()
+}
+
+fn render_tab_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    tab_strip_item(node, ctx, node.state.selected, false)
+}
+
+fn render_tab_panel_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    if !node.state.selected {
+        return div().into_any_element();
+    }
+    let theme = ctx.theme;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme.spacing.sm))
+        .w_full()
+        .pt(px(theme.spacing.sm))
+        .children(render_children(node, ctx))
+        .into_any_element()
+}
+
+fn render_combobox_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let options = field_options(node);
+    let enabled = node.state.enabled;
+    let invalid = node.state.invalid.is_some();
+    let value = node.value.clone().unwrap_or_default();
+    let mut column = div().flex().flex_col().gap(px(theme.spacing.xs)).w_full();
+    if let Some(header) = field_header(node, theme, &options) {
+        column = column.child(header);
+    }
+    let trigger = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(theme.spacing.sm))
+        .w_full()
+        .min_h(px(34.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(theme.radii.md))
+        .border_1()
+        .border_color(if invalid {
+            theme.colors.ink.to_hsla()
+        } else {
+            theme.colors.hairline.to_hsla()
+        })
+        .bg(theme.colors.canvas.to_gpui())
+        .child(styled_text(
+            div().flex_1().truncate().child(SharedString::from(value)),
+            theme,
+            TypeScale::Body,
+            theme.colors.ink,
+        ))
+        .child(icons::icon_element(
+            "chevron-down",
+            14.0,
+            theme.colors.ink_muted.to_hsla(),
+        ));
+    let mut stateful = trigger.id(node.id.clone());
+    if enabled {
+        let strong = theme.colors.strong;
+        stateful = stateful.hover(move |style| style.border_color(strong.to_hsla()));
+        stateful = attach_click(
+            stateful,
+            node,
+            ctx,
+            &[Action::SetValue, Action::Select, Action::Click],
+        );
+    } else {
+        stateful = stateful.opacity(0.55);
+    }
+    column = column.child(stateful);
+    if !node.children.is_empty() {
+        column = column.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .children(render_children(node, ctx)),
+        );
+    }
+    if let Some(error) = field_error(theme, node) {
+        column = column.child(error);
+    }
+    column.into_any_element()
+}
+
+fn render_form_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let mut form = div().flex().flex_col().gap(px(theme.spacing.md)).w_full();
+    if !node.label.trim().is_empty() {
+        form = form.child(styled_text(
+            div().child(SharedString::from(node.label.clone())),
+            theme,
+            TypeScale::Label,
+            theme.colors.ink_secondary,
+        ));
+    }
+    form.children(render_children(node, ctx)).into_any_element()
+}
+
+fn render_form_field_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let mut field = div().flex().flex_col().gap(px(theme.spacing.xs)).w_full();
+    if !node.label.trim().is_empty() || node.state.required {
+        let label = if node.state.required {
+            format!("{} *", node.label)
+        } else {
+            node.label.clone()
+        };
+        field = field.child(styled_text(
+            div().child(SharedString::from(label)),
+            theme,
+            TypeScale::Label,
+            theme.colors.ink,
+        ));
+    }
+    if let Some(description) = node.description.as_deref().filter(|d| !d.is_empty()) {
+        field = field.child(styled_text(
+            div().child(SharedString::from(description.to_string())),
+            theme,
+            TypeScale::Caption,
+            theme.colors.ink_muted,
+        ));
+    }
+    field = field.children(render_children(node, ctx));
+    if let Some(error) = field_error(theme, node) {
+        field = field.child(error);
+    }
+    field.into_any_element()
 }
 
 fn render_fallback(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {

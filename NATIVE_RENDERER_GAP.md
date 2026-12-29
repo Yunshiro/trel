@@ -8,8 +8,10 @@
 > `COMPONENT_ROADMAP.md`。本文件是后续里程碑清单，不改变 0.x HTML 预览层的既有边界。
 > 图例：`[x]` 已完成 · `[~]` 部分完成（见条目内说明） · `[ ]` 未开始。
 >
-> 进展（2026-12-29，HEAD 见提交历史）：T0 原生 GPUI 骨架（32 角色、主题桥接、
-> mock-platform 测试）、Windows 回环 TCP 会话传输、RichText 结构化 Markdown 模型、
+> 进展（2026-12-29，HEAD 见提交历史）：T0 原生 GPUI 骨架与 T1 交互层（49 角色、
+> 主题桥接、原生文本编辑/IME 路径/剪贴板、焦点遍历与模态陷阱、浮层/菜单/命令面板/
+> Toast/标签页/表单、内联 SVG 图标、可选本地图片、mock-platform 交互测试）、
+> Windows 回环 TCP 会话传输、RichText 结构化 Markdown 模型、
 > `trel-core` 瞬态交互状态/Action 扩展与 `CompiledProps` typed/compiled props 层
 > （3.1）、运行时可配置轻量历史（`SessionConfig`）、宿主事件批处理
 > （`Session::signal_batch`）与共享/缓存树契约（`App::view_shared`/`tree_arc`）、
@@ -25,11 +27,12 @@
 
 ## 仓库现状核对（相对早期草稿的修正）
 
-- **已确认（原生层仍为骨架）**：默认渲染后端仍是 `crates/trel-render-html`（`src/lib.rs` 自述
-  “It is not the GPU renderer — there is no font shaping or layout solver here”）；T0 原生后端
-  `crates/trel-render-gpui`（GPUI 0.3.0）与平台原语 `crates/trel-platform-windows`
-  （`accesskit`/`accesskit_windows`/`windows-sys`/`windows`）已进入工作区；仍没有独立接入的
-  `winit`/`wgpu`/`cosmic-text` 文本整形或 GPU 渲染管线，原生 PNG 快照流水线也未建立。
+- **修正（已有实验性原生层）**：默认渲染后端仍是 `crates/trel-render-html`（`src/lib.rs` 自述
+  “It is not the GPU renderer — there is no font shaping or layout solver here”）。T0/T1 已在
+  `crates/trel-render-gpui` 接入 GPUI 0.3.0（`Cargo.lock` 因此包含 `gpui` 及其窗口/文本/渲染依赖，
+  但独立于 `trel` 门面与 HTML 预览）；另有 `crates/trel-platform-windows` 平台原语
+  （`accesskit`/`accesskit_windows`/`windows`/`windows-sys`）与可编译的 `Unsupported` 桩；
+  尚无完整文本整形/多光标编辑、无障碍投影或 PNG 黄金截图。
 - **已确认（模型基线）**：`Role` 共 94 个（`crates/trel-core/src/semantic.rs` 的 `Role::ALL`）；
   `NodeState` 现为 13 个字段（原 9 个持久字段 + 4 个可选瞬态语义镜像
   `hovered`/`pressed`/`dragging`/`drop_target`）、`Action` 现为 15 个封闭变体
@@ -57,40 +60,40 @@
   `view`），通用增量树构建尚未实现。
 - **修正（字体现状）**：`trel-theme` 的 `font` token 只是 CSS 回退栈
   （`'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif` /
-  mono 栈），仓库内没有任何 `.woff/.woff2/.ttf/.otf` 文件，回退栈也不含微软雅黑；
-  预览默认不加载外部字体。
+  mono 栈），仓库内没有任何 `.woff/.woff2/.ttf/.otf` 文件；GPUI 渲染器在 `text.rs` 追加
+  `Microsoft YaHei` 等 CJK 回退，预览默认仍不加载外部字体。
 - **修正（Windows 测试链路）**：CI 测试矩阵已包含 `windows-latest` 与 `macos-latest`；
-  协议纯 dispatch 与分块 restore 逻辑有跨平台单测。缺的是 Windows 活会话/命名管道测试与
-  图形渲染作业。
+  协议纯 dispatch 与分块 restore 逻辑有跨平台单测，Windows 回环 TCP 活会话/CLI e2e 测试也已
+  存在；仍缺 Windows 图形/GPU 渲染作业。
 - **修正（已有测试基础）**：HTML 稳定快照与字节级测试已存在
   （`crates/trel-render-html/tests/html_stability.rs`、`interactive_js.rs`、`role_safety_matrix.rs`），
-  示例应用有 `trel bless` 管理的语义快照。缺的是原生侧离屏/PNG/交互/一致性测试与性能基准。
+  示例应用有 `trel bless` 管理的语义快照；原生侧已有 mock-platform 布局/绘制与交互测试，
+  仍缺离屏/PNG 快照、主题/契约一致性测试与性能基准。
 
 ---
 
 ## 1. 原生渲染层（最大缺口，P0）
 
-- [x] **新的渲染后端 crate**（如 `trel-render-gpui`）：T0 已落地 `crates/trel-render-gpui`（GPUI 0.3.0 窗口入口 + 按 `Role` 分发，32 个角色专用渲染 + 通用回退）
+- [x] **新的渲染后端 crate**（如 `trel-render-gpui`）：已落地 `crates/trel-render-gpui`（GPUI 0.3.0 窗口入口 + 按 `Role` 分发；T0 32 个角色，T1 扩展到 49 个角色专用渲染 + 通用回退）
 - [~] **窗口与多窗口管理**：已有单窗口入口 `open_window`/`run`、标题与尺寸选项、亮/暗色方案；缺少多窗口、置顶/无任务栏/失焦隐藏、最小尺寸与窗口状态持久化
 - [~] **布局引擎映射**：已有 `row/stack/grid/wrap/padding/spacer/scroll` 等 token 解析与 GPUI flex 布局、文本测量由 GPUI 负责；缺 `Positioned`/最小最大尺寸/百分比/复杂溢出裁剪与滚动条占位
 - [~] **主题落地到原生绘制**：`trel-theme` 的 color/font/radius/space/shadow/motion token 已桥接到 GPUI 值（含多层阴影、easing、亮/暗色）；缺完整状态样式、`[css]`/`[component.*]` 原生覆盖、HiDPI 发丝线细节与动画接线
-- [~] **文本渲染**：已接入 GPUI 文本系统与 CJK 回退（`Noto Sans SC`、Windows `Microsoft YaHei`）；缺字体文件加载、字形/字重校验、省略号、链接样式与文本选中复制
-- [~] **图标与图片**：图标已用文本字形占位；图片仅 alt 占位，未加载/解码/缓存；SVG 矢量绘制尚未接入
-- [~] **组件渲染器覆盖**：已实现 32 个核心 Role（Window/Screen/Toolbar/Row/Stack/Grid/Wrap/Padding/Spacer/Scroll/Separator/Text/Heading/Status/Button/IconButton/TextInput/Textarea/Checkbox/Radio/Switch/Tag/Avatar/Progress/Spinner/Skeleton/Card/Badge/Icon/Image/List/ListItem），其余走通用回退。eros 需要的大约：
-      `Window/Screen/Toolbar/Row/List/ListItem/Stack/Grid/Wrap/Padding/Spacer/Scroll/Separator/Text/Heading/Status/Button/IconButton/TextInput/Textarea/Combobox/Checkbox/Switch/Tag/Avatar/Progress/Spinner/Skeleton/Tooltip/Card/Badge/Icon/Image/Banner/Empty/Dialog/Drawer/Toast/TabList/Tab/TabPanel/RichText/CodeViewer/Form/FormField/PopupMenu/ContextMenu`
-- [~] **把 HTML 预览里的 JS 交互逻辑用 Rust 重写**：已有声明式点击→`ActionEvent` 回报机制与基础 hover/pressed/focus 状态；输入目前只读，焦点陷阱/模态 inert/Toast 队列/键盘导航/本地开关状态仍待实现（当前 JS 拖放仅覆盖 Upload 文件拖入）
+- [~] **文本渲染**：已接入 GPUI 文本系统与 CJK 回退（`Noto Sans SC`、Windows `Microsoft YaHei`），并支持输入框内文本选中/复制；缺字体文件加载、字形/字重校验、省略号、链接样式与完整文本整形/多光标编辑
+- [~] **图标与图片**：图标已改为内联 SVG 经 GPUI `svg()` 单色绘制（未知名称回退中性图形，无外部资产）；图片默认仍为 alt 占位，`allow_local_images(true)` 时通过 GPUI 图片缓存加载本地文件并在失败时回退，远程 URL/data URI 永不加载；缺远程/资源打包与解码配置
+- [~] **组件渲染器覆盖**：已实现 49 个 Role（Window/Screen/Toolbar/Row/Stack/Grid/Wrap/Padding/Spacer/Scroll/Separator/Text/Heading/Status/Button/IconButton/TextInput/Textarea/Checkbox/Radio/Switch/Tag/Avatar/Progress/Spinner/Skeleton/Card/Badge/Icon/Image/List/ListItem + T1 的 Dialog/Drawer/BottomSheet/ConfirmDialog/CommandPalette/Toast/Tooltip/PopupMenu/ContextMenu/Popover/HoverCard/TabList/Tab/TabPanel/Combobox/Form/FormField），其余 45 个角色走通用回退。eros 所需清单中原先缺少的剩余项主要是 `Banner/Empty/RichText/CodeViewer` 等；`Table` 等仍待后续
+- [~] **把 HTML 预览里的 JS 交互逻辑用 Rust 重写**：已实现原生文本编辑/IME 路径/剪贴板/撤销重做、只读与禁用输入、确定性焦点遍历与模态焦点陷阱/恢复、菜单/列表/标签页键盘导航、Dialog/Drawer/BottomSheet/ConfirmDialog/CommandPalette/Toast/PopupMenu/ContextMenu/Popover/HoverCard/Tooltip/Tabs/Combobox/Form/FormField、锚点翻转/clamp、z-order、点击外部与 Escape 关闭；仍缺本地勾选/开关/下拉选择状态（当前由宿主树驱动）、右键触发 ContextMenu、HoverCard 延迟、Toast 自动消失计时、文本拖拽/拖选外的指针拖拽状态机与 HTML 层全部 JS 细节（Upload 文件拖放等仍只在 HTML 预览）
 - [ ] **动画系统**：CSS transition / `prefers-reduced-motion` 换成原生帧调度、缓动、可打断动画、减少动画设置（motion token 已解析但未接入动画循环）
 
 ## 2. 文本输入与焦点（P0，最容易翻车）
 
-- [ ] **原生文本编辑内核**：光标、选区、鼠标拖选、双击选词、三击、Home/End、按词移动、复制/剪切/粘贴、撤销/重做（当前 HTML 层由原生 `<input>/<textarea>` 与浏览器提供）
-- [ ] **中文 IME**：composition/preedit 显示、候选窗定位、提交/取消、与快捷键的冲突处理——这是 eros 聊天和快记的核心
-- [ ] **焦点系统**：焦点树、Tab 顺序、roving tabindex（HTML 层在路线图中也标注为后续增强）、焦点陷阱、关闭后恢复焦点、快捷键分发、焦点环绘制
-- [ ] **指针与滚轮**：hover/按下状态跟踪、右键菜单、滚轮/触控板滚动、惯性滚动、光标样式
-- [ ] **浮层定位**：Popover/Tooltip/ContextMenu/PopupMenu 的锚点定位、视口边界翻转、点击外部关闭、层级（z-order）与模态遮罩
+- [~] **原生文本编辑内核**：已实现光标、选区（点击/Shift 点击/拖选/双击选词/三击选行）、Home/End、方向与按词移动、Backspace/Delete、Enter/换行、`max-length`、密码遮罩、剪贴板复制/剪切/粘贴、撤销/重做（`crates/trel-render-gpui/src/interaction.rs` + `stateful.rs`）；仍缺 UAX #29 字素簇/换行/双向文本精细处理与多光标编辑
+- [~] **中文 IME**：已按 GPUI `EntityInputHandler` 实现 composition/preedit 标记区间与下划线绘制、UTF-16↔UTF-8 转换（含代理对）、提交/取消（`unmark_text`）、`bounds_for_range` 候选窗光标定位与 `accepts_text_input`（驱动 IME printable key 偏好）；mock 测试覆盖 handler 调用，但真实 Windows/输入法候选窗与快捷键冲突仍缺端到端验证
+- [~] **焦点系统**：已实现基于语义树的确定性焦点顺序、Tab/Shift-Tab、TabList roving tab stop、模态焦点陷阱与关闭/移除后焦点恢复、Escape/Enter/Space、菜单/列表/标签页方向键与 Home/End、焦点环绘制与主题 token；仍缺原生 AccessKit/焦点树投影与可配置快捷键表
+- [~] **指针与滚轮**：已有 hover/pressed 样式、指针光标（动作控件）、文本拖选与滚动容器 `overflow_*_scroll`；仍缺右键菜单触发、惯性滚动与真实触控板/滚轮行为验证
+- [~] **浮层定位**：Dialog/Drawer/BottomSheet/ConfirmDialog/CommandPalette/Toast/PopupMenu/ContextMenu/Popover/HoverCard/Tooltip 已有原生渲染，锚点定位使用 GPUI `anchored`（翻转 + 窗口边距 clamp，`overlay::place_overlay` 纯函数单测）、点击外部/Escape 关闭、z-order 与模态遮罩；仍缺 HoverCard 悬停延迟、ContextMenu 右键触发与浮层级联菜单等细节
 - [ ] **虚拟滚动/列表窗口化**：现在 HTML 层是 CSS `content-visibility: auto` + 分页切片（Table 分页）；聊天记录这种变高列表必须做真正的窗口化，并处理滚动锚定
 - [ ] **原生拖拽**：看板卡片拖拽需要指针拖拽状态机、放置目标高亮、排序/跨列重排。模型侧已支持 `NodeState.dragging`/`drop_target` 瞬态状态与 `Action::Drag`（行/列表项/卡片/列头/滚动条/上传），但 `Action::Drag` 仍只有一个字符串参数（`crates/trel-core/src/action.rs`），结构化多参数拖拽载荷与原生状态机仍未实现
-- [ ] **原生剪贴板、文件对话框、外部文件拖入**（按需）
+- [~] **原生剪贴板、文件对话框、外部文件拖入**（按需）：输入框已接入 GPUI 剪贴板（Ctrl/Cmd+A/C/X/V）；文件对话框与外部文件拖入仍缺
 
 ## 3. `trel-core` 模型扩展（P1）
 

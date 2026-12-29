@@ -41,6 +41,23 @@ pub enum RenderKind {
     Image,
     List,
     ListItem,
+    Dialog,
+    Drawer,
+    BottomSheet,
+    ConfirmDialog,
+    CommandPalette,
+    Toast,
+    Tooltip,
+    PopupMenu,
+    ContextMenu,
+    Popover,
+    HoverCard,
+    TabList,
+    Tab,
+    TabPanel,
+    Combobox,
+    Form,
+    FormField,
     /// Graceful generic container for roles without a native renderer yet.
     Fallback,
 }
@@ -79,6 +96,23 @@ pub const SUPPORTED_ROLES: &[Role] = &[
     Role::Image,
     Role::List,
     Role::ListItem,
+    Role::Dialog,
+    Role::Drawer,
+    Role::BottomSheet,
+    Role::ConfirmDialog,
+    Role::CommandPalette,
+    Role::Toast,
+    Role::Tooltip,
+    Role::PopupMenu,
+    Role::ContextMenu,
+    Role::Popover,
+    Role::HoverCard,
+    Role::TabList,
+    Role::Tab,
+    Role::TabPanel,
+    Role::Combobox,
+    Role::Form,
+    Role::FormField,
 ];
 
 impl RenderKind {
@@ -117,6 +151,23 @@ impl RenderKind {
             Role::Image => RenderKind::Image,
             Role::List => RenderKind::List,
             Role::ListItem => RenderKind::ListItem,
+            Role::Dialog => RenderKind::Dialog,
+            Role::Drawer => RenderKind::Drawer,
+            Role::BottomSheet => RenderKind::BottomSheet,
+            Role::ConfirmDialog => RenderKind::ConfirmDialog,
+            Role::CommandPalette => RenderKind::CommandPalette,
+            Role::Toast => RenderKind::Toast,
+            Role::Tooltip => RenderKind::Tooltip,
+            Role::PopupMenu => RenderKind::PopupMenu,
+            Role::ContextMenu => RenderKind::ContextMenu,
+            Role::Popover => RenderKind::Popover,
+            Role::HoverCard => RenderKind::HoverCard,
+            Role::TabList => RenderKind::TabList,
+            Role::Tab => RenderKind::Tab,
+            Role::TabPanel => RenderKind::TabPanel,
+            Role::Combobox => RenderKind::Combobox,
+            Role::Form => RenderKind::Form,
+            Role::FormField => RenderKind::FormField,
             _ => RenderKind::Fallback,
         }
     }
@@ -161,6 +212,23 @@ impl RenderKind {
             RenderKind::Image => "image",
             RenderKind::List => "list",
             RenderKind::ListItem => "list_item",
+            RenderKind::Dialog => "dialog",
+            RenderKind::Drawer => "drawer",
+            RenderKind::BottomSheet => "bottom_sheet",
+            RenderKind::ConfirmDialog => "confirm_dialog",
+            RenderKind::CommandPalette => "command_palette",
+            RenderKind::Toast => "toast",
+            RenderKind::Tooltip => "tooltip",
+            RenderKind::PopupMenu => "popup_menu",
+            RenderKind::ContextMenu => "context_menu",
+            RenderKind::Popover => "popover",
+            RenderKind::HoverCard => "hover_card",
+            RenderKind::TabList => "tab_list",
+            RenderKind::Tab => "tab",
+            RenderKind::TabPanel => "tab_panel",
+            RenderKind::Combobox => "combobox",
+            RenderKind::Form => "form",
+            RenderKind::FormField => "form_field",
             RenderKind::Fallback => "fallback",
         }
     }
@@ -225,6 +293,23 @@ mod tests {
             Role::Image,
             Role::List,
             Role::ListItem,
+            Role::Dialog,
+            Role::Drawer,
+            Role::BottomSheet,
+            Role::ConfirmDialog,
+            Role::CommandPalette,
+            Role::Toast,
+            Role::Tooltip,
+            Role::PopupMenu,
+            Role::ContextMenu,
+            Role::Popover,
+            Role::HoverCard,
+            Role::TabList,
+            Role::Tab,
+            Role::TabPanel,
+            Role::Combobox,
+            Role::Form,
+            Role::FormField,
         ];
         for role in required {
             assert!(
@@ -237,7 +322,7 @@ mod tests {
                 "renderer name should match the role string"
             );
         }
-        assert_eq!(SUPPORTED_ROLES.len(), 32);
+        assert_eq!(SUPPORTED_ROLES.len(), 49);
     }
 
     #[test]
@@ -272,14 +357,13 @@ mod tests {
     fn unsupported_roles_fall_back_and_are_not_advertised() {
         for role in [
             Role::Table,
-            Role::Dialog,
-            Role::Drawer,
             Role::Map,
             Role::WebView,
             Role::Video,
             Role::Canvas,
-            Role::Combobox,
             Role::Calendar,
+            Role::Banner,
+            Role::Empty,
         ] {
             assert!(!is_supported(role), "{role:?} is not implemented yet");
             assert_eq!(RenderKind::for_role(role), RenderKind::Fallback);

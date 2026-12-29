@@ -138,14 +138,43 @@ All notable changes to this project are documented in this file.
   IconButton, TextInput, Textarea, Checkbox, Radio, Switch, Tag, Avatar, Progress,
   Spinner, Skeleton, Card, Badge, Icon, Image, List, ListItem) with common
   hover/pressed/focus/selected/checked/disabled/busy/invalid states; remaining roles
-  use a documented generic fallback. Inputs are read-only, images render alt-text
-  placeholders, icons use text glyphs, and declared click actions are reported to the
-  host as `ActionEvent`s. Tests cover mapping logic plus GPUI mock-platform
-  layout/draw and click dispatch; GPUI 0.3.0 tracks latest stable Rust (currently
-  requires Rust 1.89) so this crate is excluded from the workspace MSRV job.
+  use a documented generic fallback. The T0 cut kept inputs read-only, rendered
+  alt-text image placeholders and text-glyph icons, and reported declared click
+  actions to the host as `ActionEvent`s. Tests cover mapping logic plus GPUI
+  mock-platform layout/draw and click dispatch; GPUI 0.3.0 tracks latest stable Rust
+  (currently requires Rust 1.89) so this crate is excluded from the workspace MSRV job.
   Added `examples/hello.rs` and root guides `NATIVE_RENDERER_GUIDE.md`
   (usage/migration/role-matrix reference), `VERSIONING.md` (0.x compatibility,
   MSRV split and git/tag pinning policy) and `BENCHMARKS.md`.
+- Native GPU rendering (T1 interactivity): `trel-render-gpui` now renders 49 roles
+  natively and adds stateful interaction without mutating the semantic tree.
+  `TextInput`/`Textarea` are natively editable when enabled and not read-only:
+  caret/selection via mouse click, shift-click, drag, double-click word and
+  triple-click line selection; arrow/Home/End/word navigation; Backspace/Delete,
+  Enter/newline, `max-length`, password masking; Ctrl/Cmd+A/C/X/V clipboard and
+  undo/redo; and IME composition/preedit through GPUI's `EntityInputHandler` with
+  marked-range underlining, UTF-16/UTF-8 range conversion and `bounds_for_range`
+  caret bounds. Draft changes are reported through `RenderOptions::on_text_change`
+  (`TextChangeEvent { node_id, text, composing }`) and readable via
+  `TrelView::text_value`; disabled inputs are not focusable and read-only inputs
+  never accept edits. Added deterministic semantic-tree focus order, Tab/Shift-Tab
+  traversal, Escape/Enter/Space handling, focus rings, modal focus traps and focus
+  restoration, arrow/Home/End roving navigation for menus/lists/tabs, and native
+  renderers for Dialog, Drawer, BottomSheet, ConfirmDialog, CommandPalette (filtered
+  commands, Escape clears query then closes, reset on reopen), Toast stack (newest
+  five plus `+N more`), Tooltip, PopupMenu, ContextMenu, Popover, HoverCard, TabList,
+  Tab, TabPanel, Combobox, Form and FormField. Anchored overlays use GPUI anchored
+  flip/clamp with an 8px margin, z-ordered layers, scrim click/Escape dismissal and
+  click-outside dismissal; icons now render inline SVG through GPUI `svg()` with a
+  neutral fallback, and `RenderOptions::allow_local_images(true)` opts into loading
+  local image paths through GPUI's image cache (remote URLs/data URIs stay on the
+  placeholder, failures fall back, `is_local_image_path` classifies values). Added
+  GPUI mock-platform interaction tests (`tests/interaction.rs`) covering editing,
+  clipboard, IME handler calls, read-only/disabled inputs, focus traversal, modal
+  trap/restore/Escape/scrim, CommandPalette, PopupMenu arrows/click-outside/restore
+  and TabList roving navigation. Real OS IME candidate-window placement, PNG pixel
+  snapshots on Windows, native accessibility, animations, virtualization and drag
+  state machines remain documented gaps.
 - HTML/native contract consistency tests: new `trel-contract-tests` integration
   crate asserts that all 94 `Role`s are covered by the semantic schema, HTML
   preview `data-node` hooks and GPUI `RenderKind` dispatch/fallback partition

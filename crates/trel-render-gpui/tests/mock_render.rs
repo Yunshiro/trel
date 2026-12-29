@@ -87,6 +87,85 @@ fn full_tree() -> SemanticTree {
                 .action(Action::Click),
         ),
     );
+    screen = screen.child(
+        Node::new("screen/tabs", Role::TabList, "Views").children(vec![
+            Node::new("screen/tabs/one", Role::Tab, "One")
+                .selected(true)
+                .action(Action::Select),
+            Node::new("screen/tabs/two", Role::Tab, "Two").action(Action::Select),
+        ]),
+    );
+    screen = screen.child(
+        Node::new("screen/tabs/panel", Role::TabPanel, "One panel")
+            .selected(true)
+            .child(Node::new(
+                "screen/tabs/panel/text",
+                Role::Text,
+                "Panel body",
+            )),
+    );
+    screen = screen.child(
+        Node::new("screen/form", Role::Form, "Settings").child(
+            Node::new("screen/form/field", Role::FormField, "Status")
+                .required(true)
+                .description("Choose a status")
+                .child(
+                    Node::new("screen/form/combo", Role::Combobox, "Status")
+                        .value("Open")
+                        .description("Options: Open, Closed")
+                        .action(Action::SetValue),
+                ),
+        ),
+    );
+    screen = screen.child(
+        Node::new("screen/context", Role::ContextMenu, "Context menu").children(vec![
+            Node::new("screen/context/copy", Role::Button, "Copy").action(Action::Click),
+            Node::new("screen/context/paste", Role::Button, "Paste").action(Action::Click),
+        ]),
+    );
+    screen = screen.child(
+        Node::new("screen/popover", Role::Popover, "Popover")
+            .description("More details")
+            .child(Node::new("screen/popover/button", Role::Button, "Action")),
+    );
+    screen = screen.child(Node::new("screen/hovercard", Role::HoverCard, "Hover"));
+    screen = screen.child(Node::new("screen/toast", Role::Toast, "Saved").action(Action::Click));
+    screen = screen.child(
+        Node::new("screen/dialog", Role::Dialog, "Dialog").children(vec![
+            Node::new("screen/dialog/field", Role::TextInput, "Name").value("Ada"),
+            Node::new("screen/dialog/cancel", Role::Button, "Cancel").action(Action::Click),
+        ]),
+    );
+    screen = screen.child(
+        Node::new("screen/drawer", Role::Drawer, "Drawer").child(Node::new(
+            "screen/drawer/button",
+            Role::Button,
+            "Apply",
+        )),
+    );
+    screen = screen.child(Node::new("screen/sheet", Role::BottomSheet, "Sheet"));
+    screen = screen.child(
+        Node::new("screen/confirm", Role::ConfirmDialog, "Confirm")
+            .description("Proceed?")
+            .children(vec![
+                Node::new("screen/confirm/cancel", Role::Button, "Cancel").action(Action::Click),
+                Node::new("screen/confirm/ok", Role::Button, "Delete").action(Action::Click),
+            ]),
+    );
+    screen = screen.child(
+        Node::new("screen/palette", Role::CommandPalette, "Commands").children(vec![
+            Node::new("screen/palette/open", Role::Button, "Open file").action(Action::Click),
+            Node::new("screen/palette/close", Role::Button, "Close window").action(Action::Click),
+        ]),
+    );
+    screen = screen.child(
+        Node::new("screen/popup", Role::PopupMenu, "Menu").children(vec![Node::new(
+            "screen/popup/item",
+            Role::Button,
+            "Item",
+        )
+        .action(Action::Click)]),
+    );
     screen = screen.child(Node::new("screen/progress", Role::Progress, "Build").value("42"));
     screen = screen.child(
         Node::new("screen/card2", Role::Card, "References").children(vec![
