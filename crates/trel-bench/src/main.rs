@@ -33,6 +33,8 @@ struct Config {
     html_iterations: usize,
     native_items: usize,
     native_frames: usize,
+    chat_messages: usize,
+    chat_updates: usize,
     only: Option<String>,
 }
 
@@ -48,6 +50,8 @@ impl Default for Config {
             html_iterations: 8,
             native_items: 400,
             native_frames: 15,
+            chat_messages: 1000,
+            chat_updates: 50,
             only: None,
         }
     }
@@ -65,6 +69,8 @@ impl Config {
             html_iterations: 5,
             native_items: 100,
             native_frames: 5,
+            chat_messages: 1000,
+            chat_updates: 15,
             only: None,
         }
     }
@@ -80,6 +86,8 @@ impl Config {
             html_iterations: 10,
             native_items: 1000,
             native_frames: 20,
+            chat_messages: 4000,
+            chat_updates: 100,
             only: None,
         }
     }
@@ -125,6 +133,14 @@ fn parse_args() -> Config {
                 index += 1;
                 config.native_frames = parse_number(&args, index, "--native-frames");
             }
+            "--chat-messages" => {
+                index += 1;
+                config.chat_messages = parse_number(&args, index, "--chat-messages");
+            }
+            "--chat-updates" => {
+                index += 1;
+                config.chat_updates = parse_number(&args, index, "--chat-updates");
+            }
             "--only" => {
                 index += 1;
                 let value = args
@@ -158,8 +174,8 @@ fn print_help() {
         "trel-bench: standard-library benchmarks for Trel\n\n\
          USAGE:\n  cargo run -p trel-bench --release -- [OPTIONS]\n\n\
          PROFILES:\n  --quick   small sizes for CI smoke runs\n  --large   larger sizes for release comparisons\n\n\
-         OPTIONS:\n  --rows N               runtime session rows (default 1200)\n  --iterations N         runtime transition iterations (default 200)\n  --large-rows N         rows for large-list diff/observe (default 3000)\n  --html-rows N          rows for HTML render benchmark (default 800)\n  --html-iterations N    HTML render iterations (default 8)\n  --native-items N       GPUI mock-platform list items (default 400)\n  --native-frames N      GPUI mock-platform frames (default 15)\n  --only SUBSTRING       run only scenarios whose name contains SUBSTRING\n  -h, --help             show this help\n\n\
-         SCENARIOS:\n  startup.session_launch, startup.gpui_context\n  runtime.transition, runtime.streaming_batch\n  large_list.diff_observe\n  html.render, html.render.dark, html.render.gallery\n  native.mock_frame"
+         OPTIONS:\n  --rows N               runtime session rows (default 1200)\n  --iterations N         runtime transition iterations (default 200)\n  --large-rows N         rows for large-list diff/observe (default 3000)\n  --html-rows N          rows for HTML render benchmark (default 800)\n  --html-iterations N    HTML render iterations (default 8)\n  --native-items N       GPUI mock-platform list items (default 400)\n  --native-frames N      GPUI mock-platform frames (default 15)\n  --chat-messages N      chat streaming messages (default 1000)\n  --chat-updates N       chat streaming updates (default 50)\n  --only SUBSTRING       run only scenarios whose name contains SUBSTRING\n  -h, --help             show this help\n\n\
+         SCENARIOS:\n  startup.session_launch, startup.gpui_context\n  runtime.transition, runtime.streaming_batch\n  large_list.diff_observe\n  html.render, html.render.dark, html.render.gallery\n  native.mock_frame, native.chat_stream"
     );
 }
 
@@ -650,10 +666,156 @@ fn bench_native(config: &Config) {
     );
 }
 
+fn chat_streaming_prefix(index: usize) -> String {
+    format!(
+        "```reasoning title=\"Streaming {index}\" status=running\nInspecting chat history for message {index}.\n```\n\n## Answer {index}\n\nStarting"
+    )
+}
+
+fn chat_message_markdown(index: usize) -> String {
+    match index % 4 {
+        0 => format!(
+            "```reasoning title=\"Plan {index}\" status=done\nChecking row {index}.\n```\n\nSummary of step {index}."
+        ),
+        1 => format!(
+            "```tool_call name=search id=call-{index} status=done\n{{\"query\":\"message {index}\"}}\n```"
+        ),
+        2 => format!(
+            "```file_patch path=\"src/file_{index}.rs\" status=done\n--- a/src/file_{index}.rs\n+++ b/src/file_{index}.rs\n@@ -1 +1 @@\n-old_{index}\n+new_{index}\n```"
+        ),
+        _ => format!(
+            "## Update {index}\n\nParagraph {index} with **bold** and `code`.\n\n- item {index}\n\n```rust\nlet value = {index};\n```"
+        ),
+    }
+}
+
+fn chat_streaming_chunks() -> Vec<String> {
+    let mut chunks: Vec<String> = (0..44).map(|index| format!(" token{index}")).collect();
+    chunks.push("\n\n- point one".to_string());
+    chunks.push("\n- point two".to_string());
+    chunks.push("\n\n```rust\n".to_string());
+    chunks.push("let streamed = true;\n".to_string());
+    chunks.push("println!(\"{streamed}\");\n".to_string());
+    chunks.push("```\n\nDone.".to_string());
+    chunks
+}
+
+fn chat_tree(messages: &[String]) -> SemanticTree {
+    let items: Vec<Node> = messages
+        .iter()
+        .enumerate()
+        .map(|(index, markdown)| {
+            Node::new(
+                format!("chat/message/{index}"),
+                Role::ListItem,
+                format!("Message {index}"),
+            )
+            .value(format!("Message {index}"))
+            .child(
+                Node::new(
+                    format!("chat/message/{index}/rich"),
+                    Role::RichText,
+                    format!("Message {index}"),
+                )
+                .value(markdown.clone()),
+            )
+        })
+        .collect();
+    SemanticTree::new(
+        Node::new("chat/window", Role::Window, "Chat bench").child(
+            Node::new("chat/screen", Role::Screen, "Chat bench").child(
+                Node::new("chat/list", Role::List, "Chat messages")
+                    .description("virtual max-h=320 item-h=72 stick-bottom")
+                    .children(items),
+            ),
+        ),
+    )
+}
+
+fn bench_chat(config: &Config) {
+    if !selected(config, "native.chat_stream") {
+        return;
+    }
+    let count = config.chat_messages;
+    let mut messages: Vec<String> = (0..count).map(chat_message_markdown).collect();
+    if let Some(last) = messages.last_mut() {
+        *last = chat_streaming_prefix(count.saturating_sub(1));
+    }
+    let setup_started = Instant::now();
+    let mut app = TestAppContext::single();
+    let options = GpuiRenderOptions::default().size(1024.0, 768.0);
+    let window = app.open_window(size(px(1024.0), px(768.0)), |_, _| {
+        TrelView::new(chat_tree(&messages), &options)
+    });
+    let view = window.root(&mut app).expect("window root view");
+    let mut cx = VisualTestContext::from_window(window.into(), &app);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let setup_ms = ms(setup_started.elapsed());
+
+    let last_rich = format!("chat/message/{}/rich", count.saturating_sub(1));
+    let chunks = chat_streaming_chunks();
+    let mut samples = Vec::with_capacity(config.chat_updates);
+    let stream_started = Instant::now();
+    for step in 0..config.chat_updates {
+        let chunk = &chunks[step % chunks.len()];
+        if let Some(last) = messages.last_mut() {
+            last.push_str(chunk);
+        }
+        let update_started = Instant::now();
+        let tree = chat_tree(&messages);
+        view.update(&mut cx, |view, cx| view.set_tree(tree, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        samples.push(ms(update_started.elapsed()));
+    }
+    let total_ms = ms(stream_started.elapsed());
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let (avg, min, max) = stats(&samples);
+    let updates_per_sec = if total_ms > 0.0 {
+        config.chat_updates as f64 / (total_ms / 1000.0)
+    } else {
+        f64::INFINITY
+    };
+    let rich = view.update(&mut cx, |view, _| view.rich_cache_stats(&last_rich));
+    let (full_parses, incremental_feeds, appended_bytes) = rich
+        .map(|stats| {
+            (
+                stats.full_parses,
+                stats.incremental_feeds,
+                stats.appended_bytes,
+            )
+        })
+        .unwrap_or((0, 0, 0));
+    let virtual_stats = view.update(&mut cx, |view, _| view.virtual_stats("chat/list"));
+    let (total_items, rendered_items, scroll_offset, max_offset) = virtual_stats
+        .map(|stats| {
+            (
+                stats.total_items,
+                stats.rendered_range.len(),
+                stats.scroll_offset,
+                stats.max_offset,
+            )
+        })
+        .unwrap_or((0, 0, 0.0, 0.0));
+    println!(
+        "native.chat_stream messages={count} updates={} setup_first_draw_ms={setup_ms:.3} total_ms={total_ms:.2} frame_avg_ms={avg:.3} frame_min_ms={min:.3} frame_max_ms={max:.3} mock_fps={updates_per_sec:.1} full_parses={full_parses} incremental_feeds={incremental_feeds} appended_bytes={appended_bytes} total_items={total_items} rendered_items={rendered_items} scroll_offset={scroll_offset:.1} max_offset={max_offset:.1}",
+        config.chat_updates
+    );
+}
+
 fn main() {
     let config = parse_args();
     println!(
-        "trel-bench config: rows={} runtime_iterations={} streaming_batches={} batch_tokens={} large_rows={} html_rows={} html_iterations={} native_items={} native_frames={}",
+        "trel-bench config: rows={} runtime_iterations={} streaming_batches={} batch_tokens={} large_rows={} html_rows={} html_iterations={} native_items={} native_frames={} chat_messages={} chat_updates={}",
         config.rows,
         config.runtime_iterations,
         config.streaming_batches,
@@ -662,7 +824,9 @@ fn main() {
         config.html_rows,
         config.html_iterations,
         config.native_items,
-        config.native_frames
+        config.native_frames,
+        config.chat_messages,
+        config.chat_updates
     );
 
     bench_startup(&config);
@@ -670,4 +834,5 @@ fn main() {
     bench_large_list(&config);
     bench_html(&config);
     bench_native(&config);
+    bench_chat(&config);
 }
