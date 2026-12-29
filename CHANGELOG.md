@@ -34,6 +34,33 @@ All notable changes to this project are documented in this file.
   Linux-only optional `gpui_renderer_wgpu` direct dependency) and refreshed
   README/TESTING/NATIVE_RENDERER_GUIDE/GAP docs. Real GPU goldens are environment-bound
   (driver/fonts) and not portable across GPUs or OSes.
+- Windows OS-level window/OLE/IME integration (`NATIVE_RENDERER_GAP.md` 1.2/2.2/2.7/2.8/5.6,
+  now honestly marked `[~]` with remaining desktop-only boundaries):
+  `trel-platform-windows` adds `window_style` (`set_always_on_top`/`is_always_on_top` via
+  `SetWindowPos(HWND_TOPMOST/HWND_NOTOPMOST)`, `set_skip_taskbar`/`is_skip_taskbar` via
+  `SetWindowLongPtrW(GWL_EXSTYLE, WS_EX_TOOLWINDOW/WS_EX_APPWINDOW)`, `set_window_visible`/
+  `is_window_visible` via `ShowWindow`/`IsWindowVisible`, `query_window_style`) with real
+  hidden-window Win32 tests; `drag_source` (`begin_file_drag`/`begin_text_drag` building
+  `CF_HDROP`/`CF_UNICODETEXT` `IDataObject`s with a default `IDropSource` and `DoDragDrop`,
+  `DragEffect` bitset, pure path/text validation/wide encoding, `IDataObject::GetData`
+  tests, non-Windows `Unsupported` stubs); and IME logical-bounds adapter
+  `ime_caret_bounds`/`set_ime_caret_from_bounds` (scale-factor validation, IMM32
+  composition/candidate placement). `trel-render-gpui` adds `native` (GPUI window HWND via
+  `raw-window-handle` `HasWindowHandle` + UFCS; `sync_ime_caret_bounds`; OLE drag-out
+  wrappers), applies `WindowConfig` `always_on_top`/`skip_taskbar`/new `hide_on_blur` and
+  `WindowFlags` on open/runtime via `TrelView`/`WindowManager` methods plus a GPUI
+  activation observer (hide on blur, re-apply topmost/taskbar on activation), calls the
+  IME adapter from `bounds_for_range` when an HWND exists, and adds opt-in
+  `RenderOptions::ole_drop(true)` auto-registration of `OleFileDropTarget` with RAII
+  revoke and per-frame `drain_ole_drops` into `handle_external_files` (reporting
+  `OleDropStatus`; GPUI 0.3's own Windows `IDropTarget` yields `AlreadyRegistered` while
+  GPUI's `on_drop` continues to deliver files). Added `raw-window-handle = "0.6"` (already
+  in `Cargo.lock`/GPUI dependency graph) as a direct workspace dependency.
+  Boundaries: mock GPUI windows expose no HWND (tests cover structured `Unavailable`/
+  `NoWindowHandle` paths); real GPUI-window flag/hide-on-blur behavior, real IME
+  candidate windows/TSF, interactive `DoDragDrop` drag-out (STA desktop + message pump,
+  not auto-started from pointer drags), real desktop OLE drop e2e and WinRT toast click
+  activation remain desktop-only/manual verification gaps.
 - Final GPUI adjacent-gap completion (`NATIVE_RENDERER_GAP.md` 1.2/1.4/1.8/2.4/2.5/2.7/2.8/3.1/3.4):
   `trel-render-gpui` adds `DragDropEvent::to_payload`/`to_payload_with_coordinates`/
   `to_host_event`/`action_arg` bridges to `trel_core::DragPayload`, `HostEvent::Drag` and

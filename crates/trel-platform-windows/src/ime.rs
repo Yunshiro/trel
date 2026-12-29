@@ -129,6 +129,83 @@ fn with_ime_context<T>(
     result
 }
 
+/// Caret geometry in physical client pixels derived from logical bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImeCaretBounds {
+    /// Caret left edge in client coordinates (physical pixels).
+    pub client_x: i32,
+    /// Caret top edge in client coordinates (physical pixels).
+    pub client_y: i32,
+    /// Caret line height in physical pixels (at least 1).
+    pub line_height: i32,
+}
+
+/// Converts logical-pixel caret bounds (for example from GPUI
+/// `bounds_for_range`) into IMM32 client coordinates using the window scale
+/// factor. All inputs must be finite and `scale_factor` must be positive.
+pub fn ime_caret_bounds(
+    logical_x: f32,
+    logical_y: f32,
+    logical_height: f32,
+    scale_factor: f32,
+) -> Result<ImeCaretBounds, PlatformError> {
+    let valid = |value: f32| value.is_finite();
+    let total = logical_x + logical_height;
+    if !valid(logical_x) || !valid(logical_y) || !valid(logical_height) || !valid(scale_factor) {
+        return Err(PlatformError::invalid_input(
+            "ime_bounds",
+            "caret bounds and scale factor must be finite",
+        ));
+    }
+    if scale_factor <= 0.0 {
+        return Err(PlatformError::invalid_input(
+            "ime_bounds",
+            "scale factor must be positive",
+        ));
+    }
+    if logical_height < 0.0 || !valid(total) {
+        return Err(PlatformError::invalid_input(
+            "ime_bounds",
+            "caret height must not be negative or overflow",
+        ));
+    }
+    let scaled_x = (logical_x * scale_factor).round();
+    let scaled_y = (logical_y * scale_factor).round();
+    let scaled_height = (logical_height * scale_factor).round().max(1.0);
+    if scaled_x < i32::MIN as f32
+        || scaled_x > i32::MAX as f32
+        || scaled_y < i32::MIN as f32
+        || scaled_y > i32::MAX as f32
+        || scaled_height > i32::MAX as f32
+    {
+        return Err(PlatformError::invalid_input(
+            "ime_bounds",
+            "scaled caret bounds exceed coordinate range",
+        ));
+    }
+    Ok(ImeCaretBounds {
+        client_x: scaled_x as i32,
+        client_y: scaled_y as i32,
+        line_height: scaled_height as i32,
+    })
+}
+
+/// Adapter from logical caret bounds (GPUI `bounds_for_range`) to the IMM32
+/// composition/candidate window position. Validates and converts the bounds
+/// with [`ime_caret_bounds`], then calls [`set_ime_caret_position`].
+pub fn set_ime_caret_from_bounds(
+    window: WindowHandle,
+    logical_x: f32,
+    logical_y: f32,
+    logical_height: f32,
+    scale_factor: f32,
+) -> Result<ImeCaretBounds, PlatformError> {
+    validate_window("ime_position", window)?;
+    let caret = ime_caret_bounds(logical_x, logical_y, logical_height, scale_factor)?;
+    set_ime_caret_position(window, caret.client_x, caret.client_y, caret.line_height)?;
+    Ok(caret)
+}
+
 /// Positions only the IME composition window at a caret in client coordinates.
 pub fn set_ime_composition_window(
     window: WindowHandle,
@@ -381,6 +458,39 @@ mod tests {
     }
 
     #[test]
+    fn caret_bounds_scale_and_validate_logical_geometry() {
+        let caret = ime_caret_bounds(10.0, 20.5, 16.0, 1.5).expect("valid bounds");
+        assert_eq!(
+            caret,
+            ImeCaretBounds {
+                client_x: 15,
+                client_y: 31,
+                line_height: 24,
+            }
+        );
+        // Tiny heights clamp to one physical pixel.
+        let thin = ime_caret_bounds(0.0, 0.0, 0.1, 1.0).expect("thin caret");
+        assert_eq!(thin.line_height, 1);
+        for error in [
+            ime_caret_bounds(f32::NAN, 0.0, 16.0, 1.0).unwrap_err(),
+            ime_caret_bounds(0.0, f32::INFINITY, 16.0, 1.0).unwrap_err(),
+            ime_caret_bounds(0.0, 0.0, -1.0, 1.0).unwrap_err(),
+            ime_caret_bounds(0.0, 0.0, 16.0, 0.0).unwrap_err(),
+            ime_caret_bounds(0.0, 0.0, 16.0, -2.0).unwrap_err(),
+            ime_caret_bounds(0.0, 0.0, 16.0, f32::NAN).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), &ErrorKind::InvalidInput);
+        }
+        // Mutation/validation of null window happens before bounds.
+        assert_eq!(
+            set_ime_caret_from_bounds(WindowHandle::from_raw(0), 0.0, 0.0, 16.0, 1.0)
+                .unwrap_err()
+                .kind(),
+            &ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
     fn decodes_ime_messages_portably() {
         assert_eq!(
             decode_ime_message(WM_IME_STARTCOMPOSITION, 0, 0),
@@ -446,6 +556,12 @@ mod tests {
             &ErrorKind::Unsupported
         );
         assert_eq!(
+            set_ime_caret_from_bounds(WindowHandle::from_raw(1), 0.0, 0.0, 16.0, 1.0)
+                .unwrap_err()
+                .kind(),
+            &ErrorKind::Unsupported
+        );
+        assert_eq!(
             complete_ime_composition(WindowHandle::from_raw(1))
                 .unwrap_err()
                 .kind(),
@@ -477,6 +593,7 @@ mod tests {
         // attaches one.
         for result in [
             set_ime_composition_window(window.handle(), 0, 0),
+            set_ime_caret_from_bounds(window.handle(), 0.0, 0.0, 16.0, 1.0).map(|_| ()),
             complete_ime_composition(window.handle()),
             cancel_ime_composition(window.handle()),
             ime_composition_string(window.handle()).map(|_| ()),

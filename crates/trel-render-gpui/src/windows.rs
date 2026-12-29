@@ -2,9 +2,13 @@
 //!
 //! GPUI 0.3 exposes window bounds, minimum size, resizable/movable/focus/show
 //! flags, title and programmatic close/activate. It does **not** expose
-//! always-on-top, skip-taskbar or hide-on-blur options in `WindowOptions`;
-//! [`WindowConfig`] records those requests for documentation but they are not
-//! applied by the current GPUI backend.
+//! always-on-top, skip-taskbar or hide-on-blur options in `WindowOptions`.
+//! Those flags are applied on Windows after the window is created using the
+//! real Win32 `HWND` obtained through `raw-window-handle`, with
+//! `trel-platform-windows` helpers (`SetWindowPos`, `SetWindowLongPtrW`,
+//! `ShowWindow`) and GPUI activation observers. On other platforms the flags
+//! are recorded in [`WindowConfig`]/[`WindowFlags`] and the platform operations
+//! return `Unsupported`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,6 +20,7 @@ use std::rc::Rc;
 use gpui::{App, AppContext, Bounds, Size, Task, WindowBounds, WindowHandle, WindowOptions};
 use serde::{Deserialize, Serialize};
 use trel_core::SemanticTree;
+use trel_platform_windows::{ErrorKind, PlatformError, WindowStyleState};
 
 use crate::view::{RenderOptions, TrelView};
 
@@ -32,13 +37,27 @@ pub struct WindowConfig {
     pub movable: bool,
     pub focus: bool,
     pub show: bool,
-    /// Not supported by GPUI 0.3 `WindowOptions`; stored for forwards compatibility.
+    /// Applied on Windows with `SetWindowPos(HWND_TOPMOST/HWND_NOTOPMOST)`;
+    /// recorded on other targets where the operation returns `Unsupported`.
     pub always_on_top: bool,
-    /// Not supported by GPUI 0.3 `WindowOptions`; stored for forwards compatibility.
+    /// Applied on Windows with `SetWindowLongPtrW(GWL_EXSTYLE)` toggling
+    /// `WS_EX_TOOLWINDOW` / `WS_EX_APPWINDOW`; recorded on other targets.
     pub skip_taskbar: bool,
+    /// Hide the window when GPUI reports window deactivation on Windows;
+    /// hosts re-show it explicitly with [`TrelView::set_window_visible`] or
+    /// [`WindowManager::set_window_visible`].
+    pub hide_on_blur: bool,
     /// Optional top-left position in logical pixels; `None` centers the window.
-    /// Note: OS-level z-order (always-on-top etc.) remains unsupported by GPUI 0.3.
     pub position: Option<(f32, f32)>,
+}
+
+/// Window behavior flags applied through the platform layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowFlags {
+    pub always_on_top: bool,
+    pub skip_taskbar: bool,
+    pub hide_on_blur: bool,
 }
 
 impl Default for WindowConfig {
@@ -55,6 +74,7 @@ impl Default for WindowConfig {
             show: true,
             always_on_top: false,
             skip_taskbar: false,
+            hide_on_blur: false,
             position: None,
         }
     }
@@ -99,17 +119,31 @@ impl WindowConfig {
         self
     }
 
-    /// Requests always-on-top. GPUI 0.3 has no `WindowOptions` field for this,
-    /// so the flag is recorded but not applied.
+    /// Requests always-on-top (`HWND_TOPMOST` on Windows via `SetWindowPos`).
     pub fn always_on_top(mut self, always_on_top: bool) -> Self {
         self.always_on_top = always_on_top;
         self
     }
 
-    /// Requested flag for hiding from the taskbar (unsupported by GPUI 0.3).
+    /// Requests hiding from the taskbar (`WS_EX_TOOLWINDOW` on Windows).
     pub fn skip_taskbar(mut self, skip_taskbar: bool) -> Self {
         self.skip_taskbar = skip_taskbar;
         self
+    }
+
+    /// Requests hiding the window when it loses activation (Windows).
+    pub fn hide_on_blur(mut self, hide_on_blur: bool) -> Self {
+        self.hide_on_blur = hide_on_blur;
+        self
+    }
+
+    /// Returns the platform behavior flags recorded by this config.
+    pub fn flags(&self) -> WindowFlags {
+        WindowFlags {
+            always_on_top: self.always_on_top,
+            skip_taskbar: self.skip_taskbar,
+            hide_on_blur: self.hide_on_blur,
+        }
     }
 
     /// Sets an explicit top-left window position in logical pixels.
@@ -189,11 +223,16 @@ pub fn open_window_with_config(
     let on_action = options.on_action.clone();
     let on_text_change = options.on_text_change.clone();
     let allow_local_images = options.allow_local_images;
+    let window_flags = config.flags();
     cx.open_window(gpui_options, move |window, cx| {
         window.set_window_title(&title);
-        let mut view = TrelView::from_options(tree, &options, resolved, on_action, on_text_change);
-        view.set_allow_local_images(allow_local_images);
-        cx.new(|_| view)
+        cx.new(|cx| {
+            let mut view =
+                TrelView::from_options(tree, &options, resolved, on_action, on_text_change);
+            view.set_allow_local_images(allow_local_images);
+            view.configure_window(window, cx, window_flags);
+            view
+        })
     })
 }
 
@@ -654,6 +693,106 @@ impl WindowManager {
         self.handle(label)?.is_active(cx)
     }
 
+    /// Applies or clears always-on-top on a managed window (real Windows
+    /// `SetWindowPos` via the window HWND; `Unsupported` on other targets).
+    pub fn set_always_on_top(
+        &self,
+        cx: &mut App,
+        label: &str,
+        enabled: bool,
+    ) -> Result<(), PlatformError> {
+        self.with_window(cx, label, "window_always_on_top", |view, window| {
+            view.set_always_on_top(window, enabled)
+        })
+    }
+
+    /// Applies or clears skip-taskbar on a managed window (`WS_EX_TOOLWINDOW`
+    /// on Windows).
+    pub fn set_skip_taskbar(
+        &self,
+        cx: &mut App,
+        label: &str,
+        enabled: bool,
+    ) -> Result<(), PlatformError> {
+        self.with_window(cx, label, "window_skip_taskbar", |view, window| {
+            view.set_skip_taskbar(window, enabled)
+        })
+    }
+
+    /// Enables or disables hide-on-blur on a managed window (Windows; hides
+    /// immediately if the window is currently inactive).
+    pub fn set_hide_on_blur(
+        &self,
+        cx: &mut App,
+        label: &str,
+        enabled: bool,
+    ) -> Result<(), PlatformError> {
+        self.with_window(cx, label, "window_hide_on_blur", |view, window| {
+            view.set_hide_on_blur(window, enabled)
+        })
+    }
+
+    /// Shows or hides a managed window with `ShowWindow` (Windows).
+    pub fn set_window_visible(
+        &self,
+        cx: &mut App,
+        label: &str,
+        visible: bool,
+    ) -> Result<(), PlatformError> {
+        self.with_window(cx, label, "window_visibility", |view, window| {
+            view.set_window_visible(window, visible)
+        })
+    }
+
+    /// Queries the platform style flags of a managed window (Windows).
+    pub fn window_style(
+        &self,
+        cx: &mut App,
+        label: &str,
+    ) -> Result<WindowStyleState, PlatformError> {
+        let handle = self.handle(label).ok_or_else(|| {
+            PlatformError::new(
+                ErrorKind::NotFound,
+                "window_style_query",
+                format!("window `{label}` is not managed"),
+            )
+        })?;
+        handle
+            .update(cx, |view, window, _| view.window_style(window))
+            .map_err(|error| {
+                PlatformError::new(
+                    ErrorKind::Unavailable,
+                    "window_style_query",
+                    format!("window `{label}` is no longer available: {error}"),
+                )
+            })?
+    }
+
+    fn with_window(
+        &self,
+        cx: &mut App,
+        label: &str,
+        operation: &'static str,
+        action: impl FnOnce(&mut TrelView, &mut gpui::Window) -> Result<(), PlatformError>,
+    ) -> Result<(), PlatformError> {
+        let handle = self.handle(label).ok_or_else(|| {
+            PlatformError::new(
+                ErrorKind::NotFound,
+                operation,
+                format!("window `{label}` is not managed"),
+            )
+        })?;
+        handle
+            .update(cx, |view, window, _| action(view, window))
+            .map_err(|error| {
+                PlatformError::new(
+                    ErrorKind::Unavailable,
+                    operation,
+                    format!("window `{label}` is no longer available: {error}"),
+                )
+            })?
+    }
+
     /// Drops a closed window's handle without calling into GPUI.
     pub fn forget(&self, label: &str) -> bool {
         let before = self.len();
@@ -765,7 +904,8 @@ mod tests {
                 .focus(false)
                 .show(false)
                 .always_on_top(true)
-                .skip_taskbar(true);
+                .skip_taskbar(true)
+                .hide_on_blur(true);
             let options = config.to_gpui(cx);
             assert_eq!(
                 options.window_min_size,
@@ -779,9 +919,29 @@ mod tests {
                 options.window_bounds,
                 Some(WindowBounds::Windowed(_))
             ));
-            // Unsupported flags are preserved on the spec for documentation.
+            // Platform flags are preserved on the spec and exposed via `flags()`.
             assert!(config.always_on_top);
             assert!(config.skip_taskbar);
+            assert!(config.hide_on_blur);
+            assert_eq!(
+                config.flags(),
+                WindowFlags {
+                    always_on_top: true,
+                    skip_taskbar: true,
+                    hide_on_blur: true,
+                }
+            );
+            let restored = SavedWindowState {
+                label: "tools".into(),
+                title: Some("Tools".into()),
+                config: config.clone(),
+                x: Some(1.0),
+                y: Some(2.0),
+                width: 800.0,
+                height: 600.0,
+            }
+            .to_window_config();
+            assert_eq!(restored.flags(), config.flags());
             let clamped = WindowConfig::default().size(f32::NAN, 1.0).to_gpui(cx);
             assert!(matches!(
                 clamped.window_bounds,
@@ -823,6 +983,76 @@ mod tests {
         });
         assert!(manager.is_empty());
         assert!(manager.handle("tools").is_none());
+    }
+
+    #[gpui::test]
+    fn mock_window_platform_flags_and_ole_report_unavailable(cx: &mut gpui::TestAppContext) {
+        use crate::ole::OleDropStatus;
+        use crate::view::TrelView;
+
+        let manager = WindowManager::new();
+        let tree = SemanticTree::new(Node::new("win", Role::Window, "Flags"));
+        cx.update(|cx| {
+            manager
+                .open(
+                    cx,
+                    "flags",
+                    tree.clone(),
+                    RenderOptions::default().ole_drop(true),
+                    WindowConfig::default()
+                        .title("Flags")
+                        .always_on_top(true)
+                        .skip_taskbar(true)
+                        .hide_on_blur(true),
+                )
+                .detach();
+        });
+        cx.run_until_parked();
+        let handle = manager.handle("flags").expect("registered window");
+        cx.update(|cx| {
+            handle
+                .update(cx, |view, window, _| {
+                    assert_eq!(
+                        view.window_flags(),
+                        WindowFlags {
+                            always_on_top: true,
+                            skip_taskbar: true,
+                            hide_on_blur: true,
+                        }
+                    );
+                    // The mock platform exposes no HWND: OLE auto-registration
+                    // records NoWindowHandle and style operations fail with a
+                    // structured error rather than panicking.
+                    assert_eq!(view.ole_drop_status(), OleDropStatus::NoWindowHandle);
+                    assert!(view.ole_drop_queue().is_none());
+                    let _ = view.set_hide_on_blur(window, false);
+                    for error in [
+                        view.set_always_on_top(window, true).unwrap_err(),
+                        view.set_skip_taskbar(window, true).unwrap_err(),
+                        view.window_style(window).unwrap_err(),
+                    ] {
+                        assert!(matches!(
+                            error.kind(),
+                            trel_platform_windows::ErrorKind::Unavailable
+                                | trel_platform_windows::ErrorKind::Unsupported
+                        ));
+                    }
+                })
+                .expect("view update");
+            assert!(matches!(
+                manager
+                    .set_always_on_top(cx, "flags", false)
+                    .unwrap_err()
+                    .kind(),
+                trel_platform_windows::ErrorKind::Unavailable
+                    | trel_platform_windows::ErrorKind::Unsupported
+            ));
+            assert!(matches!(
+                manager.window_style(cx, "missing").unwrap_err().kind(),
+                trel_platform_windows::ErrorKind::NotFound
+            ));
+        });
+        let _ = TrelView::new(tree, &RenderOptions::default().ole_drop(true));
     }
 
     #[gpui::test]

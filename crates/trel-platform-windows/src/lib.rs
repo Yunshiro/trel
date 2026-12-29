@@ -40,6 +40,7 @@
 pub mod accessibility;
 pub mod dark_titlebar;
 pub mod dpi;
+pub mod drag_source;
 pub mod drop_target;
 pub mod error;
 pub mod file_dialog;
@@ -52,6 +53,7 @@ pub mod taskbar;
 pub mod tray;
 pub mod uia;
 pub mod window;
+pub mod window_style;
 
 #[cfg(windows)]
 mod win;
@@ -64,6 +66,12 @@ pub use dpi::{
     enable_dpi_awareness, enable_per_monitor_dpi_awareness_v2, scale_factor, system_dpi,
     window_dpi, DpiAwareness,
 };
+pub use drag_source::{
+    begin_file_drag, begin_text_drag, encode_file_drag_paths, encode_text_drag,
+    validate_drag_paths, validate_drag_text, DragEffect, CF_HDROP_FORMAT, CF_UNICODETEXT,
+};
+#[cfg(windows)]
+pub use drag_source::{drag_data_object_files, drag_data_object_text};
 pub use drop_target::{query_hdrop_paths, FileDropEvent, FileDropTarget, CF_HDROP};
 pub use error::{ErrorKind, PlatformError};
 pub use file_dialog::{
@@ -72,8 +80,9 @@ pub use file_dialog::{
 };
 pub use hotkey::{Hotkey, HotkeyEvent, HotkeyManager, Modifiers};
 pub use ime::{
-    cancel_ime_composition, complete_ime_composition, decode_ime_message, ime_composition_string,
-    set_ime_caret_position, set_ime_composition_window, ImeMessage,
+    cancel_ime_composition, complete_ime_composition, decode_ime_message, ime_caret_bounds,
+    ime_composition_string, set_ime_caret_from_bounds, set_ime_caret_position,
+    set_ime_composition_window, ImeCaretBounds, ImeMessage,
 };
 pub use menu::{MenuItem, TrayMenu};
 pub use notifications::{
@@ -89,3 +98,7 @@ pub use taskbar::{TaskbarProgress, TaskbarState};
 pub use tray::{TrayEvent, TrayIcon, TrayOptions, DEFAULT_TRAY_CALLBACK_MESSAGE};
 pub use uia::{UiaActionRequest, UiaBridge};
 pub use window::WindowHandle;
+pub use window_style::{
+    is_always_on_top, is_skip_taskbar, is_window_visible, query_window_style, set_always_on_top,
+    set_skip_taskbar, set_window_visible, WindowStyleState,
+};

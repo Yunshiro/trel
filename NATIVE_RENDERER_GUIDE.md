@@ -72,8 +72,17 @@ run(tree, options);
   几何/标题；`WindowManager::install_close_autosave(cx, path)` 通过 GPUI
   `Window::on_window_should_close` 在受管窗口关闭前自动保存实时几何/标题（并为之后打开的窗口
   保留路径，`auto_save_path()`/`clear_close_autosave()` 可查询/关闭），不会阻止关闭。GPUI 0.3
-  `WindowOptions` 仍不支持置顶、跳过任务栏或失焦隐藏，对应配置字段仅记录而不生效，也不提供 OS
-  级 z-order 管理（平台/宿主边界）；窗口位置在显示器外时仍需宿主自行 clamp。
+  `WindowOptions` 仍不支持置顶、跳过任务栏或失焦隐藏；渲染器在 Windows 上通过
+  `raw-window-handle` 取得 GPUI 窗口 `HWND`，用 `trel-platform-windows::window_style`
+  在窗口打开后应用真实 Win32 标志（`SetWindowPos(HWND_TOPMOST/HWND_NOTOPMOST)`、
+  `SetWindowLongPtrW(GWL_EXSTYLE, WS_EX_TOOLWINDOW/WS_EX_APPWINDOW)`、`ShowWindow`），
+  并安装 GPUI 激活观察器：失焦时按 `WindowConfig::hide_on_blur` 隐藏，重新激活时重应用
+  置顶/无任务栏；`TrelView` 与 `WindowManager` 提供 `set_always_on_top`/`set_skip_taskbar`/
+  `set_hide_on_blur`/`set_window_visible`/`window_style`，`WindowConfig::flags()`/`WindowFlags`
+  暴露标志。失焦隐藏后需宿主显式 `set_window_visible(true)` 恢复显示；非 Windows 平台返回
+  `Unsupported`，GPUI mock 平台无 `HWND` 返回 `Unavailable`；Win32 辅助已用隐藏窗口测试，
+  真实 GPUI 窗口的置顶/失焦隐藏效果仍需桌面会话手工验证。窗口位置在显示器外时仍需宿主自行
+  clamp。
 - **语义树更新**：渲染器从不修改语义树。`on_action` 收到的 `ActionEvent { node_id, role, action }`
   应交给宿主状态机/运行时处理；宿主生成新的 `SemanticTree` 后调用 `TrelView::set_tree(tree, cx)`；
   需要替换回调时用 `TrelView::set_on_action` / `set_on_text_change` / `set_on_drag_drop` /
@@ -103,13 +112,20 @@ run(tree, options);
     `&mut App` 传给回调以便更新视图。`Upload` 节点按 `accept=...` 过滤外部落入/选择文件，
     本地记录可通过 `TrelView::uploaded_files(node_id)` 读取；"Choose files…" 通过
     `pick_files_with_app` 接线，外部落入仍触发 `on_files_dropped`。
-  - `ole` 模块（可选 Windows OLE 桥）：`OleFileDropTarget::register(hwnd)` 在宿主提供的窗口
-    HWND 上注册 `trel-platform-windows::FileDropTarget`，OLE 回调只把落下的文件路径推入线程安全
-    的 `OleDropQueue`；宿主在消息循环中 `drain_paths()` 后调用
-    `TrelView::handle_external_files(paths, cx)`，复用相同的 `accept=...` Upload 路由与
-    `on_files_dropped` 回调。纯转换辅助（`event_paths`/`dropped_paths`/`event_position`）跨平台
-    可测；GPUI 0.3 `Window` 未直接暴露 HWND，宿主需自行从窗口句柄平台接口取得 `HWND` 并推动
-    消息循环。
+  - `ole` / `native` 模块（Windows OLE 桥）：`OleFileDropTarget::register(hwnd)` 在窗口 HWND
+    上注册 `trel-platform-windows::FileDropTarget`，OLE 回调只把落下的文件路径推入线程安全的
+    `OleDropQueue`；`RenderOptions::ole_drop(true)` 会在打开窗口/首帧通过
+    `raw-window-handle` 的 `HasWindowHandle` 取得 GPUI 窗口 HWND 自动尝试注册（RAII 注销、
+    每帧 `drain_ole_drops` → `handle_external_files`），并以 `TrelView::ole_drop_status()`
+    报告状态；GPUI 0.3 真实 Windows 窗口自身已注册 `IDropTarget`，此时状态为
+    `AlreadyRegistered`，文件拖入仍走 GPUI `on_drop` → `handle_external_files`。宿主也可用
+    `attach_ole_drop(hwnd)`/`OleFileDropTarget` 手动注册并 `drain_paths()`；纯转换辅助
+    （`event_paths`/`dropped_paths`/`event_position`）与队列测试跨平台。最小 OLE 拖出源位于
+    `trel_platform_windows::begin_file_drag`/`begin_text_drag`（GPUI 窗口包装
+    `native::begin_file_drag`/`begin_text_drag`）：`IDataObject` 提供 `CF_HDROP`/
+    `CF_UNICODETEXT` 并调用 `DoDragDrop`，需要 STA 桌面线程与消息泵，不能在 headless 自动测试，
+    渲染器也不会在指针拖拽中自动发起；GPUI 0.3 `Window` 固有 `window_handle()` 返回
+    `AnyWindowHandle`，需 UFCS 调用 `HasWindowHandle::window_handle` 取得原始 `HWND`。
   - `TrelView::rich_cache_stats(node_id)`：返回 `RichText` 节点增量 Markdown 缓存统计
     （`full_parses`/`incremental_feeds`/`appended_bytes`/`last_delta`）。原生 `RichText` 以
     `StreamingMarkdownCache` 持有共享 `MarkdownStream`：`value` 仅追加时只喂增量尾部，已定稿块
@@ -254,13 +270,15 @@ assert!(is_supported(Role::Button));
    `Image` 默认显示确定性的 alt 文本占位，只有 `allow_local_images(true)` 才加载本地路径，
    远程 URL/data URI 永不加载；`RichText` 消费共享 Markdown 模型且不解析 raw HTML，
    围栏代码与补丁块复用 `trel_render_html::highlight`，reasoning/tool_call/file_patch
-   折叠块支持本地点击展开/收起；拖拽为单窗口指针状态机、无 OS 拖出/OLE 拖入；Checkbox/
-   Radio/Switch/Combobox 与 ExpansionTile/TreeView 有本地预览并通过回调上报，语义树始终
-   由宿主拥有；`Progress` 圆形/不确定态与 Spinner/RefreshIndicator 使用主题 token 动画并
-   遵守减少动态；`[css]`、`[component.<key>]` 与打包字体仍不在原生层，但纯 AccessKit 树
-   构建器（`accessibility::build_tree`）与可选快捷键注册表（`shortcuts`）已提供。右键
-   ContextMenu、级联子菜单、HoverCard 延迟/可配置离开宽限期、Toast 可选自动消失/悬停暂停
-   已接入；掉入/选取的 Upload 文件经 `accept` 过滤后本地记录并通过 `on_files_dropped` 上报。
+   折叠块支持本地点击展开/收起；拖拽为单窗口指针状态机，Windows 提供最小 OLE 文件/文本拖出
+   helper 与可选 OLE 文件拖入（`RenderOptions::ole_drop(true)` / `ole::OleFileDropTarget`），
+   但交互式拖出/真实桌面 OLE 落盘仍需桌面会话；Checkbox/Radio/Switch/Combobox 与
+   ExpansionTile/TreeView 有本地预览并通过回调上报，语义树始终由宿主拥有；`Progress` 圆形/
+   不确定态与 Spinner/RefreshIndicator 使用主题 token 动画并遵守减少动态；`[css]`、
+   `[component.<key>]` 与打包字体仍不在原生层，但纯 AccessKit 树构建器
+   （`accessibility::build_tree`）与可选快捷键注册表（`shortcuts`）已提供。右键 ContextMenu、
+   级联子菜单、HoverCard 延迟/可配置离开宽限期、Toast 可选自动消失/悬停暂停已接入；掉入/
+   选取的 Upload 文件经 `accept` 过滤后本地记录并通过 `on_files_dropped` 上报。
 6. **验证与回归**：以 HTML 预览作为视觉参考时，运行 `cargo test -p trel-contract-tests --locked`
    校验角色/主题契约；用 `cargo test -p trel-render-gpui --locked` 验证 mock-platform 布局/绘制、
    交互、虚拟滚动、拖拽、动画纯函数与计时器行为（含 `interaction_driver` 交互驱动测试）；用
@@ -289,7 +307,10 @@ assert!(is_supported(Role::Button));
 ## 5. 已知限制与后续
 
 - 无完整原生文本整形（换行/双向文本）、多光标或富文本编辑；字素簇导航与删除已按
-  UAX #29 实现。IMM/GPUI IME 路径可用，但真实 TSF/候选窗仍由平台/宿主负责。
+  UAX #29 实现。IMM/GPUI IME 路径可用，`trel-platform-windows::ime_caret_bounds`/
+  `set_ime_caret_from_bounds` 与 `TrelView::bounds_for_range` 的 Windows 适配已把逻辑光标
+  bounds 接到 IMM32 组合/候选窗定位（无 HWND/无 IME 上下文时非致命），但真实 TSF/候选窗
+  渲染与快捷键冲突仍需带输入法的桌面会话验证。
 - 无异步 effect/后台任务集成；宿主负责异步状态并重建树。
 - AccessKit 仅提供跨平台纯语义树构建（`accessibility::build_tree` 与可选 bounds）；GPUI
   0.3 没有窗口无障碍挂载点，Windows UIA 需宿主通过 `trel_platform_windows::UiaBridge`
@@ -298,12 +319,20 @@ assert!(is_supported(Role::Button));
   可选（`RenderOptions::kinetic_scroll(true)` 或节点 `kinetic-scroll`，默认关闭以保持原行为）；
   高级 data grid（列拖拽/分组/导出）未实现；`Scroll` 仅绘制轻量滚动条占位。
 - 拖拽为单窗口指针状态机，支持结构化载荷转换（`DragPayload`/`HostEvent::Drag`）与可选的
-  同组选中项 `selected_ids` 多选拖拽；跨窗口/OS 拖出仍为宿主/平台边界。外部文件拖入可通过
-  GPUI `on_files_dropped` 或可选 `ole::OleFileDropTarget`（宿主提供 HWND 并推动 OLE 消息循环，
-  再把队列路径交给 `TrelView::handle_external_files`）接入；无真实桌面 OLE e2e 测试。
-  多窗口不支持置顶/跳过任务栏/失焦隐藏（GPUI 0.3 `WindowOptions` 无对应字段/OS z-order）；
+  同组选中项 `selected_ids` 多选拖拽；Windows OLE 拖出源 `begin_file_drag`/`begin_text_drag`
+  （`trel-platform-windows::drag_source`）提供 `CF_HDROP`/`CF_UNICODETEXT` `IDataObject` +
+  `DoDragDrop`，纯编码/校验与 `IDataObject::GetData` 可测试，但交互式拖出需要桌面 STA +
+  消息泵，渲染器未自动从指针拖拽发起；真实桌面拖拽 e2e 仍为手工/平台边界。外部文件拖入可
+  通过 GPUI `on_files_dropped`、`RenderOptions::ole_drop(true)` 自动尝试注册或可选
+  `ole::OleFileDropTarget`（宿主提供 HWND/手动 drain，队列路径交给
+  `TrelView::handle_external_files`）接入；GPUI 0.3 真实 Windows 窗口已注册自身 OLE
+  `IDropTarget`，自动注册会报告 `AlreadyRegistered` 并由 GPUI `on_drop` 投递；隐藏窗口上的
+  注册/撤销与 mock 无 HWND 错误路径已测试，无真实桌面 OLE 落盘 e2e。
+  多窗口在 Windows 上通过真实 HWND 应用置顶/跳过任务栏/失焦隐藏（`WindowConfig` +
+  `trel-platform-windows::window_style` + GPUI 激活观察器；mock 平台无 HWND、非 Windows 返回
+  `Unsupported`，隐藏窗口 Win32 辅助有测试，真实 GPUI 窗口效果需桌面会话验证）；
   `WindowManager` 支持 JSON 状态保存/加载、位置配置与 `install_close_autosave` 关闭前自动保存
-  （不再保存时需宿主持久化），但 OS z-order 仍为平台边界。
+  （不再保存时需宿主持久化）。
 - 级联菜单最多 3 层；键盘可进入/离开子菜单并进行前缀 typeahead，但超过 3 层的级联不渲染；
   `[css]`/`[component.<key>]` 原生覆盖与远程/打包字体加载为 HTML/宿主边界。
 - `Map`/`WebView`/`Video`/`Canvas` 是安全占位，不做地图、嵌入网页、媒体播放或网络访问。

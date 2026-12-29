@@ -51,6 +51,7 @@ pub mod gpu_snapshot;
 pub mod icons;
 pub mod interaction;
 pub mod layout;
+pub mod native;
 pub mod ole;
 pub mod overlay;
 pub mod rich;
@@ -82,7 +83,10 @@ pub use drag::{
     DragState, DragStatus, DEFAULT_DRAG_THRESHOLD,
 };
 pub use files::{pick_files, pick_files_with_app, FileDialogOptions, FileDialogResult};
-pub use ole::{dropped_paths, event_paths, event_position, OleDropQueue, OleFileDropTarget};
+pub use ole::{
+    classify_registration_error, dropped_paths, event_paths, event_position, OleDropQueue,
+    OleDropStatus, OleFileDropTarget,
+};
 pub use rich::{chat_fold_key, MarkdownCacheStats, StreamingMarkdownCache};
 pub use shortcuts::{KeyBinding, Shortcut, ShortcutEvent, ShortcutModifiers, ShortcutRegistry};
 pub use text::{ellipsize, FontKind, FontStack, Fonts, TypeScale, TypeSpec, Typography};
@@ -97,5 +101,5 @@ pub use virtual_scroll::{
 };
 pub use windows::{
     open_window_configured, open_window_with_config, validate_state_path, ManagedWindow,
-    SavedWindowState, WindowConfig, WindowManager, WindowManagerState,
+    SavedWindowState, WindowConfig, WindowFlags, WindowManager, WindowManagerState,
 };

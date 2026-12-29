@@ -86,7 +86,14 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   routes host-collected paths through the same filtering/callback path; `ole` provides an
   opt-in Windows OLE bridge (`OleFileDropTarget::register(hwnd)` + `OleDropQueue`, pure
   conversion helpers testable cross-platform) for hosts that already have the window
-  HWND. The renderer itself performs no file I/O.
+  HWND. `RenderOptions::ole_drop(true)` automatically attempts registration on the
+  GPUI window HWND (obtained via `raw-window-handle`/`native`), stores the RAII guard on
+  `TrelView`, and drains queued paths into `handle_external_files` during render;
+  `TrelView::ole_drop_status()` reports `Disabled`/`Pending`/`NoWindowHandle`/
+  `Registered`/`AlreadyRegistered`/`Unsupported`/`Failed` (GPUI 0.3 already registers its
+  own OLE target on real Windows windows, yielding `AlreadyRegistered` and keeping the
+  GPUI `on_drop` path). `attach_ole_drop(hwnd)` and `drain_ole_drops(cx)` remain
+  available for manual hosts. The renderer itself performs no file I/O.
 - `TrelView::set_shortcuts` / `bind_shortcut` install an optional `ShortcutRegistry`
   (`shortcuts` module; `Shortcut::parse("Ctrl+Shift+P")`, deterministic first-match
   dispatch, conflict/duplicate helpers). Bound shortcuts dispatch before built-in key
@@ -144,7 +151,13 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   an underline, UTF-16 ranges are converted to UTF-8 byte offsets (including surrogate
   pairs), composition updates replace the marked range, `unmark_text` commits/cancels,
   and the current caret bounds are reported through `bounds_for_range` so the native
-  candidate window can follow the caret.
+  candidate window can follow the caret. On Windows, `bounds_for_range` also calls
+  `native::sync_ime_caret_bounds`, which converts logical bounds with the window scale
+  factor via `trel-platform-windows::ime_caret_bounds` and applies
+  `ImmSetCompositionWindow`/`ImmSetCandidateWindow` (`set_ime_caret_from_bounds`) when
+  the GPUI window exposes an HWND; the mock platform has no HWND and GPUI 0.3 Windows
+  also positions the IME itself. Real candidate-window placement still requires a
+  desktop IME session to verify.
 - Disabled inputs are not focusable and never accept edits. Read-only inputs remain
   focusable for keyboard traversal/copy but never create a draft or accept edits.
   Drafts are pruned when a node is removed or stops being editable, so re-added nodes
@@ -228,11 +241,17 @@ structured `DragDropEvent`) wired to the renderer:
   `RenderOptions::on_host_event` forwards `HostEvent::Drag { phase: Drop }` directly. The
   host owns the tree update; `Action::Drag` itself keeps its existing single-string
   payload convention in `trel-core`.
-- Dragging is single-window pointer state; cross-window/OS drag-out and file drag-in via
-  GPUI are host/platform boundaries. External OS file drops use `on_files_dropped`; an
-  opt-in Windows OLE `IDropTarget` bridge (`ole::OleFileDropTarget`) can be registered by
-  a host with the window HWND and its queue drained into
-  `TrelView::handle_external_files`.
+- Dragging is single-window pointer state. External OS file drag-in uses GPUI
+  `on_files_dropped`; the opt-in Windows OLE `IDropTarget` bridge
+  (`ole::OleFileDropTarget` / `RenderOptions::ole_drop(true)`) is wired through the
+  `native` module as described above. Minimal Windows OLE drag-out helpers
+  (`trel_platform_windows::begin_file_drag` / `begin_text_drag`, exposed for GPUI
+  windows as `native::begin_file_drag` / `native::begin_text_drag`) build `CF_HDROP` /
+  `CF_UNICODETEXT` `IDataObject`s and call `DoDragDrop`; they block until drop/cancel,
+  require an STA desktop thread with a message pump, and are not automatically started
+  from the renderer's pointer drag callback (hosts call them from their drag gesture).
+  Tests cover pure validation/encoding and `IDataObject::GetData`; interactive
+  drag-out cannot be automated headlessly.
 
 ## Motion, interaction transitions and layout constraints
 
@@ -338,9 +357,19 @@ to_window_config`). `WindowManager::install_close_autosave(cx, path)` registers 
 windows opened later, saving live bounds/titles with `save_state` before close (never
 blocking the close); `auto_save_path()` / `clear_close_autosave()` inspect/disable it.
 `validate_state_path` rejects empty paths, `..`, directories and symlinks. GPUI 0.3
-`WindowOptions` has no always-on-top, skip-taskbar or hide-on-blur fields, so
-`WindowConfig` records those flags but they are not applied by the current backend;
-there is no OS-level z-order management (host-owned platform boundary).
+`WindowOptions` has no always-on-top, skip-taskbar or hide-on-blur fields, so the
+renderer applies them on Windows after creation through the GPUI window HWND
+(`raw-window-handle` `HasWindowHandle` → `native`): `SetWindowPos(HWND_TOPMOST/HWND_NOTOPMOST)`,
+`SetWindowLongPtrW(GWL_EXSTYLE, WS_EX_TOOLWINDOW/WS_EX_APPWINDOW)` and `ShowWindow`
+via `trel-platform-windows::window_style`. `WindowConfig::hide_on_blur`/`flags()` and
+`WindowFlags` record the request; `TrelView::set_window_flags`/`set_always_on_top`/
+`set_skip_taskbar`/`set_hide_on_blur`/`set_window_visible`/`window_style` and the
+matching `WindowManager` methods manage it at runtime. A GPUI activation observer hides
+the window when it loses activation (and re-applies topmost/taskbar flags on
+activation); hosts re-show a hidden window with `set_window_visible(true)`. Non-Windows
+targets return `Unsupported`; the GPUI mock platform has no HWND and returns
+`Unavailable`. Real GPUI-window flag behavior still needs desktop verification; Win32
+flag helpers are tested on a real hidden window in `trel-platform-windows`.
 
 ## Accessibility and keyboard shortcuts
 
@@ -479,20 +508,17 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
 ## Known limits
 
 - GPUI 0.3.0 does not provide `PlatformHeadlessRenderer` on Windows, so there is no
-  real GPU/PNG pixel-snapshot test on Windows; Linux (wgpu/lavapipe) and macOS (Metal)
-  have the feature-gated real headless GPU path above, but its first Linux capture is
-  generated by the `native-render-linux-gpu` CI job (or locally with `-- --update`) and
-  the macOS branch is unverified. Tests cover pure mapping/editing/overlay/scroll/drag/
-  animation/shortcut/layout logic plus GPUI mock-platform layout/draw, clicks, keyboard
-  dispatch, clipboard, focus traps, IME handler calls, wheel events, drag/drop,
-  right-click context menus, hover/toast timers, submenus, chat folds, external file
-  drops and persisted window state (`TestAppContext` / `VisualTestContext`), the
-  deterministic CPU software snapshot goldens (`snapshot` module,
-  `examples/snapshots.rs`, `tests/snapshots/`) and real headless GPU snapshots on
-  Linux/macOS (`gpu_snapshot` module, `examples/gpu_snapshots.rs`,
-  `tests/gpu_snapshots.rs`, `tests/gpu_snapshots/`). Real OS IME candidate-window
-  placement and real OS drag/drop are not exercised by mock tests; Windows real GPU
-  pixels remain unavailable.
+  GPU/PNG pixel-snapshot test in this crate. Tests cover pure mapping/editing/overlay/
+  scroll/drag/animation/shortcut/layout logic plus GPUI mock-platform layout/draw,
+  clicks, keyboard dispatch, clipboard, focus traps, IME handler calls, wheel events,
+  drag/drop, right-click context menus, hover/toast timers, submenus, chat folds,
+  external file drops and persisted window state (`TestAppContext` /
+  `VisualTestContext`) and the deterministic CPU software snapshot goldens (`snapshot`
+  module, `examples/snapshots.rs`, `tests/snapshots/`) described above. Real OS IME
+  candidate-window placement, real GPU pixels, interactive OLE drag-out and real desktop
+  OS drag/drop are not exercised by mock tests; CPU Win32 hidden-window tests in
+  `trel-platform-windows` cover window-style flags, OLE target registration/revocation,
+  OLE data-object extraction and IME bounds validation.
 - Text editing uses extended grapheme clusters (UAX #29 via `unicode-segmentation`) for
   caret/selection movement and deletion, but still lacks full line-break/bidi shaping,
   spellcheck/suggestions (disabled via `TextInputConfiguration`), multi-cursor and
@@ -512,12 +538,17 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
   full scrollbar geometry bridge.
 - Drag-and-drop is pointer based within one window; structured payloads and
   `to_payload`/`to_host_event` conversions support single and optional selected-sibling
-  multi-item drags, and `HostEvent::Drag` can be forwarded to hosts. Cross-window/OS
-  drag-out remains a host/platform boundary; Windows OLE `IDropTarget` file drag-in is
-  available through the opt-in `ole::OleFileDropTarget` bridge (the host supplies the
-  HWND and pumps/drains it) rather than automatic GPUI hookup, and no real OS drag e2e
-  test is run in headless CI. Upload's OS file picker uses GPUI prompts and the
-  external-drop callback; the renderer itself performs no file I/O.
+  multi-item drags, and `HostEvent::Drag` can be forwarded to hosts. Minimal Windows OLE
+  drag-out helpers (`begin_file_drag`/`begin_text_drag`, plus GPUI-window wrappers in
+  `native`) are provided and pure encoding/`IDataObject` tests pass, but interactive
+  `DoDragDrop` and any real OS drag e2e require a desktop session and are not run in
+  headless CI; the renderer does not auto-start OS drag-out from pointer drags.
+  Windows OLE `IDropTarget` file drag-in is available through `ole::OleFileDropTarget`
+  or `RenderOptions::ole_drop(true)` (auto registration on the GPUI HWND; note GPUI 0.3
+  already owns an OLE target on real Windows windows, so auto-registration reports
+  `AlreadyRegistered` and GPUI's `on_drop` path delivers files). Upload's OS file picker
+  uses GPUI prompts and the external-drop callback; the renderer itself performs no
+  file I/O.
 - `Map`, `WebView`, `Video` and `Canvas` are honest safe placeholders: `WebView` and
   `Video` validate/display allowlisted URLs without loading frames/media/network, and
   `Map`/`Canvas` draw static frames. They are not real embedded/map/video backends.
@@ -532,12 +563,15 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
   support nested hover/click submenus (up to 3 levels) and keyboard roving/activation
   into open submenus plus prefix typeahead; deeper-than-3-level cascades are not
   rendered.
-- `WindowConfig` records `always_on_top`/`skip_taskbar` but GPUI 0.3 does not expose
-  those options or OS z-order control. Window state JSON persistence exists and
-  `WindowManager::install_close_autosave` saves on `on_window_should_close`; hosts that
-  close windows outside managed handles or need periodic autosave during resize still
-  call `save_state` themselves. `position` is top-left logical pixels and may need host
-  clamping to visible monitor bounds.
+- `WindowConfig` `always_on_top`/`skip_taskbar`/`hide_on_blur` are applied on Windows
+  through real Win32 calls on the GPUI window HWND; non-Windows returns `Unsupported`
+  and the GPUI mock platform has no HWND (`Unavailable`). The Win32 helpers themselves are
+  tested against a hidden window, but real GPUI-window z-order/taskbar/hide-on-blur
+  behavior is a desktop-only verification boundary. Window state JSON persistence exists
+  and `WindowManager::install_close_autosave` saves on `on_window_should_close`; hosts
+  that close windows outside managed handles or need periodic autosave during resize
+  still call `save_state` themselves. `position` is top-left logical pixels and may need
+  host clamping to visible monitor bounds.
 - `[css]` custom variables and `[component.<key>]` overrides, plus remote/bundled font
   asset loading, remain HTML-only/host-provided boundaries; only the typed theme tokens
   and platform font resolution (hosts may register custom font assets with GPUI) are

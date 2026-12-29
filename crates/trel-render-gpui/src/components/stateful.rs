@@ -167,6 +167,8 @@ pub(crate) fn render_view(
     if view.reduced_motion {
         cx.set_reduce_motion(true);
     }
+    view.ensure_window_integration(window, cx);
+    view.drain_ole_drops(cx);
     view.state.sync_focus_from_window(window);
 
     // Reset local dismissal when the host removes an overlay or collapses it
@@ -5195,23 +5197,30 @@ impl EntityInputHandler for TrelView {
         &mut self,
         _range_utf16: Range<usize>,
         element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let id = self.state.focused.as_ref()?;
-        if let Some(cache) = self.state.input_layouts.borrow().get(id).copied() {
-            return Some(Bounds::new(
+        let bounds = if let Some(cache) = self.state.input_layouts.borrow().get(id).copied() {
+            Bounds::new(
                 point(
                     cache.bounds.origin.x + px(cache.caret_x),
                     cache.bounds.origin.y + px(cache.caret_y),
                 ),
                 size(px(1.0), px(cache.line_height)),
-            ));
-        }
-        Some(Bounds::new(
-            point(element_bounds.origin.x, element_bounds.origin.y),
-            size(px(1.0), px(20.0)),
-        ))
+            )
+        } else {
+            Bounds::new(
+                point(element_bounds.origin.x, element_bounds.origin.y),
+                size(px(1.0), px(20.0)),
+            )
+        };
+        // Apply the same logical caret bounds to IMM32 through the platform
+        // adapter when the GPUI window exposes an HWND. Errors (no HWND on the
+        // mock platform, no IME context or non-Windows) are non-fatal: GPUI
+        // 0.3 on Windows also positions its IME from these bounds itself.
+        let _ = crate::native::sync_ime_caret_bounds(window, bounds);
+        Some(bounds)
     }
 
     fn character_index_for_point(

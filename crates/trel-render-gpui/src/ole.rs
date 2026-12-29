@@ -16,7 +16,52 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use trel_platform_windows::{FileDropEvent, FileDropTarget, PlatformError, WindowHandle};
+use trel_platform_windows::{
+    ErrorKind, FileDropEvent, FileDropTarget, PlatformError, WindowHandle,
+};
+
+/// Result of attempting to attach the renderer-owned OLE drop target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OleDropStatus {
+    /// `RenderOptions::ole_drop` was not enabled.
+    Disabled,
+    /// Enabled and waiting for a window handle/open frame.
+    Pending,
+    /// No native HWND could be obtained from the GPUI window.
+    NoWindowHandle,
+    /// The renderer registered and owns an `IDropTarget` on the window.
+    Registered,
+    /// The window already has an OLE drop target (GPUI 0.3 registers its own
+    /// `IDropTarget` on every real Windows window); dropped files continue to
+    /// arrive through GPUI's `on_drop`/`ExternalPaths` path.
+    AlreadyRegistered,
+    /// The platform does not implement OLE drop targets on this target.
+    Unsupported,
+    /// Registration failed with a structured Win32/COM error.
+    Failed,
+}
+
+impl OleDropStatus {
+    /// Whether the renderer owns a registered OLE target and can drain paths.
+    pub fn is_registered(self) -> bool {
+        matches!(self, Self::Registered)
+    }
+}
+
+/// Maps an OLE registration failure to a renderer diagnostic status.
+///
+/// `DRAGDROP_E_ALREADYREGISTERED` (`0x80040101`) means the window already has
+/// an `IDropTarget` (GPUI 0.3 registers one for its own `ExternalPaths` drop
+/// support), which is not fatal for the renderer.
+pub fn classify_registration_error(error: &PlatformError) -> OleDropStatus {
+    match error.kind() {
+        ErrorKind::Unsupported => OleDropStatus::Unsupported,
+        ErrorKind::HResult(code) if *code == 0x8004_0101u32 as i32 => {
+            OleDropStatus::AlreadyRegistered
+        }
+        _ => OleDropStatus::Failed,
+    }
+}
 
 /// Extracts the paths carried by an OLE drop event, if any.
 pub fn event_paths(event: &FileDropEvent) -> &[PathBuf] {
@@ -208,6 +253,24 @@ mod tests {
         let drained = queue.drain();
         assert_eq!(drained.first().unwrap(), &PathBuf::from("C:/tmp/76.txt"));
         assert_eq!(drained.last().unwrap(), &PathBuf::from("C:/tmp/1099.txt"));
+    }
+
+    #[test]
+    fn registration_errors_classify_already_registered_and_unsupported() {
+        let already = PlatformError::hresult("register", 0x8004_0101u32 as i32);
+        assert_eq!(
+            classify_registration_error(&already),
+            OleDropStatus::AlreadyRegistered
+        );
+        let unsupported = PlatformError::unsupported("file_drop_target");
+        assert_eq!(
+            classify_registration_error(&unsupported),
+            OleDropStatus::Unsupported
+        );
+        let failed = PlatformError::win32("register", 5);
+        assert_eq!(classify_registration_error(&failed), OleDropStatus::Failed);
+        assert!(!OleDropStatus::Failed.is_registered());
+        assert!(OleDropStatus::Registered.is_registered());
     }
 
     #[test]

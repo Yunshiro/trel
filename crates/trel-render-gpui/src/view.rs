@@ -15,9 +15,12 @@ use crate::components::{
     TextChangeCallback, TextChangeEvent, ToastDismissCallback, ValueChangeCallback,
 };
 use crate::drag::DEFAULT_DRAG_THRESHOLD;
+use crate::ole::{classify_registration_error, OleDropQueue, OleDropStatus, OleFileDropTarget};
 use crate::state::ViewState;
 use crate::theme::{ColorScheme, ResolvedTheme};
 use crate::virtual_scroll::{VirtualRenderStats, VirtualScrollOptions};
+use crate::windows::WindowFlags;
+use trel_platform_windows::{PlatformError, WindowStyleState};
 
 /// Options for opening a native Trel window.
 #[derive(Clone)]
@@ -65,6 +68,13 @@ pub struct RenderOptions {
     /// Default toast auto-dismiss timeout; `None` leaves toast timing fully to
     /// the host unless a toast carries `timeout=N` (milliseconds).
     pub toast_auto_dismiss: Option<Duration>,
+    /// Opt in to auto-registering a Windows OLE `IDropTarget` on the GPUI
+    /// window's HWND (when exposed via `raw-window-handle`) and draining dropped
+    /// paths into [`TrelView::handle_external_files`]. Disabled by default.
+    /// GPUI 0.3 already registers its own OLE target on real Windows windows;
+    /// in that case the renderer records `AlreadyRegistered` and keeps using
+    /// GPUI's `on_drop` path.
+    pub ole_drop: bool,
 }
 
 impl Default for RenderOptions {
@@ -89,6 +99,7 @@ impl Default for RenderOptions {
             hover_card_delay: Duration::from_millis(300),
             hover_card_leave_delay: Duration::ZERO,
             toast_auto_dismiss: None,
+            ole_drop: false,
         }
     }
 }
@@ -235,6 +246,14 @@ impl RenderOptions {
         self
     }
 
+    /// Opts into automatic Windows OLE file-drop target registration on the
+    /// window HWND (when available) with automatic drain into
+    /// [`TrelView::handle_external_files`]; disabled by default.
+    pub fn ole_drop(mut self, enabled: bool) -> Self {
+        self.ole_drop = enabled;
+        self
+    }
+
     /// Resolves the source theme into GPUI-ready token values.
     pub fn resolved_theme(&self) -> ResolvedTheme {
         ResolvedTheme::new(&self.theme, self.color_scheme)
@@ -259,6 +278,13 @@ pub struct TrelView {
     pub(crate) hover_card_delay: Duration,
     pub(crate) hover_card_leave_delay: Duration,
     pub(crate) toast_auto_dismiss: Option<Duration>,
+    pub(crate) ole_drop_enabled: bool,
+    pub(crate) ole_target: Option<OleFileDropTarget>,
+    pub(crate) ole_drop_status: OleDropStatus,
+    pub(crate) window_flags: WindowFlags,
+    pub(crate) window_subscriptions: Vec<gpui::Subscription>,
+    pub(crate) activation_observer_installed: bool,
+    pub(crate) ole_attach_attempted: bool,
     pub(crate) shortcut_registry: crate::shortcuts::ShortcutRegistry,
     pub(crate) on_shortcut: Option<crate::shortcuts::ShortcutCallback>,
     pub(crate) state: ViewState,
@@ -307,6 +333,17 @@ impl TrelView {
             hover_card_delay: options.hover_card_delay,
             hover_card_leave_delay: options.hover_card_leave_delay,
             toast_auto_dismiss: options.toast_auto_dismiss,
+            ole_drop_enabled: options.ole_drop,
+            ole_target: None,
+            ole_drop_status: if options.ole_drop {
+                OleDropStatus::Pending
+            } else {
+                OleDropStatus::Disabled
+            },
+            window_flags: WindowFlags::default(),
+            window_subscriptions: Vec::new(),
+            activation_observer_installed: false,
+            ole_attach_attempted: false,
             shortcut_registry: crate::shortcuts::ShortcutRegistry::new(),
             on_shortcut: None,
             state: ViewState::new(),
@@ -340,6 +377,13 @@ impl TrelView {
             hover_card_delay: Duration::from_millis(300),
             hover_card_leave_delay: Duration::ZERO,
             toast_auto_dismiss: None,
+            ole_drop_enabled: false,
+            ole_target: None,
+            ole_drop_status: OleDropStatus::Disabled,
+            window_flags: WindowFlags::default(),
+            window_subscriptions: Vec::new(),
+            activation_observer_installed: false,
+            ole_attach_attempted: false,
             shortcut_registry: crate::shortcuts::ShortcutRegistry::new(),
             on_shortcut: None,
             state: ViewState::new(),
@@ -507,6 +551,199 @@ impl TrelView {
         }
     }
 
+    /// Whether automatic Windows OLE drop-target registration was requested.
+    pub fn ole_drop_enabled(&self) -> bool {
+        self.ole_drop_enabled
+    }
+
+    /// Diagnostic status of the renderer-owned Windows OLE drop target.
+    pub fn ole_drop_status(&self) -> OleDropStatus {
+        self.ole_drop_status
+    }
+
+    /// Shared queue of dropped paths when the renderer owns an OLE target.
+    pub fn ole_drop_queue(&self) -> Option<OleDropQueue> {
+        self.ole_target.as_ref().map(OleFileDropTarget::queue)
+    }
+
+    /// Registers the renderer-owned OLE drop target on a raw window handle
+    /// (`HWND` as `isize`). Also used internally when opening a window or on
+    /// the first frame if the GPUI window exposes an HWND. Dropping the
+    /// [`TrelView`] revokes the registration through RAII.
+    pub fn attach_ole_drop(&mut self, hwnd: isize) -> OleDropStatus {
+        if self.ole_target.is_some() {
+            self.ole_drop_status = OleDropStatus::Registered;
+            return self.ole_drop_status;
+        }
+        self.ole_attach_attempted = true;
+        match OleFileDropTarget::register(hwnd) {
+            Ok(target) => {
+                self.ole_target = Some(target);
+                self.ole_drop_status = OleDropStatus::Registered;
+            }
+            Err(error) => {
+                self.ole_drop_status = classify_registration_error(&error);
+            }
+        }
+        self.ole_drop_status
+    }
+
+    fn attach_ole_drop_from_window(&mut self, window: &Window) {
+        self.ole_attach_attempted = true;
+        #[cfg(windows)]
+        {
+            let Some(hwnd) = crate::native::window_hwnd(window) else {
+                self.ole_drop_status = OleDropStatus::NoWindowHandle;
+                return;
+            };
+            let _ = self.attach_ole_drop(hwnd);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = window;
+            self.ole_drop_status = OleDropStatus::Unsupported;
+        }
+    }
+
+    /// Drains queued OLE-dropped paths into [`Self::handle_external_files`].
+    /// Returns the number of paths routed. Called automatically during render
+    /// so paths dropped through the renderer-owned target reach Upload nodes
+    /// and `on_files_dropped`; hosts may also call it directly.
+    pub fn drain_ole_drops(&mut self, cx: &mut Context<Self>) -> usize {
+        let paths = self
+            .ole_target
+            .as_ref()
+            .map(OleFileDropTarget::drain_paths)
+            .unwrap_or_default();
+        let count = paths.len();
+        if count > 0 {
+            self.handle_external_files(paths, cx);
+        }
+        count
+    }
+
+    /// The window behavior flags currently recorded by this view.
+    pub fn window_flags(&self) -> WindowFlags {
+        self.window_flags
+    }
+
+    /// Applies always-on-top, skip-taskbar and hide-on-blur flags to the
+    /// current window. On Windows this uses the real HWND via
+    /// `raw-window-handle` (`SetWindowPos`/`SetWindowLongPtrW`/`ShowWindow`);
+    /// off Windows the platform call returns `Unsupported`. The mock GPUI
+    /// platform exposes no HWND and returns `Unavailable`.
+    pub fn set_window_flags(
+        &mut self,
+        window: &Window,
+        flags: WindowFlags,
+    ) -> Result<(), PlatformError> {
+        self.window_flags = flags;
+        crate::native::set_always_on_top(window, flags.always_on_top)?;
+        crate::native::set_skip_taskbar(window, flags.skip_taskbar)?;
+        if flags.hide_on_blur && !window.is_window_active() {
+            crate::native::set_window_visible(window, false)?;
+        }
+        Ok(())
+    }
+
+    /// Sets always-on-top on the current window (`SetWindowPos` on Windows).
+    pub fn set_always_on_top(
+        &mut self,
+        window: &Window,
+        enabled: bool,
+    ) -> Result<(), PlatformError> {
+        self.window_flags.always_on_top = enabled;
+        crate::native::set_always_on_top(window, enabled)
+    }
+
+    /// Sets skip-taskbar on the current window (`WS_EX_TOOLWINDOW` on Windows).
+    pub fn set_skip_taskbar(
+        &mut self,
+        window: &Window,
+        enabled: bool,
+    ) -> Result<(), PlatformError> {
+        self.window_flags.skip_taskbar = enabled;
+        crate::native::set_skip_taskbar(window, enabled)
+    }
+
+    /// Enables or disables hide-on-blur. The activation observer installed for
+    /// the window hides it on deactivation; hosts re-show it explicitly with
+    /// [`Self::set_window_visible`].
+    pub fn set_hide_on_blur(
+        &mut self,
+        window: &Window,
+        enabled: bool,
+    ) -> Result<(), PlatformError> {
+        self.window_flags.hide_on_blur = enabled;
+        if enabled && !window.is_window_active() {
+            crate::native::set_window_visible(window, false)?;
+        }
+        Ok(())
+    }
+
+    /// Shows or hides the window (`ShowWindow` on Windows).
+    pub fn set_window_visible(&self, window: &Window, visible: bool) -> Result<(), PlatformError> {
+        crate::native::set_window_visible(window, visible)
+    }
+
+    /// Queries Win32 z-order/taskbar/visibility flags for the window.
+    pub fn window_style(&self, window: &Window) -> Result<WindowStyleState, PlatformError> {
+        crate::native::query_window_style(window)
+    }
+
+    pub(crate) fn configure_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        flags: WindowFlags,
+    ) {
+        self.window_flags = flags;
+        // Best-effort: the mock platform has no HWND; real Windows applies the
+        // Win32 flags and non-Windows returns Unsupported.
+        let _ = crate::native::set_always_on_top(window, flags.always_on_top);
+        let _ = crate::native::set_skip_taskbar(window, flags.skip_taskbar);
+        if self.ole_drop_enabled && !self.ole_attach_attempted {
+            self.attach_ole_drop_from_window(window);
+        }
+        self.install_activation_observer(window, cx);
+        if flags.hide_on_blur && !window.is_window_active() {
+            let _ = crate::native::set_window_visible(window, false);
+        }
+    }
+
+    pub(crate) fn ensure_window_integration(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ole_drop_enabled && !self.ole_attach_attempted {
+            self.attach_ole_drop_from_window(window);
+        }
+        self.install_activation_observer(window, cx);
+    }
+
+    fn install_activation_observer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.activation_observer_installed {
+            return;
+        }
+        self.activation_observer_installed = true;
+        let subscription = cx.observe_window_activation(window, |view, window, _cx| {
+            if window.is_window_active() {
+                // Re-apply flags on activation so a window opened hidden still
+                // enters the configured topmost/taskbar state once shown.
+                if view.window_flags.always_on_top {
+                    let _ = crate::native::set_always_on_top(window, true);
+                }
+                if view.window_flags.skip_taskbar {
+                    let _ = crate::native::set_skip_taskbar(window, true);
+                }
+            } else if view.window_flags.hide_on_blur {
+                let _ = crate::native::set_window_visible(window, false);
+            }
+        });
+        self.window_subscriptions.push(subscription);
+    }
+
     /// Routes external file paths (for example drained from a Windows OLE
     /// [`crate::OleFileDropTarget`]) through the same Upload filtering and
     /// `on_files_dropped` host callback used by GPUI external drops.
@@ -618,8 +855,12 @@ pub fn open_window(
         },
         move |window, cx| {
             window.set_window_title(&title);
-            let view = TrelView::from_options(tree, &options, resolved, on_action, on_text_change);
-            cx.new(|_| view)
+            cx.new(|cx| {
+                let mut view =
+                    TrelView::from_options(tree, &options, resolved, on_action, on_text_change);
+                view.configure_window(window, cx, WindowFlags::default());
+                view
+            })
         },
     )
 }
