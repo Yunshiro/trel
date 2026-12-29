@@ -11,7 +11,8 @@
 > 进展（2026-12-29，HEAD 见提交历史）：T0 原生 GPUI 骨架与 T1 交互层（49 角色、
 > 主题桥接、原生文本编辑/IME 路径/剪贴板、焦点遍历与模态陷阱、浮层/菜单/命令面板/
 > Toast/标签页/表单、内联 SVG 图标、可选本地图片、mock-platform 交互测试）、
-> Windows 回环 TCP 会话传输、RichText 结构化 Markdown 模型、
+> Windows 回环 TCP 会话传输、RichText 结构化 Markdown 模型（含近似代码语法高亮、
+> `MarkdownStream` 增量流式 delta 与 reasoning/tool_call/file_patch `<details>` 聊天折叠块）、
 > `trel-core` 瞬态交互状态/Action 扩展与 `CompiledProps` typed/compiled props 层
 > （3.1）、运行时可配置轻量历史（`SessionConfig`）、宿主事件批处理
 > （`Session::signal_batch`）与共享/缓存树契约（`App::view_shared`/`tree_arc`）、
@@ -100,7 +101,7 @@
 - [x] **布局与样式 typed props**：`trel-core` 新增 `CompiledProps`（`Node::compile_props()` / `Role::compile_props()` / `ComponentSchema::compile_props()`）及 `PropValue`、`CompiledProp`、`YearMonth` 与类型化视图（`Alignment`、`WrapAlignment`/`WrapProps`、`TooltipPlacement`、`GridProps`、`PaddingEdges`、`ScrollProps`、`TextInputProps`、`TableProps`、`ColumnHeaderProps`、`RowProps`、`SliderProps`、`NumberInputProps`），提供带默认值的 typed 访问器、`diagnostics()`/`validate()`/`compile_props_checked()`；对 94 个角色与 `parse_description` 的诊断/原始访问器一一对齐。`CompiledProps` 可 `Clone`/`PartialEq`/`serde` 往返但不写回 `Node`，`Node.description` 字符串、构造函数、JSON 与 HTML 输出保持兼容；`trel-render-html` 的布局/间距/网格/滚动/表格/输入热路径已改为编译一次并消费 typed 视图（其余 shared 字符串读取仍在），`trel-render-gpui` 尚未迁移到该 API
 - [x] **交互状态补全**：`NodeState` 在原有 9 个持久字段外新增 `hovered`/`pressed`/`dragging`/`drop_target` 四个可选瞬态语义镜像（`#[serde(default, skip_serializing_if = "is_false")]`，默认 `false`，旧 JSON 兼容；`StateField` 扩充到 13 个并按角色 schema 声明，如 Row/ListItem/Card 支持 `dragging`/`drop_target`、Upload 支持 `drop_target`、Scrollbar/Slider 支持 `dragging`）。约定：宿主/测试/Agent 需要断言或驱动瞬态时显式写入语义树（参与 schema 校验与 JSON 序列化）；渲染器纯视觉 hover/press 反馈可保留为本地状态（CSS `:hover`/`:active`、GPUI hover 样式）不回写树；当前 HTML/GPUI 渲染器尚未消费这些字段
 - [~] **事件与 Action 扩展**：`Action` 仍是封闭 `Copy` 枚举（保持旧 9 个变体名、顺序与单字符串参数协议），已新增 `Hover`/`Resize`/`Scroll`/`Close`/`WindowEvent`/`ComposeText` 到 15 个变体，更新 `as_str`/`parse`/`ALL`/`needs_arg`、角色 schema action 列表、`trel catalog actions`/`trel explain input/missing-arg`/内嵌文档，并新增核心模型测试；核心只校验动作种类与参数存在，HTML 预览只为已实现交互输出 JS hook。**仍未完成**：结构化多参数拖拽载荷（`Drag` 继续使用单字符串载荷，源/目标/落点索引等字段留待后续设计）与宿主窗口事件/异步事件队列（`HostEvent` 仍只有 `TimerFired`/`Signal`，未引入异步运行时；`Action::WindowEvent` 只是语义动作，不等同于宿主事件入口）
-- [~] **富文本/聊天内容模型**：已新增公开结构化 Markdown 模型（`trel_render_html::markdown`：标题 1–6、嵌套有序/无序列表、引用、围栏代码块 + 复制按钮、对齐表格、分隔线、强调/粗体/删除线/行内代码/安全链接，容错未闭合流式输入）；仍缺代码语法高亮、增量块 delta、原生端消费、聊天「推理折叠 / 工具调用折叠 / 文件补丁」块与相应 Role/子节点协议
+- [~] **富文本/聊天内容模型**：公开结构化 Markdown 模型（`trel_render_html::markdown`：标题 1–6、嵌套有序/无序列表、引用、围栏代码块 + 复制按钮、对齐表格、分隔线、强调/粗体/删除线/行内代码/安全链接，容错未闭合流式输入）已补齐 HTML/模型侧缺口：近似无依赖语法高亮（`trel_render_html::highlight`，rust/json/js/ts/python/bash/toml/html/css/diff，固定 light/dark 色板与 `trel-tok-*` class）、`MarkdownStream::feed` 块级增量流式游标与 `MarkdownDelta`/`diff`/`patch`/`stable_hash`、以及 `ChatBlock` 聊天块（`reasoning`/`tool_call`/`file_patch` 围栏扩展、可选 `status=running|done|error`/`open`/标签属性，HTML 用转义后的 `<details>` 折叠并按 diff 行渲染补丁）。**仍缺**：原生 GPUI 对 Markdown 高亮/流式 delta/聊天折叠块的实际消费与相应 Role/子节点语义协议（HTML 预览侧已完成；暂无原生渲染折叠交互与聊天块角色）
 - [~] **列表项的稳定 key 与增量更新契约**：`Node.id` 与运行时 diff 已有；新增可选 `App::view_shared() -> Option<Arc<SemanticTree>>` 共享/缓存树契约与 `Session::tree_arc()` / `tree_at_arc()`（复用同一 `Arc` 可跳过整树 diff），但默认仍由 `App::view()` 返回完整 `SemanticTree`，尚无按 node id 局部 patch/增量实体更新协议
 - [~] **视图性能模型**：`Node` 默认 `view()` 仍整树重建（`label/value/description` 都是 `String`）；运行时已有 `Arc` 树快照、逐字段 diff、流式 hash/令牌估算、可选 `view_shared` 缓存复用、`SessionConfig` 轻量历史与 `signal_batch` 合并提交，但长会话几千条消息 + token 级流式更新所需的局部化构建/通用增量视图仍缺（当前安全子集是应用自管缓存树 + 运行时共享 `Arc`）
 

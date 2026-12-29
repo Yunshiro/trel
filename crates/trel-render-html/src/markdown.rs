@@ -4,27 +4,39 @@
 //! parsed once and consumed by multiple renderers (the HTML preview renderer here and a
 //! future native rich-text renderer). Parsing is line-oriented and intentionally tolerant:
 //! unclosed fences extend to the end of the input and unclosed inline delimiters stay
-//! literal, so streaming/partial chat content can be re-parsed safely on every update.
+//! literal, so partial chat content is always renderable.
 //!
 //! Supported syntax:
 //! - blocks: ATX headings (`#`..`######`), paragraphs, nested unordered/ordered lists,
 //!   blockquotes, fenced code blocks (```` ``` ```` / `~~~`) with optional language info,
-//!   pipe tables with alignment, and horizontal rules;
+//!   pipe tables with alignment, horizontal rules, and collapsible chat blocks;
 //! - inline: emphasis (`*`/`_`), strong (`**`/`__`), strikethrough (`~~`), inline code,
-//!   safe links (`[label](href)`), backslash escapes, and soft line breaks (`<br>`).
+//!   safe links (`[label](href)`), backslash escapes, and soft line breaks (`<br>`);
+//! - chat fences (Markdown extensions parsed into [`ChatBlock`], also constructible directly):
+//!   `reasoning`/`thinking`, `tool`/`tool_call`, and `patch`/`file_patch`, with optional
+//!   `status=running|done|error`, `open`, and kind-specific label attributes;
+//! - fenced code blocks are syntax-highlighted by [`crate::highlight`] for common languages
+//!   (`rust`, `json`, `js`/`ts`, `python`, `bash`/`shell`, `toml`, `html`/`xml`, `css`,
+//!   `diff`) with plain escaped fallback for everything else.
+//!
+//! Streaming hosts can use [`MarkdownStream`] to feed deltas incrementally: finalized blocks
+//! are kept while only the current tail block is re-parsed, and each `feed` returns a
+//! block-level [`MarkdownDelta`]. [`MarkdownDocument::diff`] / [`MarkdownDocument::patch`]
+//! expose the same delta for callers that already hold full documents; [`Block::stable_hash`]
+//! and [`MarkdownDocument::block_hashes`] provide deterministic block identities.
 //!
 //! Out of scope for this model: raw HTML (always escaped), setext headings, reference
-//! links/images, autolinks, incremental block deltas, syntax highlighting, and arbitrary
-//! nested block containers inside list items (nested lists and indented continuation lines
-//! are supported).
+//! links/images, autolinks, and arbitrary nested block containers inside list items (nested
+//! lists and indented continuation lines are supported).
 //!
 //! Security model: source text is never interpreted as raw HTML. Every text, code, link
-//! label, table cell, and language label is escaped at render time, and link targets are
-//! filtered through the same allowlist as other preview links (`safe_link_href`). The
-//! allowed URL check is applied both while parsing and while rendering, so hand-built
-//! [`Inline::Link`] values cannot bypass it.
+//! label, table cell, language label, chat title/label/body, and patch line is escaped at
+//! render time, and link targets are filtered through the same allowlist as other preview
+//! links (`safe_link_href`). The allowed URL check is applied both while parsing and while
+//! rendering, so hand-built [`Inline::Link`] values cannot bypass it.
 
 use crate::escape_html;
+use crate::highlight::render_highlighted_html;
 use crate::util::safe_link_href;
 use std::fmt::Write as _;
 use trel_core::Node;
@@ -55,6 +67,93 @@ pub enum Block {
     Table(TableBlock),
     /// Thematic break (`---`, `***`, `___`).
     HorizontalRule,
+    /// Collapsible chat block (reasoning, tool call, or file patch) rendered as `<details>`.
+    Chat(ChatBlock),
+}
+
+/// Streaming status for a collapsible [`ChatBlock`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatStatus {
+    Running,
+    Done,
+    Error,
+}
+
+impl ChatStatus {
+    /// Stable lowercase identifier used in HTML `data-status` attributes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChatStatus::Running => "running",
+            ChatStatus::Done => "done",
+            ChatStatus::Error => "error",
+        }
+    }
+
+    /// Human-readable status label rendered in the summary.
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatStatus::Running => "Running",
+            ChatStatus::Done => "Done",
+            ChatStatus::Error => "Error",
+        }
+    }
+
+    /// Parses `running` / `done` / `error` case-insensitively.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "running" => Some(ChatStatus::Running),
+            "done" => Some(ChatStatus::Done),
+            "error" => Some(ChatStatus::Error),
+            _ => None,
+        }
+    }
+}
+
+/// A public chat-specific block model exported alongside Markdown blocks.
+///
+/// Chat blocks are Markdown fence extensions (`reasoning`, `tool_call`, `file_patch` and
+/// aliases) that parse into this enum, so hosts can also build them directly without going
+/// through source text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatBlock {
+    Reasoning(ReasoningBlock),
+    ToolCall(ToolCallBlock),
+    FilePatch(FilePatchBlock),
+}
+
+/// Collapsible reasoning / thinking transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReasoningBlock {
+    /// Optional summary label; defaults to `Reasoning` when absent or empty.
+    pub title: Option<String>,
+    pub status: Option<ChatStatus>,
+    /// Whether the `<details>` element starts expanded.
+    pub open: bool,
+    pub content: String,
+}
+
+/// Collapsible tool invocation details (arguments or result payload text).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCallBlock {
+    /// Optional call identifier shown next to the summary.
+    pub id: Option<String>,
+    /// Optional tool name shown in the summary.
+    pub name: Option<String>,
+    pub status: Option<ChatStatus>,
+    /// Whether the `<details>` element starts expanded.
+    pub open: bool,
+    pub content: String,
+}
+
+/// Collapsible file patch rendered line-by-line with diff styling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePatchBlock {
+    /// Optional file path label; if absent the `+++` header of the patch is used.
+    pub path: Option<String>,
+    pub status: Option<ChatStatus>,
+    /// Whether the `<details>` element starts expanded.
+    pub open: bool,
+    pub patch: String,
 }
 
 /// Ordered or unordered list metadata and items.
@@ -132,6 +231,176 @@ impl MarkdownDocument {
         render_blocks(&self.blocks, &mut out);
         out
     }
+
+    /// Deterministic content hashes of all top-level blocks, in document order.
+    pub fn block_hashes(&self) -> Vec<u64> {
+        self.blocks.iter().map(Block::stable_hash).collect()
+    }
+
+    /// Computes a block-level delta from `self` to `next`.
+    ///
+    /// The delta keeps the common leading prefix and trailing suffix and replaces the
+    /// middle range, so streaming chat updates typically touch only the trailing block.
+    pub fn diff(&self, next: &Self) -> MarkdownDelta {
+        diff_with_prefix(0, &self.blocks, &next.blocks)
+    }
+
+    /// Applies a block-level [`MarkdownDelta`] to this document.
+    ///
+    /// Returns `None` when the delta's unchanged ranges do not fit this document's block
+    /// count (for example a stale delta from a different document).
+    pub fn patch(&self, delta: &MarkdownDelta) -> Option<Self> {
+        let end_of_replaced = delta.prefix.checked_add(delta.removed)?;
+        let total = end_of_replaced.checked_add(delta.suffix)?;
+        if total != self.blocks.len() {
+            return None;
+        }
+        let mut blocks = Vec::with_capacity(delta.prefix + delta.inserted.len() + delta.suffix);
+        blocks.extend_from_slice(&self.blocks[..delta.prefix]);
+        blocks.extend(delta.inserted.iter().cloned());
+        blocks.extend_from_slice(&self.blocks[end_of_replaced..]);
+        Some(Self { blocks })
+    }
+}
+
+/// A block-level document delta: unchanged prefix, replaced middle, unchanged suffix.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkdownDelta {
+    /// Number of leading blocks identical in the old and new document.
+    pub prefix: usize,
+    /// Number of old blocks replaced starting at `prefix`.
+    pub removed: usize,
+    /// Blocks inserted in place of the `removed` old blocks.
+    pub inserted: Vec<Block>,
+    /// Number of trailing blocks identical in the old and new document.
+    pub suffix: usize,
+}
+
+impl MarkdownDelta {
+    /// True when applying this delta cannot change the block list.
+    pub fn is_empty(&self) -> bool {
+        self.removed == 0 && self.inserted.is_empty()
+    }
+}
+
+/// Return the common prefix/suffix delta between an unchanged prefix plus two tails.
+fn diff_with_prefix(prefix_len: usize, old_tail: &[Block], new_tail: &[Block]) -> MarkdownDelta {
+    let min_len = old_tail.len().min(new_tail.len());
+    let mut prefix = 0usize;
+    while prefix < min_len && old_tail[prefix] == new_tail[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < min_len - prefix
+        && old_tail[old_tail.len() - 1 - suffix] == new_tail[new_tail.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    MarkdownDelta {
+        prefix: prefix_len + prefix,
+        removed: old_tail.len() - prefix - suffix,
+        inserted: new_tail[prefix..new_tail.len() - suffix].to_vec(),
+        suffix,
+    }
+}
+
+/// Incremental streaming Markdown parser/cursor.
+///
+/// Feed chunks with [`MarkdownStream::feed`]. Finalized blocks are retained and only the
+/// current tail block (which future text can still extend, such as an open paragraph, list,
+/// table, or fenced block) is re-parsed, so hosts avoid re-parsing the whole message on
+/// every token. `feed` returns the resulting block-level [`MarkdownDelta`]; call
+/// [`MarkdownStream::document`] for the updated document.
+///
+/// The final document is always identical to [`MarkdownDocument::parse`] on the concatenated
+/// source, including for partial inline markers and unclosed fences. Call [`clear`] or
+/// [`reset`] to reuse the cursor for another message.
+///
+/// [`clear`]: MarkdownStream::clear
+/// [`reset`]: MarkdownStream::reset
+#[derive(Clone, Debug, Default)]
+pub struct MarkdownStream {
+    pending: String,
+    document: MarkdownDocument,
+    stable_blocks: usize,
+}
+
+impl MarkdownStream {
+    /// Creates an empty stream.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a stream already fed with `source`.
+    pub fn from_source(source: &str) -> Self {
+        let mut stream = Self::new();
+        if !source.is_empty() {
+            let _ = stream.feed(source);
+        }
+        stream
+    }
+
+    /// Returns the document parsed from everything fed so far.
+    pub fn document(&self) -> &MarkdownDocument {
+        &self.document
+    }
+
+    /// Raw source of the still-mutable tail (diagnostics/benchmarking).
+    pub fn pending_source(&self) -> &str {
+        &self.pending
+    }
+
+    /// Consumes the stream and returns the current document.
+    pub fn into_document(self) -> MarkdownDocument {
+        self.document
+    }
+
+    /// Clears all state so the cursor can stream a new document.
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.document = MarkdownDocument::default();
+        self.stable_blocks = 0;
+    }
+
+    /// Alias for [`MarkdownStream::clear`].
+    pub fn reset(&mut self) {
+        self.clear();
+    }
+
+    /// Appends a text delta and returns the block-level change relative to the previous
+    /// document.
+    ///
+    /// Empty deltas are no-ops and return an empty delta whose `prefix` is the current
+    /// block count.
+    pub fn feed(&mut self, delta: &str) -> MarkdownDelta {
+        if delta.is_empty() {
+            return MarkdownDelta {
+                prefix: self.document.blocks.len(),
+                removed: 0,
+                inserted: Vec::new(),
+                suffix: 0,
+            };
+        }
+        self.pending.push_str(delta);
+        let entries = line_slices_with_offsets(&self.pending);
+        let lines: Vec<&str> = entries.iter().map(|(line, _)| *line).collect();
+        let (mut tail_blocks, starts) = parse_blocks_depth_tracked(&lines, 0, true);
+        let change = diff_with_prefix(
+            self.stable_blocks,
+            &self.document.blocks[self.stable_blocks..],
+            &tail_blocks,
+        );
+        let tail_count = tail_blocks.len();
+        self.document.blocks.truncate(self.stable_blocks);
+        self.document.blocks.append(&mut tail_blocks);
+        if tail_count >= 2 {
+            let last_start_line = starts[tail_count - 1];
+            let cut_offset = entries[last_start_line].1;
+            self.pending.drain(..cut_offset);
+            self.stable_blocks = self.document.blocks.len() - 1;
+        }
+        change
+    }
 }
 
 /// Convenience helper: parse Markdown source and render it to escaped HTML.
@@ -161,7 +430,36 @@ fn parse_blocks(lines: &[&str]) -> Vec<Block> {
 }
 
 fn parse_blocks_depth(lines: &[&str], depth: usize) -> Vec<Block> {
+    parse_blocks_depth_tracked(lines, depth, false).0
+}
+
+/// Line contents paired with their starting byte offset in the original buffer.
+fn line_slices_with_offsets(text: &str) -> Vec<(&str, usize)> {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    for segment in text.split_inclusive('\n') {
+        let (content, had_newline) = match segment.strip_suffix('\n') {
+            Some(rest) => (rest, true),
+            None => (segment, false),
+        };
+        let content = if had_newline {
+            content.strip_suffix('\r').unwrap_or(content)
+        } else {
+            content
+        };
+        out.push((content, offset));
+        offset += segment.len();
+    }
+    out
+}
+
+fn parse_blocks_depth_tracked(
+    lines: &[&str],
+    depth: usize,
+    track_starts: bool,
+) -> (Vec<Block>, Vec<usize>) {
     let mut blocks = Vec::new();
+    let mut starts = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
         let line = lines[i];
@@ -170,6 +468,7 @@ fn parse_blocks_depth(lines: &[&str], depth: usize) -> Vec<Block> {
             i += 1;
             continue;
         }
+        let block_start = i;
         if let Some((fence_char, fence_len, info)) = parse_fence_open(line) {
             i += 1;
             let mut code_lines = Vec::new();
@@ -181,23 +480,34 @@ fn parse_blocks_depth(lines: &[&str], depth: usize) -> Vec<Block> {
                 code_lines.push(lines[i]);
                 i += 1;
             }
+            let code = code_lines.join("\n");
+            if track_starts {
+                starts.push(block_start);
+            }
+            if let Some(chat) = parse_chat_fence(info, &code) {
+                blocks.push(Block::Chat(chat));
+                continue;
+            }
             let language = info
                 .split_whitespace()
                 .next()
                 .map(|token| token.to_string())
                 .filter(|token| !token.is_empty());
-            blocks.push(Block::CodeBlock {
-                language,
-                code: code_lines.join("\n"),
-            });
+            blocks.push(Block::CodeBlock { language, code });
             continue;
         }
         if is_horizontal_rule(line) {
+            if track_starts {
+                starts.push(block_start);
+            }
             blocks.push(Block::HorizontalRule);
             i += 1;
             continue;
         }
         if let Some((level, text)) = parse_heading(line) {
+            if track_starts {
+                starts.push(block_start);
+            }
             blocks.push(Block::Heading {
                 level,
                 content: parse_inline(text),
@@ -218,11 +528,17 @@ fn parse_blocks_depth(lines: &[&str], depth: usize) -> Vec<Block> {
                     content: parse_inline(&quote_lines.join("\n")),
                 }]
             };
+            if track_starts {
+                starts.push(block_start);
+            }
             blocks.push(Block::BlockQuote { blocks: inner });
             continue;
         }
         if is_table_start(lines, i) {
             if let Some((table, next)) = parse_table(lines, i) {
+                if track_starts {
+                    starts.push(block_start);
+                }
                 blocks.push(Block::Table(table));
                 i = next;
                 continue;
@@ -230,6 +546,9 @@ fn parse_blocks_depth(lines: &[&str], depth: usize) -> Vec<Block> {
         }
         if let Some(marker) = parse_list_marker(line) {
             let (list, next) = parse_list(lines, i, &marker, depth);
+            if track_starts {
+                starts.push(block_start);
+            }
             blocks.push(Block::List(list));
             i = next;
             continue;
@@ -251,11 +570,14 @@ fn parse_blocks_depth(lines: &[&str], depth: usize) -> Vec<Block> {
             para_lines.push(next.trim());
             i += 1;
         }
+        if track_starts {
+            starts.push(block_start);
+        }
         blocks.push(Block::Paragraph {
             content: parse_inline(&para_lines.join("\n")),
         });
     }
-    blocks
+    (blocks, starts)
 }
 
 fn parse_fence_open(line: &str) -> Option<(char, usize, &str)> {
@@ -290,6 +612,135 @@ fn is_fence_close(line: &str, fence_char: char, min_len: usize) -> bool {
         return false;
     }
     rest[run..].trim().is_empty()
+}
+
+#[derive(Default)]
+struct ChatAttrs {
+    title: Option<String>,
+    name: Option<String>,
+    id: Option<String>,
+    path: Option<String>,
+    status: Option<ChatStatus>,
+    open: bool,
+}
+
+fn parse_chat_attrs(raw: &str) -> ChatAttrs {
+    let mut attrs = ChatAttrs::default();
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let key_start = i;
+        while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '=' {
+            i += 1;
+        }
+        let key: String = chars[key_start..i].iter().collect();
+        if key.is_empty() {
+            i += 1;
+            continue;
+        }
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let mut value: Option<String> = None;
+        if i < chars.len() && chars[i] == '=' {
+            i += 1;
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            if i < chars.len() {
+                let quote = chars[i];
+                if quote == '"' || quote == '\'' {
+                    i += 1;
+                    let mut parsed = String::new();
+                    while i < chars.len() {
+                        let ch = chars[i];
+                        i += 1;
+                        if ch == quote {
+                            break;
+                        }
+                        if ch == '\\' && i < chars.len() {
+                            let next = chars[i];
+                            i += 1;
+                            if next == quote || next == '\\' {
+                                parsed.push(next);
+                            } else {
+                                parsed.push('\\');
+                                parsed.push(next);
+                            }
+                        } else {
+                            parsed.push(ch);
+                        }
+                    }
+                    value = Some(parsed);
+                } else {
+                    let value_start = i;
+                    while i < chars.len() && !chars[i].is_whitespace() {
+                        i += 1;
+                    }
+                    value = Some(chars[value_start..i].iter().collect());
+                }
+            } else {
+                value = Some(String::new());
+            }
+        }
+        let value = value.filter(|text| !text.is_empty());
+        match key.to_ascii_lowercase().as_str() {
+            "title" => attrs.title = value,
+            "name" => attrs.name = value,
+            "id" => attrs.id = value,
+            "path" => attrs.path = value,
+            "status" => attrs.status = value.as_deref().and_then(ChatStatus::parse),
+            "open" | "expanded" => {
+                attrs.open = match value.as_deref() {
+                    None => true,
+                    Some(flag) => matches!(
+                        flag.to_ascii_lowercase().as_str(),
+                        "true" | "1" | "yes" | "open"
+                    ),
+                };
+            }
+            _ => {}
+        }
+    }
+    attrs
+}
+
+fn parse_chat_fence(info: &str, code: &str) -> Option<ChatBlock> {
+    let kind_end = info.find(char::is_whitespace).unwrap_or(info.len());
+    let kind = info[..kind_end].to_ascii_lowercase();
+    let attrs = parse_chat_attrs(&info[kind_end..]);
+    match kind.as_str() {
+        "reasoning" | "thinking" | "think" => Some(ChatBlock::Reasoning(ReasoningBlock {
+            title: attrs.title,
+            status: attrs.status,
+            open: attrs.open,
+            content: code.to_string(),
+        })),
+        "tool" | "tool_call" | "tool-call" | "toolcall" => {
+            Some(ChatBlock::ToolCall(ToolCallBlock {
+                id: attrs.id,
+                name: attrs.name,
+                status: attrs.status,
+                open: attrs.open,
+                content: code.to_string(),
+            }))
+        }
+        "patch" | "file_patch" | "file-patch" | "filepatch" => {
+            Some(ChatBlock::FilePatch(FilePatchBlock {
+                path: attrs.path,
+                status: attrs.status,
+                open: attrs.open,
+                patch: code.to_string(),
+            }))
+        }
+        _ => None,
+    }
 }
 
 fn parse_heading(line: &str) -> Option<(u8, &str)> {
@@ -1026,6 +1477,229 @@ fn find_closing(text: &str, from: usize, marker_len: usize, marker_char: u8) -> 
     None
 }
 
+// ---- Stable block hashes --------------------------------------------------------------
+
+struct StableHasher {
+    state: u64,
+}
+
+impl StableHasher {
+    fn new() -> Self {
+        Self {
+            state: 0xcbf29ce484222325,
+        }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.state ^= u64::from(*byte);
+            self.state = self.state.wrapping_mul(0x100000001b3);
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.write_bytes(&[value]);
+    }
+
+    fn write_bool(&mut self, value: bool) {
+        self.write_u8(u8::from(value));
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_bytes(&(value as u64).to_le_bytes());
+    }
+
+    fn write_str(&mut self, value: &str) {
+        self.write_usize(value.len());
+        self.write_bytes(value.as_bytes());
+    }
+
+    fn write_option_str(&mut self, value: Option<&str>) {
+        match value {
+            Some(value) => {
+                self.write_u8(1);
+                self.write_str(value);
+            }
+            None => self.write_u8(0),
+        }
+    }
+
+    fn write_option_status(&mut self, value: Option<ChatStatus>) {
+        match value {
+            Some(ChatStatus::Running) => self.write_u8(1),
+            Some(ChatStatus::Done) => self.write_u8(2),
+            Some(ChatStatus::Error) => self.write_u8(3),
+            None => self.write_u8(0),
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.state
+    }
+}
+
+fn hash_inline(inline: &Inline, hasher: &mut StableHasher) {
+    match inline {
+        Inline::Text(text) => {
+            hasher.write_u8(1);
+            hasher.write_str(text);
+        }
+        Inline::Code(code) => {
+            hasher.write_u8(2);
+            hasher.write_str(code);
+        }
+        Inline::SoftBreak => hasher.write_u8(3),
+        Inline::Emphasis(children) => {
+            hasher.write_u8(4);
+            hash_inlines(children, hasher);
+        }
+        Inline::Strong(children) => {
+            hasher.write_u8(5);
+            hash_inlines(children, hasher);
+        }
+        Inline::Strikethrough(children) => {
+            hasher.write_u8(6);
+            hash_inlines(children, hasher);
+        }
+        Inline::Link { label, href } => {
+            hasher.write_u8(7);
+            hash_inlines(label, hasher);
+            hasher.write_str(href);
+        }
+    }
+}
+
+fn hash_inlines(inlines: &[Inline], hasher: &mut StableHasher) {
+    hasher.write_usize(inlines.len());
+    for inline in inlines {
+        hash_inline(inline, hasher);
+    }
+}
+
+fn hash_blocks(blocks: &[Block], hasher: &mut StableHasher) {
+    hasher.write_usize(blocks.len());
+    for block in blocks {
+        hash_block(block, hasher);
+    }
+}
+
+fn hash_list(list: &ListBlock, hasher: &mut StableHasher) {
+    match list.kind {
+        ListKind::Unordered => hasher.write_u8(1),
+        ListKind::Ordered => hasher.write_u8(2),
+    }
+    match list.start {
+        Some(start) => {
+            hasher.write_u8(1);
+            hasher.write_usize(start as usize);
+        }
+        None => hasher.write_u8(0),
+    }
+    hasher.write_usize(list.items.len());
+    for item in &list.items {
+        hash_inlines(&item.content, hasher);
+        hash_blocks(&item.blocks, hasher);
+    }
+}
+
+fn hash_table(table: &TableBlock, hasher: &mut StableHasher) {
+    hasher.write_usize(table.header.len());
+    for cell in &table.header {
+        hash_inlines(cell, hasher);
+    }
+    hasher.write_usize(table.alignments.len());
+    for alignment in &table.alignments {
+        hasher.write_u8(match alignment {
+            TableAlignment::None => 0,
+            TableAlignment::Left => 1,
+            TableAlignment::Center => 2,
+            TableAlignment::Right => 3,
+        });
+    }
+    hasher.write_usize(table.rows.len());
+    for row in &table.rows {
+        hasher.write_usize(row.len());
+        for cell in row {
+            hash_inlines(cell, hasher);
+        }
+    }
+}
+
+fn hash_chat(chat: &ChatBlock, hasher: &mut StableHasher) {
+    match chat {
+        ChatBlock::Reasoning(block) => {
+            hasher.write_u8(1);
+            hasher.write_option_str(block.title.as_deref());
+            hasher.write_option_status(block.status);
+            hasher.write_bool(block.open);
+            hasher.write_str(&block.content);
+        }
+        ChatBlock::ToolCall(block) => {
+            hasher.write_u8(2);
+            hasher.write_option_str(block.id.as_deref());
+            hasher.write_option_str(block.name.as_deref());
+            hasher.write_option_status(block.status);
+            hasher.write_bool(block.open);
+            hasher.write_str(&block.content);
+        }
+        ChatBlock::FilePatch(block) => {
+            hasher.write_u8(3);
+            hasher.write_option_str(block.path.as_deref());
+            hasher.write_option_status(block.status);
+            hasher.write_bool(block.open);
+            hasher.write_str(&block.patch);
+        }
+    }
+}
+
+fn hash_block(block: &Block, hasher: &mut StableHasher) {
+    match block {
+        Block::Heading { level, content } => {
+            hasher.write_u8(1);
+            hasher.write_u8(*level);
+            hash_inlines(content, hasher);
+        }
+        Block::Paragraph { content } => {
+            hasher.write_u8(2);
+            hash_inlines(content, hasher);
+        }
+        Block::List(list) => {
+            hasher.write_u8(3);
+            hash_list(list, hasher);
+        }
+        Block::BlockQuote { blocks } => {
+            hasher.write_u8(4);
+            hash_blocks(blocks, hasher);
+        }
+        Block::CodeBlock { language, code } => {
+            hasher.write_u8(5);
+            hasher.write_option_str(language.as_deref());
+            hasher.write_str(code);
+        }
+        Block::Table(table) => {
+            hasher.write_u8(6);
+            hash_table(table, hasher);
+        }
+        Block::HorizontalRule => hasher.write_u8(7),
+        Block::Chat(chat) => {
+            hasher.write_u8(8);
+            hash_chat(chat, hasher);
+        }
+    }
+}
+
+impl Block {
+    /// Deterministic FNV-1a content hash suitable for block identity/diff bookkeeping.
+    ///
+    /// The hash is computed from model fields only (not rendered HTML), so it stays stable
+    /// across renderer/CSS changes and process restarts.
+    pub fn stable_hash(&self) -> u64 {
+        let mut hasher = StableHasher::new();
+        hash_block(self, &mut hasher);
+        hasher.finish()
+    }
+}
+
 // ---- HTML rendering ------------------------------------------------------------------
 
 fn render_blocks(blocks: &[Block], out: &mut String) {
@@ -1049,6 +1723,7 @@ fn render_blocks(blocks: &[Block], out: &mut String) {
             }
             Block::Table(table) => render_table(table, out),
             Block::HorizontalRule => out.push_str("<hr>"),
+            Block::Chat(chat) => render_chat_block(chat, out),
         }
     }
 }
@@ -1096,7 +1771,7 @@ fn render_code_block(language: Option<&str>, code: &str, out: &mut String) {
         let _ = write!(out, r#" class="language-{}""#, escape_html(language));
     }
     out.push('>');
-    out.push_str(&escape_html(code));
+    out.push_str(&render_highlighted_html(language.as_deref(), code));
     out.push_str("</code></pre></div>");
 }
 
@@ -1111,6 +1786,169 @@ fn safe_language_token(raw: &str) -> Option<String> {
         None
     } else {
         Some(token)
+    }
+}
+
+fn non_empty(value: &Option<String>) -> Option<&str> {
+    value.as_deref().filter(|text| !text.trim().is_empty())
+}
+
+fn patch_display_path(patch: &str) -> Option<String> {
+    for line in patch.lines() {
+        let Some(rest) = line.strip_prefix("+++ ") else {
+            continue;
+        };
+        let trimmed = rest.split('\t').next().unwrap_or(rest).trim();
+        if trimmed.is_empty() || trimmed == "/dev/null" {
+            continue;
+        }
+        return Some(trimmed.strip_prefix("b/").unwrap_or(trimmed).to_string());
+    }
+    None
+}
+
+fn patch_line_class(line: &str) -> &'static str {
+    if line.starts_with("+++")
+        || line.starts_with("---")
+        || line.starts_with("diff ")
+        || line.starts_with("index ")
+        || line.starts_with("new file")
+        || line.starts_with("deleted file")
+        || line.starts_with("rename ")
+        || line.starts_with("similarity index")
+        || line.starts_with("\\ No newline")
+    {
+        "trel-code-line is-meta"
+    } else if line.starts_with("@@") {
+        "trel-code-line is-hunk"
+    } else if line.starts_with('+') {
+        "trel-code-line is-add"
+    } else if line.starts_with('-') {
+        "trel-code-line is-del"
+    } else {
+        "trel-code-line"
+    }
+}
+
+fn render_chat_details(
+    kind: &str,
+    title: Option<&str>,
+    id: Option<&str>,
+    status: Option<ChatStatus>,
+    open: bool,
+    out: &mut String,
+    body: impl FnOnce(&mut String),
+) {
+    let (css_kind, kind_label) = match kind {
+        "reasoning" => ("reasoning", "Reasoning"),
+        "tool_call" => ("tool-call", "Tool call"),
+        "file_patch" => ("file-patch", "File patch"),
+        _ => ("chat", "Chat"),
+    };
+    let _ = write!(
+        out,
+        r#"<details class="trel-chat-block trel-chat--{css_kind}" data-trel-chat="{kind}""#
+    );
+    if let Some(status) = status {
+        let _ = write!(out, r#" data-status="{}""#, status.as_str());
+    }
+    if open {
+        out.push_str(" open");
+    }
+    out.push('>');
+    out.push_str(r#"<summary class="trel-chat-summary">"#);
+    let _ = write!(out, r#"<span class="trel-chat-kind">{kind_label}</span>"#);
+    if let Some(title) = title {
+        let _ = write!(
+            out,
+            r#"<span class="trel-chat-title">{}</span>"#,
+            escape_html(title)
+        );
+    }
+    if let Some(id) = id {
+        let _ = write!(
+            out,
+            r#"<span class="trel-chat-id">{}</span>"#,
+            escape_html(id)
+        );
+    }
+    if let Some(status) = status {
+        let _ = write!(
+            out,
+            r#"<span class="trel-chat-status" data-status="{}">{}</span>"#,
+            status.as_str(),
+            status.label()
+        );
+    }
+    out.push_str("</summary>");
+    out.push_str(r#"<div class="trel-chat-body">"#);
+    body(out);
+    out.push_str("</div></details>");
+}
+
+fn render_chat_block(chat: &ChatBlock, out: &mut String) {
+    match chat {
+        ChatBlock::Reasoning(block) => {
+            render_chat_details(
+                "reasoning",
+                non_empty(&block.title),
+                None,
+                block.status,
+                block.open,
+                out,
+                |out| {
+                    out.push_str(r#"<div class="trel-chat-text">"#);
+                    out.push_str(&escape_html(&block.content));
+                    out.push_str("</div>");
+                },
+            );
+        }
+        ChatBlock::ToolCall(block) => {
+            render_chat_details(
+                "tool_call",
+                non_empty(&block.name),
+                non_empty(&block.id),
+                block.status,
+                block.open,
+                out,
+                |out| {
+                    out.push_str(r#"<pre class="trel-chat-pre"><code>"#);
+                    out.push_str(&escape_html(&block.content));
+                    out.push_str("</code></pre>");
+                },
+            );
+        }
+        ChatBlock::FilePatch(block) => {
+            let derived_path = if non_empty(&block.path).is_none() {
+                patch_display_path(&block.patch)
+            } else {
+                None
+            };
+            let title = non_empty(&block.path).or(derived_path.as_deref());
+            render_chat_details(
+                "file_patch",
+                title,
+                None,
+                block.status,
+                block.open,
+                out,
+                |out| {
+                    out.push_str(r#"<pre class="trel-chat-patch"><code>"#);
+                    for (index, line) in block.patch.split('\n').enumerate() {
+                        if index > 0 {
+                            out.push('\n');
+                        }
+                        let _ = write!(
+                            out,
+                            r#"<span class="{}">{}</span>"#,
+                            patch_line_class(line),
+                            escape_html(line)
+                        );
+                    }
+                    out.push_str("</code></pre>");
+                },
+            );
+        }
     }
 }
 

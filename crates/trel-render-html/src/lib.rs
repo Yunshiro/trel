@@ -12,6 +12,7 @@ use trel_core::{validate_tree_props, Node, PropIssue, Role, SemanticTree};
 mod components;
 mod css;
 pub mod gallery;
+pub mod highlight;
 mod icons;
 mod js;
 pub mod markdown;
@@ -21,7 +22,7 @@ mod util;
 mod tests;
 
 use components::*;
-use css::BASE_CSS;
+use css::{BASE_CSS, MARKDOWN_CSS};
 use js::INTERACTIVE_JS;
 
 /// Page-level copy for the preview shell. Defaults are generic; callers may override.
@@ -303,6 +304,7 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
         html.push_str(&theme.css_variables_dark_media());
     }
     html.push_str(BASE_CSS);
+    html.push_str(MARKDOWN_CSS);
     for css in [
         theme.css_components(),
         theme.css_components_dark(),

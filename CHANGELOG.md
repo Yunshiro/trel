@@ -115,6 +115,31 @@ All notable changes to this project are documented in this file.
   unclosed fences/partial inline markers for streaming chat content. Added
   preview CSS for the new blocks, parsing/rendering/XSS tests and JS harness
   coverage for the copy button.
+- RichText/chat Markdown capabilities (NATIVE_RENDERER_GAP 3.4 HTML side):
+  added dependency-free, escaping-first approximate syntax highlighting in new
+  public `trel_render_html::highlight` (`highlight_code`, `render_highlighted_html`,
+  `CodeToken`/`CodeTokenKind`) for `rust`, `json`, `js`/`ts`, `python`,
+  `bash`/`shell`, `toml`, `html`/`xml`, `css` and `diff` with plain escaped
+  fallback; fenced code previews emit safe `trel-tok-*` spans styled by a
+  documented fixed light/dark palette (`body.trel--dark`, overridable via
+  `--trel-syn-*`). Added `MarkdownStream` incremental cursor (`new`,
+  `from_source`, `feed`, `document`, `pending_source`, `clear`/`reset`) that
+  retains finalized blocks and re-parses only the mutable tail, returning
+  block-level `MarkdownDelta { prefix, removed, inserted, suffix }`; added
+  `MarkdownDocument::diff` / `patch`, `Block::stable_hash` / `block_hashes`
+  and `MarkdownDocument::patch` validation. Added public `ChatBlock`
+  (`ReasoningBlock`, `ToolCallBlock`, `FilePatchBlock`, `ChatStatus`,
+  `Block::Chat`) parsed from chat fence extensions (`reasoning`/`thinking`,
+  `tool`/`tool_call`, `patch`/`file_patch`) with optional
+  `status=running|done|error`, `open` and kind-specific `title`/`name`/`id`/
+  `path` attributes, rendered as escaped `<details>` folds with status badges,
+  patch diff line styling and path fallback from `+++` headers. Existing
+  `MarkdownDocument::parse` / `render_html` / `render_markdown_html` APIs stay
+  source-compatible; added XSS/escaping/token coverage, char-by-char and
+  fixed-seed random-chunk streaming parity tests, chat block tests, JS harness
+  coverage for highlighted copy text and `<details>` open-state preservation,
+  and updated CLI embedded docs/README/TESTING. Native GPUI consumption of
+  these blocks and a Role/child-node protocol remain future work.
 - Windows session transport: Unix builds keep the user-only Unix domain socket,
   while Windows (and other non-Unix builds) serve the same line-delimited JSON
   protocol on an IPv4 loopback-only TCP listener (`127.0.0.1:0`). The server

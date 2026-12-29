@@ -816,7 +816,9 @@ function parseHTMLDocument(html) {
       if (current === doc.head && decoded.trim()) current.appendChild(new TextNode(decoded, doc));
       return;
     }
-    if (decoded.trim() || current.tagName === 'TEXTAREA' || current.tagName === 'BUTTON' || current.tagName === 'OPTION') {
+    const preserveWhitespace = current.tagName === 'TEXTAREA' || current.tagName === 'BUTTON' ||
+      current.tagName === 'OPTION' || current.tagName === 'PRE' || current.tagName === 'CODE';
+    if (decoded.trim() || preserveWhitespace) {
       current.appendChild(new TextNode(decoded, doc));
     }
   };
@@ -1719,7 +1721,7 @@ test('markdown code block copy button copies text and reports feedback', async (
       '<div class="trel-codeblock" data-trel-codeblock>' +
       '<div class="trel-codeblock-head"><span class="trel-codeblock-lang">rust</span>' +
       '<button class="trel-codeblock-copy" type="button" data-trel-copy-code aria-label="Copy code">Copy</button></div>' +
-      '<pre class="trel-codeblock-pre"><code class="language-rust">let x = 1 &lt; 2 &amp;&amp; x &gt; 0;</code></pre>' +
+      '<pre class="trel-codeblock-pre"><code class="language-rust"><span class="trel-tok-keyword">let</span> x <span class="trel-tok-operator">=</span> <span class="trel-tok-number">1</span> &lt; 2 &amp;&amp; x &gt; 0;</code></pre>' +
       '</div></div></body></html>';
   }
 
@@ -1764,6 +1766,29 @@ test('markdown code block copy button copies text and reports feedback', async (
   assert.strictEqual(failingButton.textContent, 'Copy failed');
   assert.ok(failingButton.classList.contains('is-copy-failed'));
   assert.strictEqual(failing.requests.length, 0);
+});
+
+test('chat details open state survives preview morph', async () => {
+  const html = '<!DOCTYPE html><html><body>' +
+    '<div class="trel-richtext" data-node="rich">' +
+    '<details class="trel-chat-block trel-chat--reasoning" data-trel-chat="reasoning">' +
+    '<summary class="trel-chat-summary"><span class="trel-chat-kind">Reasoning</span></summary>' +
+    '<div class="trel-chat-body"><div class="trel-chat-text">step</div></div>' +
+    '</details></div>' +
+    '<button class="btn" type="button" data-node="save" data-trel-action="click">Save</button>' +
+    '</body></html>';
+  const controlled = controlledFetch();
+  const env = createClient(html, { fetch: controlled.fetch });
+  const details = env.document.querySelector('details[data-trel-chat="reasoning"]');
+  assert.ok(details, 'chat block should render as details');
+  details.open = true;
+  fire(env.document.querySelector('[data-node="save"]'), 'click');
+  await settle();
+  assert.strictEqual(controlled.pending.length, 1);
+  controlled.pending[0].respondHtml(html);
+  await settle();
+  const after = env.document.querySelector('details[data-trel-chat="reasoning"]');
+  assert.ok(after && after.open, 'client-owned details open state survives morph');
 });
 
 test('masked input formats values and otp input sanitizes/pastes/navigates', async () => {
