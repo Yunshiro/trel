@@ -30,7 +30,8 @@ trel-render-gpui = { path = "../trel/crates/trel-render-gpui" }
 - 可运行的最小窗口示例：`cargo run -p trel-render-gpui --example hello`（需要真实桌面窗口；
   CI/无显示器环境使用 mock-platform 测试、`tests/snapshots/` 软件回退快照 golden 与
   `trel-bench`；快照可用 `cargo run -p trel-render-gpui --example snapshots --locked` 校验，
-  `-- --update` 重新生成，见 `crates/trel-render-gpui/tests/snapshots/README.md`）。
+  `-- --update` 重新生成，见 `crates/trel-render-gpui/tests/snapshots/README.md`；Linux/macOS 另有
+  feature `gpu-snapshot` 的真实 GPUI 无头 GPU 快照，见下文第 6 条与 `tests/gpu_snapshots/README.md`）。
 
 ## 2. 最小用法
 
@@ -268,11 +269,22 @@ assert!(is_supported(Role::Button));
    确定性 CPU 软件回退快照 golden（5 张 PNG + SHA-256 `manifest.txt`；代表性子集的整数几何
    paint-list 光栅化、固定 5x7 ASCII 点阵与 7x7 CJK 占位块，**不是 GPUI 场景或 GPU 帧捕获**，
    也不使用真实字体整形/阴影/SVG/虚拟滚动/动画；有意修改后用 `UPDATE_SNAPSHOTS=1` 或
-   `--example snapshots -- --update` 重生成并审阅 diff）；用
-   `cargo run -p trel-bench --release -- --quick` 检查启动/运行时/HTML/原生 mock 帧基线
-   （见 [BENCHMARKS.md](BENCHMARKS.md)）。Windows CI 的 `native-render-windows` 作业在
-   `UPDATE_SNAPSHOTS=0` 下运行 headless mock-platform/交互驱动测试、软件快照 golden 校验、
-   契约测试与冒烟，不创建 GPU/真实窗口，不产生真实 GPU 帧或真实窗口像素结果。
+   `--example snapshots -- --update` 重生成并审阅 diff）。真实 GPUI 无头 GPU 快照（仅 Linux
+   wgpu / macOS Metal，feature `gpu-snapshot`）用
+   `cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked` 或
+   `cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked` 校验
+   `tests/gpu_snapshots/`；未提交 `manifest.txt` 时用 `UPDATE_GPU_SNAPSHOTS=1` / `-- --update`
+   生成（update 先两次渲染确认确定性；初始目录只有 README、不伪造 golden，首次
+   `native-render-linux-gpu` CI 作业在 Mesa lavapipe + DejaVu/Noto CJK 字体环境生成真实 Linux
+   截图并上传 artifact 供审阅提交，之后 CI 字节校验；真实 GPU golden 与驱动/字体环境绑定，
+   不跨 GPU/OS 移植）。用 `cargo run -p trel-bench --release -- --quick` 检查启动/运行时/HTML/
+   原生 mock 帧基线（见 [BENCHMARKS.md](BENCHMARKS.md)）。Windows CI 的 `native-render-windows`
+   作业在 `UPDATE_SNAPSHOTS=0` 下运行 headless mock-platform/交互驱动测试、软件快照 golden 校验、
+   契约测试与冒烟，不创建 GPU/真实窗口，不产生真实 GPU 帧或真实窗口像素结果；Linux CI 的
+   `native-render-linux-gpu` 作业在无显示服务器的 `ubuntu-latest` 上运行真实
+   `WgpuHeadlessRenderer` 截图/校验。本机验证边界：Linux/macOS 真实 GPU 捕获尚未在实现机或真实
+   GitHub Actions 上执行过，本地仅验证 Windows 测试/编译与 Linux 目标 `cargo check`；macOS
+   Metal 路径需主线程运行且未实测。
 
 ## 5. 已知限制与后续
 
@@ -295,9 +307,15 @@ assert!(is_supported(Role::Button));
 - 级联菜单最多 3 层；键盘可进入/离开子菜单并进行前缀 typeahead，但超过 3 层的级联不渲染；
   `[css]`/`[component.<key>]` 原生覆盖与远程/打包字体加载为 HTML/宿主边界。
 - `Map`/`WebView`/`Video`/`Canvas` 是安全占位，不做地图、嵌入网页、媒体播放或网络访问。
-- 无真实 GPU/离屏帧 PNG 截图流水线：GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`；
-  现有 `tests/snapshots/` golden 来自独立的确定性 CPU 软件回退光栅化器（`snapshot` 模块 +
+- 无 Windows 真实 GPU/离屏帧 PNG 截图流水线：GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`
+  （`gpu_snapshot` 在 Windows 返回明确错误，不伪造）；Linux（`WgpuHeadlessRenderer`，真实
+  `CosmicTextSystem`）与 macOS（`MetalHeadlessRenderer`，需主线程）已提供 feature `gpu-snapshot`
+  的真实 GPUI 无头 GPU 快照路径（`gpu_snapshot` 模块、`examples/gpu_snapshots.rs`、
+  `tests/gpu_snapshots.rs`、`tests/gpu_snapshots/`），Linux CI 作业 `native-render-linux-gpu`
+  以 lavapipe 运行，但尚未在实现机或真实 CI 上执行验证，macOS 路径未实测；初始
+  `tests/gpu_snapshots/` 未提交真实 PNG/hash（只有 README），首次 CI 生成 artifact 供审阅。
+  现有 `tests/snapshots/` golden 仍来自独立的确定性 CPU 软件回退光栅化器（`snapshot` 模块 +
   `examples/snapshots.rs`，代表性 Role 子集、固定 5x7 点阵/7x7 CJK 占位块、无阴影/渐变/SVG/
   虚拟滚动/动画），只用于主题 token 与布局/绘制意图的软件回归，不等同于真实窗口或 GPU 像素验证；
-  真实原生测试仍以纯逻辑与 mock-platform 布局/绘制/交互为主。
+  Windows 原生测试仍以纯逻辑与 mock-platform 布局/绘制/交互为主。
 - 其他缺口与推进顺序见 [NATIVE_RENDERER_GAP.md](NATIVE_RENDERER_GAP.md)。

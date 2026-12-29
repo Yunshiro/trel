@@ -2,8 +2,11 @@
 //!
 //! GPUI 0.3.0 does not expose a `PlatformHeadlessRenderer` for Windows, so the
 //! mock-platform tests in this crate cannot read back a GPU-rendered frame on
-//! every CI platform. This module provides a deterministic, CPU-only
-//! paint-list snapshot for a representative subset of native Trel roles:
+//! every CI platform. Linux (`wgpu`) and macOS (`Metal`) have real headless GPU
+//! capture in the feature-gated `gpu_snapshot` module (`gpu-snapshot` feature);
+//! this module remains the deterministic CPU-only fallback used on Windows and for
+//! font-independent regression fixtures. It provides a paint-list snapshot for
+//! a representative subset of native Trel roles:
 //!
 //! * [`render_paint_list`] walks a [`SemanticTree`] with resolved
 //!   [`RenderOptions`] theme tokens and produces an ordered list of

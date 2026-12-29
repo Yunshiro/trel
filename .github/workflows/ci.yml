@@ -79,6 +79,49 @@ jobs:
       - name: Headless native render smoke (bench binary, quick)
         run: cargo run -p trel-bench --locked -- --quick --only native
 
+  native-render-linux-gpu:
+    name: native render (linux, gpui headless gpu)
+    runs-on: ubuntu-latest
+    env:
+      RUST_BACKTRACE: "1"
+      UPDATE_GPU_SNAPSHOTS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install software Vulkan (lavapipe), EGL/GL, xkbcommon and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri \
+            libxkbcommon0 libfontconfig1 fonts-dejavu-core fonts-noto-cjk
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
+            echo "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
+          fi
+          echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
+      - name: Real GPUI headless GPU snapshots (Linux wgpu/lavapipe)
+        id: gpu
+        run: |
+          if [ -f crates/trel-render-gpui/tests/gpu_snapshots/manifest.txt ]; then
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked
+            cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked
+          else
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+            echo "No committed GPU goldens yet; generating real Linux headless captures for review."
+            cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked -- --update
+            cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked
+          fi
+      - name: Upload generated real GPU snapshot goldens (not yet committed)
+        if: steps.gpu.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: trel-gpu-snapshots-linux
+          path: crates/trel-render-gpui/tests/gpu_snapshots/
+      - name: Feature-enabled GPU snapshot library tests
+        run: cargo test -p trel-render-gpui --features gpu-snapshot --lib --locked
+
   docs:
     name: rustdoc
     runs-on: ubuntu-latest

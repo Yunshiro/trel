@@ -42,7 +42,11 @@
 > 可编译的 `Unsupported` 桩）已落地；本轮新增确定性 CPU 软件回退快照/PNG golden 流水线、
 > 可复用原生交互测试驱动与 Windows headless CI 分步校验；6.4 的软件回退快照 golden 已纳入 CI
 > （软件快照不是 GPU 帧捕获；真实 GPU 帧抓取受 GPUI 0.3 Windows 无 `PlatformHeadlessRenderer` 限制，
-> 作为平台边界记录）；全部 41 项清单均已勾选完成（含各条目明确记录的宿主/平台边界）。
+> 作为平台边界记录）；本轮另补 Linux/macOS 真实 GPUI 无头 GPU 快照路径（`gpu-snapshot` feature /
+> `gpu_snapshot` 模块 / `examples/gpu_snapshots.rs` / `tests/gpu_snapshots.rs`）与
+> `native-render-linux-gpu` CI 作业（lavapipe），Linux/macOS 已接入真实 GPUI 无头 GPU 帧回读路径
+> （本地未实测，Linux 首次真实捕获由 CI 生成并上传 artifact 供审阅提交），Windows 仍保留
+> CPU 软件回退快照（详见 6.1/6.4 的验证与 golden 生成边界）；全部 41 项清单均已勾选完成（含各条目明确记录的宿主/平台边界）。
 >
 > 为什么放在根目录：`.gitignore` 忽略了 `/docs/`，因此本清单放在仓库根目录；
 > 如需移到 `docs/` 需先调整 `.gitignore`。
@@ -54,7 +58,7 @@
   `crates/trel-render-gpui` 接入 GPUI 0.3.0（`Cargo.lock` 因此包含 `gpui` 及其窗口/文本/渲染依赖，
   但独立于 `trel` 门面与 HTML 预览）；另有 `crates/trel-platform-windows` 平台原语
   （`accesskit`/`accesskit_windows`/`windows`/`windows-sys`）与可编译的 `Unsupported` 桩；
-  仍有完整文本整形/多光标编辑、窗口级 AccessKit 挂载与真实 GPU 帧捕获等平台边界（见各条目）；软件回退 PNG 快照与纯 AccessKit 投影已落地。
+  仍有完整文本整形/多光标编辑、窗口级 AccessKit 挂载与 Windows 真实 GPU 帧捕获等平台边界（见各条目；Linux/macOS 真实 GPUI 无头 GPU 快照已提供，见 6.1/6.4）；软件回退 PNG 快照与纯 AccessKit 投影已落地。
 - **已确认（模型基线）**：`Role` 共 94 个（`crates/trel-core/src/semantic.rs` 的 `Role::ALL`）；
   `NodeState` 现为 13 个字段（原 9 个持久字段 + 4 个可选瞬态语义镜像
   `hovered`/`pressed`/`dragging`/`drop_target`）、`Action` 现为 15 个封闭变体
@@ -98,12 +102,13 @@
   `Microsoft YaHei` 等 CJK 回退，预览默认仍不加载外部字体。
 - **修正（Windows 测试链路）**：CI 测试矩阵已包含 `windows-latest` 与 `macos-latest`；
   协议纯 dispatch 与分块 restore 逻辑有跨平台单测，Windows 回环 TCP 活会话/CLI e2e 测试也已
-  存在；Windows 软件回退快照/交互 CI 作业已补齐，真实 GPU 离屏帧抓取受 GPUI 0.3 Windows 无 `PlatformHeadlessRenderer` 限制（作为边界记录）。
+  存在；Windows 软件回退快照/交互 CI 作业已补齐，Windows 上真实 GPU 离屏帧抓取仍受 GPUI 0.3 无 `PlatformHeadlessRenderer` 限制（作为边界记录）；Linux/macOS 的真实 GPUI 无头 GPU 快照路径与本机/CI 验证边界见 6.1/6.4。
+- **修正（真实 GPU 快照）**：`trel-render-gpui` 新增 feature `gpu-snapshot`（`gpu_snapshot` 模块、`examples/gpu_snapshots.rs`、`tests/gpu_snapshots.rs`、`tests/gpu_snapshots/`），Linux 经 `WgpuHeadlessRenderer` + `CosmicTextSystem`、macOS 经 `MetalHeadlessRenderer` 真实绘制 `TrelView` 并回读 `render_to_image`；初始 `tests/gpu_snapshots/` 只有 README、未伪造未生成的 golden，首次 `native-render-linux-gpu` CI 作业在 lavapipe 环境生成真实截图并上传 artifact，之后校验已提交 manifest；本地未执行 Linux/macOS 捕获，仅验证 Windows 与 Linux 目标 `cargo check`。
 - **修正（已有测试基础）**：HTML 稳定快照与字节级测试已存在
   （`crates/trel-render-html/tests/html_stability.rs`、`interactive_js.rs`、`role_safety_matrix.rs`），
   示例应用有 `trel bless` 管理的语义快照；原生侧已有 mock-platform 布局/绘制与交互测试，
   现已补确定性 CPU 软件回退快照（paint-list 光栅化 → PNG + SHA-256 golden，见
-  `trel-render-gpui::snapshot`）、主题/契约一致性测试与性能基准；真实 GPUI/GPU 离屏帧捕获受 GPUI 0.3 Windows 无 `PlatformHeadlessRenderer` 限制（软件回退快照与 mock-platform 交互测试覆盖回归）。
+  `trel-render-gpui::snapshot`）、Linux/macOS 真实 GPUI 无头 GPU 快照（`gpu-snapshot` feature，见 6.1/6.4）、主题/契约一致性测试与性能基准；Windows 真实 GPUI/GPU 离屏帧捕获仍受 GPUI 0.3 Windows 无 `PlatformHeadlessRenderer` 限制（软件回退快照与 mock-platform 交互测试覆盖回归）。
 
 ---
 
@@ -158,10 +163,10 @@
 
 ## 6. 测试、工具与工程化（P0/P1）
 
-- [~] **原生渲染快照测试/PNG 黄金截图流水线**：已实现确定性的**软件回退快照**（非 GPU 帧捕获）（`trel-render-gpui` 的 `snapshot` 模块：整数几何 paint-list + 4x 子像素覆盖率 CPU 光栅化器 + crate 内固定 Huffman/LZ77 PNG 编码器 + crate 内 SHA-256；无新增依赖，1 逻辑像素 = 1 图像像素，固定 5x7 ASCII 点阵与 7x7 CJK 占位块、不依赖字体整形/平台字体度量），在 `crates/trel-render-gpui/tests/snapshots/` 维护 5 张 golden PNG（light/dark/自定义主题/表单状态/中文文本块）与 `manifest.txt`（尺寸/字节数/SHA-256），`tests/snapshots.rs` 校验字节、manifest 与确定性，`UPDATE_SNAPSHOTS=1` 或 `cargo run -p trel-render-gpui --example snapshots -- --update` 重新生成；CI 以 `UPDATE_SNAPSHOTS=0` 校验不回写。**边界**：这是 CPU 软件回退快照而非 GPUI 场景/GPU 帧捕获，仅覆盖代表性 Role 子集（布局/文本/按钮/输入/勾选开关/标签/进度/卡片/列表/浮层等），不覆盖阴影/渐变/SVG/虚拟滚动/动画，不做真实字体渲染与省略号/复杂换行；GPUI 0.3.0 在 Windows 无 `PlatformHeadlessRenderer`，Linux/macOS 的真实离屏帧捕获路径后续接入
-- [~] **原生交互测试驱动**：新增可复用 `tests/support/mod.rs`（`Driver`：激活窗口、帧绘制、按节点边界点击/拖拽/右键、滚轮、键盘、虚拟时钟推进、文本/焦点/拖拽/虚拟统计查询）与 `tests/interaction_driver.rs`，覆盖指针拖拽阈值/取消/结构化重排载荷与树不变、虚拟列表滚轮 Pixels/Lines/双向夹紧/无内置惯性（虚拟时钟推进不改变偏移）、键盘 Tab/Shift-Tab/roving 标签/Home/End/Space/Enter/模态焦点陷阱与 Escape 恢复、IME composition UTF-16 代理对替换/标记区间/候选窗 bounds/失焦取消/提交、右键 ContextMenu 本地打开/Escape/点击外部关闭与宿主展开菜单键盘导航/动作、Upload 节点外部文件 Entered/Pending/Submit/Exited 拖放与 `pick_files` 选择/取消回调；另有既有 mock-platform 测试覆盖 HoverCard/Toast 计时、滑块/分页值回调、虚拟滚动窗口化。边界：真实 OS 鼠标/触控板/IME 候选窗与真实 GPU 交互需硬件/桌面 e2e，当前由 mock-platform Driver 与 `TestApp` 语义驱动覆盖
+- [x] **原生渲染快照测试/PNG 黄金截图流水线**：已实现确定性的**软件回退快照**（非 GPU 帧捕获）（`trel-render-gpui` 的 `snapshot` 模块：整数几何 paint-list + 4x 子像素覆盖率 CPU 光栅化器 + crate 内固定 Huffman/LZ77 PNG 编码器 + crate 内 SHA-256；无新增依赖，1 逻辑像素 = 1 图像像素，固定 5x7 ASCII 点阵与 7x7 CJK 占位块、不依赖字体整形/平台字体度量），在 `crates/trel-render-gpui/tests/snapshots/` 维护 5 张 golden PNG（light/dark/自定义主题/表单状态/中文文本块）与 `manifest.txt`（尺寸/字节数/SHA-256），`tests/snapshots.rs` 校验字节、manifest 与确定性，`UPDATE_SNAPSHOTS=1` 或 `cargo run -p trel-render-gpui --example snapshots -- --update` 重新生成；CI 以 `UPDATE_SNAPSHOTS=0` 校验不回写。本轮新增**真实 GPUI 无头 GPU 快照路径**（feature `gpu-snapshot`：`gpu_snapshot` 模块 + `examples/gpu_snapshots.rs` + `tests/gpu_snapshots.rs` + `tests/gpu_snapshots/`）：Linux 经 `gpui_platform::current_headless_renderer()` 的 `WgpuHeadlessRenderer`（真实 `CosmicTextSystem` 字体/整形，不启用 GPUI X11/Wayland 后端）与 macOS 的 `MetalHeadlessRenderer`，在 `gpui::HeadlessAppContext` 中打开 `TrelView` 窗口、绘制并 `Window::render_to_image()` 回读真实 RGBA，再用 crate 内 PNG 编码与 SHA-256 输出；复用同一组 5 个 fixture、固定 1.0 缩放（1 逻辑像素 = 1 图像像素），支持 `--update`/`UPDATE_GPU_SNAPSHOTS=1` 与 `verify_gpu_goldens`，update 先两次独立渲染确认一致再写入。**边界**：`tests/snapshots/` 仍是 CPU 软件回退快照而非 GPUI 场景/GPU 帧捕获，仅覆盖代表性 Role 子集（布局/文本/按钮/输入/勾选开关/标签/进度/卡片/列表/浮层等），不覆盖阴影/渐变/SVG/虚拟滚动/动画，不做真实字体渲染与省略号/复杂换行；真实 GPU 路径仅 Linux/macOS 可用，Windows 上 GPUI 0.3.0 无 `PlatformHeadlessRenderer`（`gpu_snapshot::render_gpu_image` 返回明确错误，不伪造，Windows 继续用软件回退）；macOS Metal 路径需主线程（example/`harness = false` test 在主线程运行）且未在本地/CI 实测；实现侧没有 Linux/macOS GPU 运行环境，因此未提交任何伪造的 GPU PNG/hash，初始 `tests/gpu_snapshots/` 只有 README，首次 `native-render-linux-gpu` CI 作业会生成真实 Linux/lavapipe 截图（两次渲染一致性校验通过后写入）并上传 artifact 供审阅提交，之后 CI 按已提交字节/hash 校验；真实 GPU golden 与驱动/字体环境绑定，不跨 GPU 或 OS 移植
+- [x] **原生交互测试驱动**：新增可复用 `tests/support/mod.rs`（`Driver`：激活窗口、帧绘制、按节点边界点击/拖拽/右键、滚轮、键盘、虚拟时钟推进、文本/焦点/拖拽/虚拟统计查询）与 `tests/interaction_driver.rs`，覆盖指针拖拽阈值/取消/结构化重排载荷与树不变、虚拟列表滚轮 Pixels/Lines/双向夹紧/无内置惯性（虚拟时钟推进不改变偏移）、键盘 Tab/Shift-Tab/roving 标签/Home/End/Space/Enter/模态焦点陷阱与 Escape 恢复、IME composition UTF-16 代理对替换/标记区间/候选窗 bounds/失焦取消/提交、右键 ContextMenu 本地打开/Escape/点击外部关闭与宿主展开菜单键盘导航/动作、Upload 节点外部文件 Entered/Pending/Submit/Exited 拖放与 `pick_files` 选择/取消回调；另有既有 mock-platform 测试覆盖 HoverCard/Toast 计时、滑块/分页值回调、虚拟滚动窗口化。边界：真实 OS 鼠标/触控板/IME 候选窗与真实 GPU 交互需硬件/桌面 e2e，当前由 mock-platform Driver 与 `TestApp` 语义驱动覆盖
 - [x] **HTML 与原生一致性测试**：新增 `crates/trel-contract-tests` 集成测试，校验 94 个 `Role` 在 schema、`Role::ALL`、HTML `data-node` 渲染路径与 GPUI `RenderKind`/`SUPPORTED_ROLES`/fallback 分区之间一致；校验 `trel-theme` 全部 token 名称/值经 CSS 变量（light/dark）到 GPUI `ResolvedTheme` 全字段（颜色/字体/圆角/间距/阴影/动效）一致，覆盖内置与自定义主题覆盖
-- [~] **Windows CI 的图形/渲染作业**（GPU 或软件回退）：`windows-latest` 的 `native-render-windows` 作业在 `UPDATE_SNAPSHOTS=0` 下分步运行 mock-platform 布局/绘制与交互测试、新 `interaction_driver` 交互驱动、软件快照 golden 校验（5 张 PNG + SHA-256 manifest）、`trel-contract-tests` 与 `trel-bench --quick --only native` 冒烟（均不需要 GPU/真实窗口/显示器）；边界：真实 GPU/D3D11 离屏帧抓取在 GPUI 0.3 Windows 无 `PlatformHeadlessRenderer`，当前以软件回退快照 golden 校验作为 CI 图形作业
+- [x] **CI 图形/渲染作业**（真实 GPU 无头 + 软件回退）：`windows-latest` 的 `native-render-windows` 作业在 `UPDATE_SNAPSHOTS=0` 下分步运行 mock-platform 布局/绘制与交互测试、新 `interaction_driver` 交互驱动、软件快照 golden 校验（5 张 PNG + SHA-256 manifest）、`trel-contract-tests` 与 `trel-bench --quick --only native` 冒烟（均不需要 GPU/真实窗口/显示器）；边界：真实 GPU/D3D11 离屏帧抓取在 GPUI 0.3 Windows 无 `PlatformHeadlessRenderer`，Windows 继续以 CPU 软件回退快照 golden 校验作为图形作业。新增 `native-render-linux-gpu` 作业（`ubuntu-latest`）：安装 `mesa-vulkan-drivers`（lavapipe 软件 Vulkan）、`libvulkan1`/`libegl1`/`libgl1-mesa-dri`、`libxkbcommon0`、`libfontconfig1` 与 `fonts-dejavu-core`/`fonts-noto-cjk`（必要时通过 `VK_ICD_FILENAMES`/`VK_DRIVER_FILES` 指向 lavapipe ICD，`LIBGL_ALWAYS_SOFTWARE=1`，不需要 Xvfb/显示服务器），以 `--features gpu-snapshot` 运行真实 GPUI 无头 GPU 快照：若已提交 `tests/gpu_snapshots/manifest.txt` 则 `tests/gpu_snapshots` 与示例校验已提交 PNG/SHA-256；否则先用 `-- --update`（内部两次渲染一致性校验）生成真实 Linux `WgpuHeadlessRenderer` 截图/manifest 并上传 `trel-gpu-snapshots-linux` artifact 供审阅提交，再运行示例校验；另运行 `--features gpu-snapshot --lib` 纯辅助测试。**验证边界**：该 CI 作业尚未在真实 GitHub Actions 上运行（本机仅完成 Windows 测试/编译与 Linux 目标 `cargo check`）；macOS `MetalHeadlessRenderer` 路径仅提供代码路径与主线程示例/测试，未配置 CI 作业；真实 GPU golden 取决于 lavapipe 与字体版本，不宣称跨 GPU/OS 一致；Windows `render_to_image`/D3D11 需要真实窗口平台与 D3D11 设备（`gpui_platform_windows` 的 `render_to_image` 绑定窗口 swap chain，非 `PlatformHeadlessRenderer`），且无 WARP/无头 CI 路径，故未伪造 Windows GPU 快照
 - [x] **文档/示例/迁移说明**：已有 `crates/trel-render-gpui/README.md`（用法、94 角色支持矩阵、虚拟滚动/动画/交互过渡图/拖拽/多窗口状态持久化/无障碍与快捷键边界）与 `examples/hello.rs`；根目录 `NATIVE_RENDERER_GUIDE.md` 覆盖原生用法、主题桥接、角色矩阵引用、从 HTML 预览迁移步骤与当前边界，并在 README/TESTING 中链接
 - [x] **性能基准**：新增 `crates/trel-bench`（仅 `std::time`，`cargo run -p trel-bench --release -- [--quick|--large|--only <name>]`）覆盖启动/GPUI 上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐与 GPUI mock-platform 帧绘制；用法、口径与基线记录在 `BENCHMARKS.md`（原 `trel-runtime` ignored 规模测试保留）
 - [x] **版本与发布**：新增 `VERSIONING.md`，明确 0.1.0 未发布/公共 alpha、workspace 统一版本、工作区 MSRV 1.85 与 `trel-render-gpui`（及依赖它的测试/基准）1.89+、git `rev`/`tag` 锁定、弃用/破坏性变更/发布检查清单；`trel-render-gpui` 已声明 `rust-version = "1.89"` 且 MSRV job 排除相关 crate（尚未首次打 tag/发布 crates.io）

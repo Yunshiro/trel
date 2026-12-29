@@ -12,6 +12,17 @@ description = "Render Trel semantic trees in native windows with GPUI."
 keywords = ["ui", "gpui", "renderer", "native", "semantic"]
 categories = ["gui"]
 
+[features]
+# Real GPUI headless GPU snapshots (`gpu_snapshot` module, `gpu_snapshots`
+# example/test). GPUI 0.3.0 gates `HeadlessAppContext`,
+# `PlatformHeadlessRenderer` and `gpui_platform::current_headless_renderer`
+# behind its `test-support` feature; Windows still has no headless renderer.
+gpu-snapshot = [
+    "gpui/test-support",
+    "gpui_platform/test-support",
+    "dep:gpui_renderer_wgpu",
+]
+
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
@@ -24,8 +35,24 @@ trel-render-html.workspace = true
 trel-platform-windows.workspace = true
 unicode-segmentation.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Real cosmic-text shaping for the headless Linux snapshot path without
+# enabling GPUI's optional X11/Wayland display backends.
+gpui_renderer_wgpu = { version = "=0.3.0", optional = true }
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[[example]]
+name = "gpu_snapshots"
+path = "examples/gpu_snapshots.rs"
+required-features = ["gpu-snapshot"]
+
+[[test]]
+name = "gpu_snapshots"
+path = "tests/gpu_snapshots.rs"
+harness = false
+required-features = ["gpu-snapshot"]
 
 [lints]
 workspace = true

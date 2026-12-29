@@ -46,6 +46,8 @@ pub mod components;
 pub mod drag;
 pub mod files;
 pub mod focus;
+#[cfg(feature = "gpu-snapshot")]
+pub mod gpu_snapshot;
 pub mod icons;
 pub mod interaction;
 pub mod layout;

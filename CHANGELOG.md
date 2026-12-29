@@ -5,6 +5,35 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Real GPUI headless GPU snapshots (`NATIVE_RENDERER_GAP.md` 6.1/6.4):
+  `trel-render-gpui` adds additive feature `gpu-snapshot` and `gpu_snapshot` module:
+  `render_gpu_image`/`render_gpu_fixture`/`render_gpu_fixtures`/`update_gpu_goldens`/
+  `verify_gpu_goldens` render the real `TrelView` element tree through
+  `gpui::HeadlessAppContext` and read back `Window::render_to_image()` from
+  `gpui_platform::current_headless_renderer()` — Linux `WgpuHeadlessRenderer` with a
+  real `gpui_renderer_wgpu::CosmicTextSystem` (no display server/X11/Wayland features),
+  macOS `MetalHeadlessRenderer` with the platform text system (main thread required) —
+  then encode with the existing deterministic in-crate PNG/SHA-256 helpers (1x device
+  scale). Added `examples/gpu_snapshots.rs`, `harness = false` `tests/gpu_snapshots.rs`
+  (main-thread entry, visual invariants: dimensions/non-flat/light-dark-custom
+  differences/cross-run determinism; skips on Windows), `tests/gpu_snapshots/README.md`
+  and `--update`/`UPDATE_GPU_SNAPSHOTS=1` determinism-checked golden update plus
+  byte-exact verification mode. Windows GPUI 0.3.0 has no `PlatformHeadlessRenderer`, so
+  `render_gpu_image` returns an explicit error there and the existing CPU software
+  fallback remains; no Windows GPU output is faked. Added CI job
+  `native-render-linux-gpu` (`ubuntu-latest` + Mesa lavapipe software Vulkan, EGL/GL,
+  libxkbcommon, DejaVu/Noto CJK fonts) running the real headless snapshot test/example:
+  verifies committed `tests/gpu_snapshots/manifest.txt` when present, otherwise
+  generates the first real Linux capture set with `-- --update` and uploads it as the
+  `trel-gpu-snapshots-linux` artifact for review/commit. Because no Linux/macOS GPU
+  environment was available while implementing this on Windows, no GPU PNG/hash is
+  committed yet (initial directory carries only README); the CI job and macOS branch
+  are not yet verified on real CI, and Linux was only cross-checked with
+  `cargo check --target x86_64-unknown-linux-gnu --features gpu-snapshot`. Updated
+  `Cargo.lock` dependency edges for the feature (`gpui_platform/test-support` and the
+  Linux-only optional `gpui_renderer_wgpu` direct dependency) and refreshed
+  README/TESTING/NATIVE_RENDERER_GUIDE/GAP docs. Real GPU goldens are environment-bound
+  (driver/fonts) and not portable across GPUs or OSes.
 - Final GPUI adjacent-gap completion (`NATIVE_RENDERER_GAP.md` 1.2/1.4/1.8/2.4/2.5/2.7/2.8/3.1/3.4):
   `trel-render-gpui` adds `DragDropEvent::to_payload`/`to_payload_with_coordinates`/
   `to_host_event`/`action_arg` bridges to `trel_core::DragPayload`, `HostEvent::Drag` and

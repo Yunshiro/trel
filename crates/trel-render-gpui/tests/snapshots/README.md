@@ -13,7 +13,10 @@ the Windows headless CI job cannot read back GPU-rendered pixels. Instead,
 `render_paint_list` walks a semantic tree with the resolved Trel theme tokens
 and produces an integer-coordinate paint list, which the in-crate rasterizer
 renders and encodes as PNG with an in-crate deflate/PNG/SHA-256
-implementation. No image or compression dependency is added.
+implementation. No image or compression dependency is added. On Linux (wgpu)
+and macOS (Metal), real GPUI headless GPU captures live separately under
+`tests/gpu_snapshots/` and the `gpu-snapshot` feature (`src/gpu_snapshot.rs`);
+they do not use this software rasterizer.
 
 The pipeline covers a representative subset of roles (layout containers,
 text/heading, button, inputs, checkbox/radio/switch, tag/badge, avatar,
