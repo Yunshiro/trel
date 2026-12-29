@@ -11,7 +11,9 @@
 > 进展（2026-12-29，HEAD 见提交历史）：T0 原生 GPUI 骨架（32 角色、主题桥接、
 > mock-platform 测试）、Windows 回环 TCP 会话传输、RichText 结构化 Markdown 模型、
 > `trel-core` 瞬态交互状态/Action 扩展与 `CompiledProps` typed/compiled props 层
-> （3.1）、HTML/native 共享契约一致性测试、Windows headless mock-platform CI 作业、
+> （3.1）、运行时可配置轻量历史（`SessionConfig`）、宿主事件批处理
+> （`Session::signal_batch`）与共享/缓存树契约（`App::view_shared`/`tree_arc`）、
+> HTML/native 共享契约一致性测试、Windows headless mock-platform CI 作业、
 > `trel-bench` 基准套件（含基线）、原生渲染器使用/迁移指南与 0.x 版本兼容策略已落地；
 > 6.4 的真实 GPU/软件光栅像素渲染仍缺；其余条目仍在推进。
 >
@@ -40,11 +42,14 @@
   `Array.sort` 只是脚本内部使用。另：Role 名是 `TabList` + `Tab`（没有 `Tabs`），`List` 不重复；
   现有 Role 还包括 `Table`/`Cell`/`ColumnHeader`/`Radio`/`Search`/`Slider`/`Popover`/`HoverCard` 等。
 - **修正（已有外部事件入口）**：运行时已有 `Session::signal`、`HostEvent::Signal`、
-  `Effect::Signal`（同命令链回灌，单条命令最多 64 跳）、RPC `signal` 与 CLI `trel signal`。
-  缺的是异步 effect、后台任务与外部事件队列，不是完全没有外部事件入口。
+  `Effect::Signal`（同命令链回灌，单条命令最多 64 跳）、RPC `signal` 与 CLI `trel signal`，
+  以及 `Session::signal_batch` / RPC `signal_batch`（1..=256 条批量单次提交）。异步 I/O 与
+  后台任务按约定由宿主提供，运行时仍是同步确定性状态机。
 - **修正（热路径已有部分优化）**：快照使用 `Arc<SemanticTree>` 共享、逐字段节点 diff、
-  流式 hash/令牌估算，信号回滚快照仅在发出 `Effect::Signal` 时采集；但每次 transition 仍全量
-  调用 `App::snapshot/view/state`，且没有轻量模式开关。
+  流式 hash/令牌估算与可配置轻量历史（`SessionConfig`；可禁用快照历史/日志/undo），信号
+  回滚快照仅在发出 `Effect::Signal` 时采集，`App::view_shared` 可复用缓存树并在同一 `Arc`
+  时跳过整树 diff；但默认每次 transition 仍全量调用 `App::snapshot/state`（及无缓存时的
+  `view`），通用增量树构建尚未实现。
 - **修正（字体现状）**：`trel-theme` 的 `font` token 只是 CSS 回退栈
   （`'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif` /
   mono 栈），仓库内没有任何 `.woff/.woff2/.ttf/.otf` 文件，回退栈也不含微软雅黑；
@@ -88,14 +93,14 @@
 - [x] **交互状态补全**：`NodeState` 在原有 9 个持久字段外新增 `hovered`/`pressed`/`dragging`/`drop_target` 四个可选瞬态语义镜像（`#[serde(default, skip_serializing_if = "is_false")]`，默认 `false`，旧 JSON 兼容；`StateField` 扩充到 13 个并按角色 schema 声明，如 Row/ListItem/Card 支持 `dragging`/`drop_target`、Upload 支持 `drop_target`、Scrollbar/Slider 支持 `dragging`）。约定：宿主/测试/Agent 需要断言或驱动瞬态时显式写入语义树（参与 schema 校验与 JSON 序列化）；渲染器纯视觉 hover/press 反馈可保留为本地状态（CSS `:hover`/`:active`、GPUI hover 样式）不回写树；当前 HTML/GPUI 渲染器尚未消费这些字段
 - [~] **事件与 Action 扩展**：`Action` 仍是封闭 `Copy` 枚举（保持旧 9 个变体名、顺序与单字符串参数协议），已新增 `Hover`/`Resize`/`Scroll`/`Close`/`WindowEvent`/`ComposeText` 到 15 个变体，更新 `as_str`/`parse`/`ALL`/`needs_arg`、角色 schema action 列表、`trel catalog actions`/`trel explain input/missing-arg`/内嵌文档，并新增核心模型测试；核心只校验动作种类与参数存在，HTML 预览只为已实现交互输出 JS hook。**仍未完成**：结构化多参数拖拽载荷（`Drag` 继续使用单字符串载荷，源/目标/落点索引等字段留待后续设计）与宿主窗口事件/异步事件队列（`HostEvent` 仍只有 `TimerFired`/`Signal`，未引入异步运行时；`Action::WindowEvent` 只是语义动作，不等同于宿主事件入口）
 - [~] **富文本/聊天内容模型**：已新增公开结构化 Markdown 模型（`trel_render_html::markdown`：标题 1–6、嵌套有序/无序列表、引用、围栏代码块 + 复制按钮、对齐表格、分隔线、强调/粗体/删除线/行内代码/安全链接，容错未闭合流式输入）；仍缺代码语法高亮、增量块 delta、原生端消费、聊天「推理折叠 / 工具调用折叠 / 文件补丁」块与相应 Role/子节点协议
-- [~] **列表项的稳定 key 与增量更新契约**：`Node.id` 与运行时 diff 已有，但 `App::view()` 每次返回完整 `SemanticTree`；流式更新时如何按 node id 精准更新局部 entity，而不是每次整棵树重建
-- [~] **视图性能模型**：`Node` 每次 `view()` 都会整树重建（`label/value/description` 都是 `String`）；运行时已有 `Arc` 树快照、逐字段 diff 与流式 hash/令牌估算，但长会话几千条消息 + token 级流式更新所需的局部化构建/增量视图仍缺
+- [~] **列表项的稳定 key 与增量更新契约**：`Node.id` 与运行时 diff 已有；新增可选 `App::view_shared() -> Option<Arc<SemanticTree>>` 共享/缓存树契约与 `Session::tree_arc()` / `tree_at_arc()`（复用同一 `Arc` 可跳过整树 diff），但默认仍由 `App::view()` 返回完整 `SemanticTree`，尚无按 node id 局部 patch/增量实体更新协议
+- [~] **视图性能模型**：`Node` 默认 `view()` 仍整树重建（`label/value/description` 都是 `String`）；运行时已有 `Arc` 树快照、逐字段 diff、流式 hash/令牌估算、可选 `view_shared` 缓存复用、`SessionConfig` 轻量历史与 `signal_batch` 合并提交，但长会话几千条消息 + token 级流式更新所需的局部化构建/通用增量视图仍缺（当前安全子集是应用自管缓存树 + 运行时共享 `Arc`）
 
 ## 4. 运行时/异步集成（P1，若只用 Trel 当视图层可绕过）
 
-- [~] **异步与外部事件入口**：`Effect` 只有 Notify/Timer/Signal（`HostEvent` 只有 TimerFired/Signal），`App` 是同步纯状态机；已有 `Session::signal` / RPC `signal` / `trel signal` 与 `Effect::Signal` 同步回灌，但缺真正的异步 effect / 外部事件队列/后台任务，或明确约定「Trel 只管视图和同步交互，异步状态由宿主提供」
-- [ ] **流式 delta 的更新节流与批处理**：token 级事件不能每条都跑一次完整状态转移 + 快照 + 日志
-- [~] **撤销/检查点/日志开销**：已有 `Arc` 共享、逐字段 diff、`checkpoint --compact`（省略旧树快照）与有界历史（undo/redo 64、日志 10,000、树快照 256），但热路径仍全量 `snapshot/view/state`，缺可配置的轻量模式
+- [x] **异步与外部事件入口**：`Effect` 仍只有 Notify/Timer/Signal（`HostEvent` 只有 TimerFired/Signal），`App` 是同步纯状态机；除 `Session::signal` / RPC `signal` / `trel signal` 与 `Effect::Signal` 同步回灌外，运行契约已明确为「Trel 只管视图与同步交互，异步状态由宿主提供」：宿主持有异步 I/O/后台任务，通过 `Session::signal_batch`（及 `signal`）把外部结果注入确定性会话，不内置异步 effect 或后台任务队列
+- [x] **流式 delta 的更新节流与批处理**：`Session::signal_batch(events)`（`SignalEvent`，1..=256 条/批，RPC `signal_batch`）按序交付宿主事件，整批只做一次 rev/`view()`/树 diff/快照/state hash 提交并记录单条 `CommandRecord::SignalBatch`；反馈信号整批合计上限 64 跳，失败原子回滚，单条 `signal` 语义不变。节流窗口与合批时机由宿主决定（确定性虚拟时钟下不引入自动定时节流）；token 级流式更新可通过该 API 把多条 delta 合并为单次提交
+- [~] **撤销/检查点/日志开销**：已有 `Arc` 共享、逐字段 diff、`checkpoint --compact`（省略旧树快照）与有界历史（默认 undo/redo 64、日志 10,000、树快照 256）；新增 `SessionConfig` 可配置/禁用快照历史、日志与 undo/redo（`lightweight` 预设 + 默认兼容，检查点按配置校验/裁剪），`observe(None)` 改用每步缓存树 delta 不依赖历史快照，信号回滚快照仅在发出 `Effect::Signal` 时采集，`view_shared` 复用同一 `Arc` 时跳过整树 diff；但默认每步仍全量 `App::snapshot`/`state` hash，未缓存时仍整树 `view`/diff，通用增量树构建仍未完成
 - [ ] **存储**：`app.store` 只有 memory，没有 SQLite；生成器只支持单 table 屏 + 单 form 对话框，eros 不会用生成器，但作为通用库这部分仍是缺口（可低优先级）
 
 ## 5. Windows 与平台集成（P0 / P1，eros 是 Windows 优先）

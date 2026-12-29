@@ -12,9 +12,9 @@ pub use app::{App, AppInit};
 pub use rng::{Ctx, Principal, Rng};
 pub use session::{
     load_checkpoint, CheckpointFrame, CheckpointSnapshot, CommandRecord, EffectRecord, LogEntry,
-    NodeCheck, OpReport, Session, SessionCheckpoint, TimerEntry, TreeQuery, WaitReport,
-    MAX_LOG_ENTRIES, MAX_SIGNAL_HOPS, MAX_SIGNAL_NAME_LEN, MAX_SNAPSHOT_HISTORY, MAX_UNDO_ENTRIES,
-    SESSION_CHECKPOINT_VERSION,
+    NodeCheck, OpReport, Session, SessionCheckpoint, SessionConfig, SignalEvent, TimerEntry,
+    TreeQuery, WaitReport, MAX_LOG_ENTRIES, MAX_SIGNAL_BATCH, MAX_SIGNAL_HOPS, MAX_SIGNAL_NAME_LEN,
+    MAX_SNAPSHOT_HISTORY, MAX_UNDO_ENTRIES, SESSION_CHECKPOINT_VERSION,
 };
 
 // Re-export the core types most generated code touches through the runtime prelude.

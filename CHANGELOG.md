@@ -43,6 +43,41 @@ All notable changes to this project are documented in this file.
   emit handlers for unimplemented actions; `HostEvent`/async event delivery is
   unchanged. Added `crates/trel-core/tests/model_extensions.rs` for backward
   compatibility, round-trips, builder helpers and schema validation.
+- Configurable runtime history: `SessionConfig` (`default()` keeps the
+  historical 256 tree snapshots / 10,000 log entries / 64 undo-redo frames;
+  `lightweight()` uses 8 / 256 / 16) with builder methods
+  `snapshot_history`/`log_capacity`/`undo_depth` and
+  `without_history()`/`without_log()`/`without_undo()`. Added
+  `Session::launch_with_config`, `launch_as_with_config`,
+  `launch_with_principal_and_config`,
+  `from_checkpoint_with_principal_and_config`, `TestApp::new_with_config` /
+  `from_checkpoint_with_config` and `Session::config()` (clamped to global
+  ceilings). `observe(None)` now uses a cached per-step tree delta independent
+  of retained snapshots; checkpoint validation checks history against the
+  checkpoint's own limits and trims it to the receiving session's bounds while
+  preserving identity/taint safety. `Session::from_checkpoint`-family and
+  `SessionConfig` checkpoints stay byte-compatible for default configs;
+  `trel run --headless --detach --profile light` (and session binary
+  `--profile light` / `--light`) selects the lightweight preset.
+- Batched host signals: `Session::signal_batch(events)` / `SignalEvent` /
+  `MAX_SIGNAL_BATCH = 256` and RPC `signal_batch { events }` apply 1..=256
+  external events in order with one revision, one `view()`, one tree diff,
+  snapshot and state hash commit, and optionally one
+  `CommandRecord::SignalBatch` log entry (`{"applied": N}`). Feedback signals
+  are delivered in order with a combined 64-hop batch cap; handler errors,
+  invalid emitted signal names and loops roll back app state, RNG, timers,
+  counters, revision, tree, snapshots, log and state hash atomically. Merged
+  domain deltas follow signal-chain rules (object deltas only, arrays append,
+  later values override, reserved `added`/`removed`/`changed` protected) and
+  batches are non-undoable and preserve redo. Existing single-signal semantics
+  are unchanged.
+- Shared/incremental view contract: `App::view_shared() -> Option<Arc<SemanticTree>>`
+  lets apps reuse or incrementally cache semantic trees without rebuilding via
+  `view()`; `Session::tree_arc()` / `tree_at_arc()` expose cheap shared handles
+  and runtime diffs skip traversal when the same `Arc` is reused. Default
+  `App::view()` behavior is unchanged. Added config/batch/checkpoint/tamper and
+  deterministic view-call-count scale tests (`runtime_config_tests.rs`,
+  `runtime_batch_tests.rs`, extended `runtime_perf.rs` benchmarks).
 - Structured RichText Markdown: public `trel_render_html::markdown` model
   (`MarkdownDocument`, `Block`, `Inline`, list/table/alignment types) with
   `MarkdownDocument::parse` / `render_html`, `render_markdown_html` and

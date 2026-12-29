@@ -31,6 +31,8 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | 主题解析模糊 | `crates/trel-theme/tests/theme_fuzz.rs` | 随机/畸形 TOML 与结构化 token/扩展段（`[css]`/`[dark.css]`/`[component.*]`/`[dark.component.*]`/`[dark.*]`）文档不 panic；接受主题的全部输出 API（`:root`/暗色/媒体查询/scoped/组件 CSS）不得注入声明、未闭合引号括号或资源加载函数；失败结果诊断非空；另含合法扩展段输出与分隔符回归测试 |
 | 规格解析模糊 | `crates/trel-spec/tests/spec_fuzz.rs` | `parse_str` 随机/变异 TOML 不 panic、诊断结构完整、`FieldType`/theme 路径边界 |
 | 运行时状态机不变量 | `crates/trel-runtime/tests/runtime_invariants.rs` | 随机操作序列下 rev 单调、日志/快照上限、state hash 可复现、失败操作不可观测、undo/timer/taint 恢复、权限+taint 组合、`observe` 与 `tree_diff` 一致、同脚本重放一致 |
+| 运行时轻量配置与视图复用 | `crates/trel-runtime/tests/runtime_config_tests.rs` | `SessionConfig` 默认与历史行为一致、`lightweight`、构造器、超界夹紧与检查点 `config` 校验/裁剪；`snapshot_history`/`log_capacity`/`undo_depth` 为 0 或小值时的 observe/undo/redo/taint/principal 安全语义；`App::view_shared` 缓存复用与共享 `Arc` 树 diff 跳过 |
+| 运行时事件批处理 | `crates/trel-runtime/tests/runtime_batch_tests.rs` | `Session::signal_batch` 顺序交付、单次 rev/log/snapshot 提交、timer/effect id、domain delta 合并与保留树键、空/超界/非法输入、错误/回环/非法信号原子回滚、RNG/taint/redo/principal 语义、确定性重放与检查点往返、伪造批处理日志拒绝；`trel-proto` 同步覆盖 RPC 与 `--profile` 参数 |
 | 解析器/校验器模糊 | `crates/trel-runtime/tests/parser_fuzz.rs` | 状态查询词法/解析、JSON Schema `validate_with_defaults` 随机输入不 panic 与边界/默认值 |
 | 全角色 HTML 安全矩阵 | `crates/trel-render-html/tests/role_safety_matrix.rs` | 94 个 Role 的恶意文本/属性转义、`data-node` 覆盖、ARIA/语义标记、URL allowlist 回退（image/avatar/web_view/video/rich_text link）、重复节点 id/label、gallery 树全角色可渲染 |
 | HTML 稳定性 | `crates/trel-render-html/tests/html_stability.rs` | 关键组件树的确定性、语义/ARIA 断言、节点 id 列表与结构摘要（非全页字节快照）；渲染器布局/表格/输入热路径使用 `CompiledProps` 后保持既有字节级输出与宽容钳制行为 |
@@ -42,7 +44,7 @@ CI 还会在 Ubuntu、macOS、Windows 上运行测试矩阵，并单独执行 MS
 | 会话传输与 CLI 会话 e2e | `crates/trel-proto/tests/transport_roundtrip.rs`、`crates/trel-cli/tests/session_e2e.rs` | 跨平台（含 Windows 回环 TCP）真实会话服务器连接发现与清理、token 鉴权、`describe`/`invoke`/`observe`/`signal`/`checkpoint`/`restore`（含分块）/`undo`/`redo`/shutdown，以及 CLI 子进程的会话命令、`preview --serve` 安全头/token 拒绝与 `trel stop` pid 兜底终止 |
 | 预览安全纯函数 | `crates/trel-cli/src/main.rs` 内 `preview_security_tests` | 跨平台（含 Windows）验证 `Host`/`Origin`/token 常量时间比较、HTML 转义、HTTP 请求头解析、`Content-Type` 与 `Content-Length` 边界 |
 | 示例应用 | `examples/tasks/tests/` | 手写流程、生成测试与语义快照、HTML 预览断言 |
-| 性能与规模 | `crates/trel-runtime/tests/runtime_perf.rs`、`crates/trel-bench` | 大树 diff/observe/undo 正确性；`runtime_perf` 的忽略基准用 `cargo test -p trel-runtime --test runtime_perf -- --ignored --nocapture` 手动运行；`trel-bench` 覆盖启动/GPUI 上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐与 GPUI mock-platform 帧绘制（`cargo run -p trel-bench --release -- --quick`），口径与基线见 `BENCHMARKS.md` |
+| 性能与规模 | `crates/trel-runtime/tests/runtime_perf.rs`、`crates/trel-bench` | 大树 diff/observe/undo 正确性；非忽略测试用 `view_calls` 计数证明批处理相对逐条 `signal` 只做一次整树提交，以及轻量配置裁剪历史；`runtime_perf` 的忽略基准用 `cargo test -p trel-runtime --test runtime_perf -- --ignored --nocapture` 手动运行；`trel-bench` 覆盖启动/GPUI 上下文创建、运行时转移与流式批次吞吐、大列表 diff/observe、HTML 渲染吞吐与 GPUI mock-platform 帧绘制（`cargo run -p trel-bench --release -- --quick`），口径与基线见 `BENCHMARKS.md` |
 
 ## 单独运行
 
@@ -54,6 +56,7 @@ cargo test -p trel-contract-tests --locked
 cargo run -p trel-bench --release -- --quick
 cargo test -p trel-cli --test cli_e2e --locked
 cargo test -p trel-runtime --test runtime_invariants --locked
+cargo test -p trel-runtime --test runtime_config_tests --test runtime_batch_tests --locked
 cargo test -p trel-spec --test spec_fuzz --locked
 cargo test -p trel-theme --test theme_fuzz --locked
 cargo test -p trel-core --test schema_consistency --test id_boundaries --test model_extensions --test compiled_props --locked

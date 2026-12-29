@@ -380,10 +380,13 @@ pub fn cmd_run(
     detach: bool,
     seed: u64,
     timeout_secs: u64,
+    profile: &str,
     pretty: bool,
 ) -> i32 {
     if !headless || !detach {
-        eprintln!("error: the MVP supports `trel run --headless --detach [--seed N]` only");
+        eprintln!(
+            "error: the MVP supports `trel run --headless --detach [--seed N] [--profile standard|light]` only"
+        );
         return 2;
     }
     let spec = match trel_spec::load(&project.join("app.toml")) {
@@ -453,6 +456,8 @@ pub fn cmd_run(
         .arg(&token)
         .arg("--seed")
         .arg(seed.to_string())
+        .arg("--profile")
+        .arg(profile)
         .current_dir(project)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
@@ -504,6 +509,7 @@ pub fn cmd_run(
         "token": token,
         "seed": seed,
         "bin": bin,
+        "profile": profile,
     });
     let desc_path = descriptor_path(project);
     let write_result = (|| -> std::io::Result<()> {
@@ -539,6 +545,7 @@ pub fn cmd_run(
             "pid": descriptor["pid"],
             "socket": socket_str,
             "seed": seed,
+            "profile": profile,
             "descriptor": desc_path.to_string_lossy(),
         }),
         pretty,
@@ -567,10 +574,13 @@ pub fn cmd_run(
     detach: bool,
     seed: u64,
     timeout_secs: u64,
+    profile: &str,
     pretty: bool,
 ) -> i32 {
     if !headless || !detach {
-        eprintln!("error: the MVP supports `trel run --headless --detach [--seed N]` only");
+        eprintln!(
+            "error: the MVP supports `trel run --headless --detach [--seed N] [--profile standard|light]` only"
+        );
         return 2;
     }
     let spec = match trel_spec::load(&project.join("app.toml")) {
@@ -640,6 +650,8 @@ pub fn cmd_run(
         .arg(&token)
         .arg("--seed")
         .arg(seed.to_string())
+        .arg("--profile")
+        .arg(profile)
         .current_dir(project)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
@@ -696,6 +708,7 @@ pub fn cmd_run(
         "token": token,
         "seed": seed,
         "bin": bin,
+        "profile": profile,
     });
     let desc_path = descriptor_path(project);
     let write_result = fs::write(
@@ -718,6 +731,7 @@ pub fn cmd_run(
             "pid": descriptor["pid"],
             "socket": endpoint,
             "seed": seed,
+            "profile": profile,
             "descriptor": desc_path.to_string_lossy(),
         }),
         pretty,

@@ -5,7 +5,9 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use trel_core::{validate_tree_props, Action, Actor, PropIssue, UserError};
-use trel_runtime::{App, AppInit, EffectRecord, LogEntry, NodeCheck, Session};
+use trel_runtime::{
+    App, AppInit, EffectRecord, LogEntry, NodeCheck, Session, SessionConfig, SignalEvent,
+};
 
 /// Headless test harness. Non-generic: it drives the generated app through the object-safe
 /// runtime trait, so test functions can simply take `&mut TestApp`.
@@ -16,9 +18,19 @@ pub struct TestApp {
 impl TestApp {
     /// Creates a fresh deterministic session for the generated app type with the given seed.
     pub fn new<A: AppInit>(seed: u64) -> Self {
-        let session = Session::launch_as(seed, Actor::test(), |cx| {
-            Box::new(A::init(cx)) as Box<dyn App>
-        });
+        Self::new_with_config::<A>(seed, SessionConfig::default())
+    }
+
+    /// Creates a fresh deterministic session with custom history limits (see
+    /// [`SessionConfig`]), using the same test identity as [`TestApp::new`].
+    pub fn new_with_config<A: AppInit>(seed: u64, config: SessionConfig) -> Self {
+        let session = Session::launch_with_principal_and_config(
+            seed,
+            Actor::test(),
+            trel_runtime::Principal::admin(),
+            config,
+            |cx| Box::new(A::init(cx)) as Box<dyn App>,
+        );
         Self { session }
     }
 
@@ -138,6 +150,23 @@ impl TestApp {
         self
     }
 
+    /// Applies a bounded batch of host signals atomically (one revision/log commit).
+    pub fn try_signal_batch(
+        &mut self,
+        events: impl IntoIterator<Item = SignalEvent>,
+    ) -> Result<Value, UserError> {
+        self.session
+            .signal_batch(events)
+            .map(|report| report.result)
+    }
+
+    pub fn signal_batch(&mut self, events: impl IntoIterator<Item = SignalEvent>) -> &mut Self {
+        if let Err(error) = self.session.signal_batch(events) {
+            panic!("signal_batch failed: {error}");
+        }
+        self
+    }
+
     pub fn export_checkpoint(&self) -> trel_runtime::SessionCheckpoint {
         self.session.export_checkpoint()
     }
@@ -157,10 +186,21 @@ impl TestApp {
     pub fn from_checkpoint<A: AppInit>(
         checkpoint: trel_runtime::SessionCheckpoint,
     ) -> Result<Self, UserError> {
-        let session = Session::from_checkpoint_with_principal(
+        Self::from_checkpoint_with_config::<A>(checkpoint, SessionConfig::default())
+    }
+
+    /// Restores a [`TestApp`] with the same test identity as [`TestApp::new`] and an
+    /// explicit [`SessionConfig`]; the checkpoint is validated against its own limits and
+    /// retained history is trimmed to `config`.
+    pub fn from_checkpoint_with_config<A: AppInit>(
+        checkpoint: trel_runtime::SessionCheckpoint,
+        config: SessionConfig,
+    ) -> Result<Self, UserError> {
+        let session = Session::from_checkpoint_with_principal_and_config(
             checkpoint,
             Actor::test(),
             trel_runtime::Principal::admin(),
+            config,
             |cx| Box::new(A::init(cx)) as Box<dyn App>,
         )?;
         Ok(Self { session })
@@ -304,4 +344,138 @@ fn first_difference(existing: &str, desired: &str) -> String {
         old_lines.len(),
         new_lines.len()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trel_core::{Action, HostEvent, IntentSpec, Node, Role, SemanticTree, TransitionOutcome};
+    use trel_runtime::Ctx;
+
+    #[derive(Clone, Debug)]
+    struct TinyApp {
+        count: i64,
+        text: String,
+    }
+
+    impl AppInit for TinyApp {
+        fn init(_cx: &mut Ctx) -> Self {
+            Self {
+                count: 0,
+                text: String::new(),
+            }
+        }
+    }
+
+    impl App for TinyApp {
+        fn name(&self) -> &'static str {
+            "Tiny"
+        }
+
+        fn view(&self) -> SemanticTree {
+            SemanticTree::new(Node::new("app", Role::Window, "Tiny").children(vec![
+                Node::new("count", Role::Text, "Count").value(self.count.to_string()),
+                Node::new("text", Role::Text, "Text").value(self.text.clone()),
+            ]))
+        }
+
+        fn describe(&self) -> Value {
+            serde_json::json!({ "screen": "Tiny", "state": { "count": self.count, "text": self.text } })
+        }
+
+        fn state(&self) -> Value {
+            serde_json::json!({ "tiny": { "count": self.count, "text": self.text } })
+        }
+
+        fn snapshot(&self) -> Value {
+            serde_json::json!({ "count": self.count, "text": self.text })
+        }
+
+        fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
+            self.count = snapshot["count"].as_i64().unwrap_or(0);
+            self.text = snapshot["text"].as_str().unwrap_or_default().to_string();
+            Ok(())
+        }
+
+        fn capabilities(&self) -> Vec<IntentSpec> {
+            vec![IntentSpec::new("bump", "Bump", "Increment.")
+                .schema(serde_json::json!({ "type": "object" }))
+                .risk(trel_core::Risk::Write)
+                .undoable(true)]
+        }
+
+        fn invoke(
+            &mut self,
+            intent: &str,
+            _input: Value,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            if intent == "bump" {
+                self.count += 1;
+                Ok(
+                    TransitionOutcome::ok(serde_json::json!({ "count": self.count }))
+                        .undoable(true),
+                )
+            } else {
+                Err(UserError::unknown_intent(intent))
+            }
+        }
+
+        fn act(
+            &mut self,
+            node: &str,
+            action: Action,
+            _arg: Option<&str>,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            Err(UserError::action_not_allowed(node, action, &[]))
+        }
+
+        fn on_event(
+            &mut self,
+            event: HostEvent,
+            _cx: &mut Ctx,
+        ) -> Result<TransitionOutcome, UserError> {
+            if let HostEvent::Signal { name, payload } = event {
+                if name == "token" {
+                    self.text
+                        .push_str(payload["text"].as_str().unwrap_or_default());
+                }
+            }
+            Ok(TransitionOutcome::unit())
+        }
+    }
+
+    #[test]
+    fn new_with_config_and_signal_batch_drive_the_session() {
+        let config = SessionConfig::lightweight()
+            .snapshot_history(0)
+            .log_capacity(0)
+            .undo_depth(0);
+        let mut app = TestApp::new_with_config::<TinyApp>(7, config.clone());
+        assert_eq!(app.session().config(), &config);
+        app.invoke("bump", serde_json::json!({}));
+        assert_eq!(
+            app.try_signal_batch(Vec::<SignalEvent>::new())
+                .unwrap_err()
+                .code,
+            "input/invalid"
+        );
+        app.signal_batch(vec![
+            SignalEvent::new("token", serde_json::json!({ "text": "a" })),
+            SignalEvent::new("token", serde_json::json!({ "text": "b" })),
+        ]);
+        assert_eq!(app.state()["tiny"]["text"], "ab");
+        assert_eq!(app.state()["tiny"]["count"], 1);
+        assert_eq!(app.session().rev(), 2);
+        assert!(app.session().log().is_empty());
+        assert_eq!(app.session_mut().undo().unwrap_err().code, "undo/empty");
+
+        let checkpoint = app.export_checkpoint();
+        let restored =
+            TestApp::from_checkpoint_with_config::<TinyApp>(checkpoint, config.clone()).unwrap();
+        assert_eq!(restored.state_hash(), app.state_hash());
+        assert_eq!(restored.state(), app.state());
+        assert_eq!(restored.session().config(), &config);
+    }
 }

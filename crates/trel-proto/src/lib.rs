@@ -7,9 +7,10 @@
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Write};
 use trel_core::{Action, UserError};
-use trel_runtime::{App, AppInit, NodeCheck, Session, TreeQuery};
+use trel_runtime::{App, AppInit, NodeCheck, Session, SessionConfig, SignalEvent, TreeQuery};
 
-/// Arguments accepted by a generated session binary (`--session --socket X --token Y --seed N`).
+/// Arguments accepted by a generated session binary
+/// (`--session --socket X --token Y --seed N [--profile standard|light]`).
 /// On Unix `socket` is the Unix domain socket path; on non-Unix it is the path where the server
 /// publishes its loopback TCP endpoint (`127.0.0.1:<port>`).
 #[derive(Clone, Debug)]
@@ -17,6 +18,7 @@ pub struct SessionArgs {
     pub socket: String,
     pub token: String,
     pub seed: u64,
+    pub config: SessionConfig,
 }
 
 impl SessionArgs {
@@ -24,6 +26,7 @@ impl SessionArgs {
         let mut socket = None;
         let mut token = None;
         let mut seed = 7u64;
+        let mut config = SessionConfig::default();
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
@@ -34,6 +37,11 @@ impl SessionArgs {
                     let raw = iter.next().ok_or("--seed needs a value")?;
                     seed = raw.parse().map_err(|_| format!("invalid --seed `{raw}`"))?;
                 }
+                "--profile" => {
+                    let raw = iter.next().ok_or("--profile needs a value")?;
+                    config = parse_profile(&raw)?;
+                }
+                "--light" => config = SessionConfig::lightweight(),
                 other => return Err(format!("unknown argument `{other}`")),
             }
         }
@@ -41,6 +49,7 @@ impl SessionArgs {
             socket: socket.ok_or("missing --socket")?,
             token: token.ok_or("missing --token")?,
             seed,
+            config,
         })
     }
 
@@ -55,8 +64,18 @@ impl SessionArgs {
     }
 }
 
+fn parse_profile(raw: &str) -> Result<SessionConfig, String> {
+    match raw {
+        "standard" => Ok(SessionConfig::default()),
+        "light" => Ok(SessionConfig::lightweight()),
+        other => Err(format!(
+            "unknown profile `{other}` (expected `standard` or `light`)"
+        )),
+    }
+}
+
 pub fn serve_session<A: AppInit>(args: SessionArgs) {
-    let session = Session::launch(args.seed, |cx| A::init(cx));
+    let session = Session::launch_with_config(args.seed, args.config, |cx| A::init(cx));
     serve(session, &args.socket, &args.token);
 }
 
@@ -787,6 +806,18 @@ fn dispatch<A: App>(
             let report = session.signal(name, payload)?;
             Ok(DispatchOut::Reply(report.payload_json()))
         }
+        "signal_batch" => {
+            let raw_events = params
+                .get("events")
+                .cloned()
+                .ok_or_else(|| UserError::invalid_input("missing `events`").with_field("events"))?;
+            let events: Vec<SignalEvent> = serde_json::from_value(raw_events).map_err(|error| {
+                UserError::invalid_input(format!("invalid signal batch events: {error}"))
+                    .with_field("events")
+            })?;
+            let report = session.signal_batch(events)?;
+            Ok(DispatchOut::Reply(report.payload_json()))
+        }
         "checkpoint" => {
             let history = params
                 .get("history")
@@ -878,8 +909,9 @@ fn dispatch<A: App>(
 #[cfg(test)]
 mod tests {
     use super::{
-        handle_line, handle_line_with_staging, read_line_bounded, RestoreStaging,
-        MAX_CHECKPOINT_BYTES, MAX_REQUEST_BYTES, MAX_RESTORE_CHUNK_BYTES, RESTORE_UPLOAD_IDLE_MS,
+        handle_line, handle_line_with_staging, parse_profile, read_line_bounded, RestoreStaging,
+        SessionArgs, MAX_CHECKPOINT_BYTES, MAX_REQUEST_BYTES, MAX_RESTORE_CHUNK_BYTES,
+        RESTORE_UPLOAD_IDLE_MS,
     };
     use serde_json::{json, Value};
     use std::io::Cursor;
@@ -1072,6 +1104,10 @@ mod tests {
             ("restore_commit", json!({ "upload_id": "restore-1" })),
             ("restore_abort", json!({ "upload_id": "restore-1" })),
             ("signal", json!({ "name": "ping" })),
+            (
+                "signal_batch",
+                json!({ "events": [{ "name": "ping", "payload": { "bump": 1 } }] }),
+            ),
             ("redo", json!({})),
         ];
         for (method, params) in cases {
@@ -1259,6 +1295,154 @@ mod tests {
         let (response, _) = call(&mut session, "secret", "missing", json!({}));
         assert_eq!(response["ok"], false);
         assert_eq!(response["error"]["code"], "protocol/unknown-method");
+    }
+
+    #[test]
+    fn session_args_parse_profile_and_config() {
+        let base = |extra: &[&str]| {
+            let mut args: Vec<String> = vec![
+                "--session".into(),
+                "--socket".into(),
+                "endpoint".into(),
+                "--token".into(),
+                "tok".into(),
+                "--seed".into(),
+                "9".into(),
+            ];
+            args.extend(extra.iter().map(|arg| (*arg).to_string()));
+            SessionArgs::parse(args)
+        };
+
+        let standard = base(&[]).unwrap();
+        assert_eq!(standard.socket, "endpoint");
+        assert_eq!(standard.token, "tok");
+        assert_eq!(standard.seed, 9);
+        assert_eq!(standard.config, SessionConfig::default());
+
+        let explicit = base(&["--profile", "standard"]).unwrap();
+        assert_eq!(explicit.config, SessionConfig::default());
+        let light = base(&["--profile", "light"]).unwrap();
+        assert_eq!(light.config, SessionConfig::lightweight());
+        let alias = base(&["--light"]).unwrap();
+        assert_eq!(alias.config, SessionConfig::lightweight());
+        assert!(base(&["--profile", "bogus"])
+            .unwrap_err()
+            .contains("profile"));
+        assert_eq!(
+            parse_profile("light").unwrap(),
+            SessionConfig::lightweight()
+        );
+        assert!(parse_profile("light ").is_err());
+        assert!(base(&["--unknown"]).is_err());
+    }
+
+    #[test]
+    fn protocol_signal_batch_applies_atomically_and_validates_bounds() {
+        let mut session = proto_session();
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "signal_batch",
+            json!({
+                "events": [
+                    { "name": "ping", "payload": { "bump": 2 } },
+                    { "name": "pong" },
+                    { "name": "ping", "payload": { "bump": 3 } }
+                ]
+            }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(response["result"]["result"], json!({ "applied": 3 }));
+        assert_eq!(response["result"]["observation"]["rev"], 1);
+        assert_eq!(session.rev(), 1);
+        assert_eq!(session.state()["proto"]["count"], 5);
+        assert_eq!(session.state()["proto"]["last_signal"], "ping");
+        assert_eq!(session.log().len(), 1);
+        assert_eq!(session.log()[0].command.label(), "signal_batch:3");
+        assert!(matches!(
+            session.log()[0].command,
+            CommandRecord::SignalBatch { .. }
+        ));
+
+        let before_hash = session.state_hash().to_string();
+        let before_rev = session.rev();
+        let before_log = session.log().len();
+        let (response, _) = call(&mut session, "secret", "signal_batch", json!({}));
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "events");
+
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "signal_batch",
+            json!({ "events": "not-an-array" }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "events");
+
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "signal_batch",
+            json!({ "events": [] }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "events");
+
+        let oversized: Vec<Value> = (0..=trel_runtime::MAX_SIGNAL_BATCH)
+            .map(|_| json!({ "name": "ping", "payload": { "bump": 1 } }))
+            .collect();
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "signal_batch",
+            json!({ "events": oversized }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(
+            response["error"]["details"]["limit"],
+            trel_runtime::MAX_SIGNAL_BATCH
+        );
+
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "signal_batch",
+            json!({
+                "events": [
+                    { "name": "ping", "payload": { "bump": 2 } },
+                    { "name": "bad name" }
+                ]
+            }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "input/invalid");
+        assert_eq!(response["error"]["field"], "name");
+        assert_eq!(response["error"]["details"]["index"], 1);
+
+        // Feedback loops inside a batch roll back earlier events too.
+        let (response, _) = call(
+            &mut session,
+            "secret",
+            "signal_batch",
+            json!({
+                "events": [
+                    { "name": "ping", "payload": { "bump": 4 } },
+                    { "name": "loop" }
+                ]
+            }),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "runtime/signal-loop");
+        assert_eq!(response["error"]["details"]["limit"], 64);
+        assert_eq!(session.state_hash(), before_hash);
+        assert_eq!(session.rev(), before_rev);
+        assert_eq!(session.log().len(), before_log);
+        assert_eq!(session.state()["proto"]["count"], 5);
     }
 
     #[derive(Clone, Debug, PartialEq)]

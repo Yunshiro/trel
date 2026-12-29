@@ -1,5 +1,6 @@
 use crate::rng::Ctx;
 use serde_json::Value;
+use std::sync::Arc;
 use trel_core::{Action, HostEvent, IntentSpec, SemanticTree, TransitionOutcome, UserError};
 
 /// The contract generated code fulfils for the runtime.
@@ -9,6 +10,17 @@ use trel_core::{Action, HostEvent, IntentSpec, SemanticTree, TransitionOutcome, 
 pub trait App: 'static {
     fn name(&self) -> &'static str;
     fn view(&self) -> SemanticTree;
+    /// Optional incremental view hook: return `Some(tree)` to hand the runtime a cached
+    /// semantic tree (shared as `Arc<SemanticTree>`) instead of rebuilding the whole tree
+    /// through [`App::view`]. The returned tree must faithfully reflect the current state;
+    /// the runtime treats it exactly like the result of `view()` and never mutates it.
+    /// Returning `None` (the default) keeps the existing behavior and calls `view()`.
+    ///
+    /// This is a non-breaking contract: apps that rebuild only changed subtrees or reuse a
+    /// cached tree can opt in, while generated and existing apps need no changes.
+    fn view_shared(&self) -> Option<Arc<SemanticTree>> {
+        None
+    }
     /// Compact, fixed-shape summary used by `describe`.
     fn describe(&self) -> Value;
     /// Full logical state used by `expect state` queries.
@@ -49,6 +61,10 @@ impl App for Box<dyn App> {
 
     fn view(&self) -> SemanticTree {
         (**self).view()
+    }
+
+    fn view_shared(&self) -> Option<Arc<SemanticTree>> {
+        (**self).view_shared()
     }
 
     fn describe(&self) -> Value {

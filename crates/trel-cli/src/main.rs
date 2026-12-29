@@ -145,6 +145,10 @@ enum Command {
         seed: u64,
         #[arg(long, default_value_t = 240)]
         timeout: u64,
+        /// History profile: `standard` (default limits) or `light` (small bounded
+        /// snapshot/log/undo history for long streaming sessions)
+        #[arg(long, default_value = "standard", value_parser = ["standard", "light"])]
+        profile: String,
     },
     /// Compact summary: screen, rev, available intents and key state
     Describe {
@@ -349,7 +353,8 @@ fn run(cli: Cli) -> i32 {
             detach,
             seed,
             timeout,
-        } => client::cmd_run(&project, headless, detach, seed, timeout, pretty),
+            profile,
+        } => client::cmd_run(&project, headless, detach, seed, timeout, &profile, pretty),
         Command::Stop => client::cmd_stop(&project, pretty),
         Command::Preview {
             out,
@@ -2029,5 +2034,58 @@ mod restore_tests {
         let (code, message) = read_restore_text(&missing, 1024).unwrap_err();
         assert_eq!(code, "checkpoint/io");
         assert!(message.contains("cannot read checkpoint"));
+    }
+}
+
+#[cfg(test)]
+mod run_profile_tests {
+    use super::{Cli, Command};
+    use clap::Parser;
+
+    fn run_profile(args: &[&str]) -> String {
+        let cli = Cli::try_parse_from(args).expect("valid CLI args");
+        match cli.command {
+            Command::Run { profile, .. } => profile,
+            _ => panic!("expected run command"),
+        }
+    }
+
+    #[test]
+    fn run_profile_flag_defaults_to_standard_and_accepts_light() {
+        assert_eq!(
+            run_profile(&["trel", "run", "--headless", "--detach"]),
+            "standard"
+        );
+        assert_eq!(
+            run_profile(&[
+                "trel",
+                "run",
+                "--headless",
+                "--detach",
+                "--profile",
+                "light"
+            ]),
+            "light"
+        );
+        assert_eq!(
+            run_profile(&[
+                "trel",
+                "run",
+                "--headless",
+                "--detach",
+                "--profile",
+                "standard"
+            ]),
+            "standard"
+        );
+        assert!(Cli::try_parse_from([
+            "trel",
+            "run",
+            "--headless",
+            "--detach",
+            "--profile",
+            "fast"
+        ])
+        .is_err());
     }
 }

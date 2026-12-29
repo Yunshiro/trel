@@ -372,7 +372,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel check` — validate spec, detect drift, run `cargo check`
 - `trel test` — run generated and hand-written tests
 - `trel bless` — update semantic snapshots under `tests/snapshots/`
-- `trel run --headless --detach --seed 7` — start a deterministic session
+- `trel run --headless --detach --seed 7 [--profile standard|light]` — start a deterministic session
 - `trel describe` — compact state + available intents + rev
 - `trel tree [--role R] [--label L] [--depth D] [--budget N]` — semantic nodes (flat, with depth)
 - `trel invoke <intent> '<json>' [--confirm]` — call an intent (schema validated; `confirm = "always"` requires `--confirm`)

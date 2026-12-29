@@ -68,6 +68,10 @@ pub enum CommandRecord {
         #[serde(default)]
         payload: Value,
     },
+    /// A bounded batch of external host signals applied atomically as one revision commit.
+    SignalBatch {
+        events: Vec<SignalEvent>,
+    },
     Undo {
         label: String,
     },
@@ -83,8 +87,30 @@ impl CommandRecord {
             CommandRecord::Act { node, action, .. } => format!("{node}.{action}"),
             CommandRecord::Timer { name } => format!("timer:{name}"),
             CommandRecord::Signal { name, .. } => format!("signal:{name}"),
+            CommandRecord::SignalBatch { events } => format!("signal_batch:{}", events.len()),
             CommandRecord::Undo { label } => format!("undo:{label}"),
             CommandRecord::Redo { label } => format!("redo:{label}"),
+        }
+    }
+}
+
+/// One external host signal accepted by [`Session::signal_batch`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignalEvent {
+    pub name: String,
+    #[serde(default = "default_signal_payload")]
+    pub payload: Value,
+}
+
+fn default_signal_payload() -> Value {
+    json!({})
+}
+
+impl SignalEvent {
+    pub fn new(name: impl Into<String>, payload: Value) -> Self {
+        Self {
+            name: name.into(),
+            payload,
         }
     }
 }
@@ -207,10 +233,126 @@ pub const MAX_LOG_ENTRIES: usize = 10_000;
 pub const MAX_UNDO_ENTRIES: usize = 64;
 /// Maximum number of chained host-signal deliveries caused by one command.
 pub const MAX_SIGNAL_HOPS: usize = 64;
+/// Maximum number of external events accepted by one [`Session::signal_batch`] call.
+pub const MAX_SIGNAL_BATCH: usize = 256;
 /// Maximum accepted length of a host signal name.
 pub const MAX_SIGNAL_NAME_LEN: usize = 128;
 /// Current on-disk/JSON checkpoint format version.
 pub const SESSION_CHECKPOINT_VERSION: u32 = 1;
+
+/// Hot-path history knobs for a [`Session`]. `SessionConfig::default()` matches the
+/// historical runtime behavior (256 tree snapshots, 10,000 log entries, 64 undo/redo
+/// frames), so existing sessions and checkpoints are unchanged unless tuned explicitly.
+///
+/// Limits above the global ceilings ([`MAX_SNAPSHOT_HISTORY`], [`MAX_LOG_ENTRIES`],
+/// [`MAX_UNDO_ENTRIES`]) are clamped when a session is launched. Lowering a limit trades
+/// history/inspection features for less per-transition overhead and smaller checkpoints:
+/// - `snapshot_history` bounds retained tree snapshots for `observe(Some(rev))` and
+///   `tree_at(rev)`. The current revision and its tree are always kept; `0` disables
+///   historical snapshots (only the current revision is available, like a compact
+///   checkpoint), while `observe(None)`, `tree()`, diffs and checkpoints still work.
+/// - `log_capacity` bounds `log()` / `trace()`. `0` disables the event log entirely.
+/// - `undo_depth` bounds the undo and redo stacks. `0` disables undo and redo.
+///
+/// `SessionConfig` is serialized into checkpoints only when non-default; restoring a
+/// checkpoint validates it against the checkpoint's own limits and then applies the
+/// receiving session's configured limits, trimming older history as needed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionConfig {
+    pub snapshot_history: usize,
+    pub log_capacity: usize,
+    pub undo_depth: usize,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            snapshot_history: MAX_SNAPSHOT_HISTORY,
+            log_capacity: MAX_LOG_ENTRIES,
+            undo_depth: MAX_UNDO_ENTRIES,
+        }
+    }
+}
+
+impl SessionConfig {
+    /// Default configuration matching the historical unbounded-by-config behavior.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A small-history preset for long streaming sessions: 8 tree snapshots,
+    /// 256 log entries and 16 undo/redo frames. Semantics that do not depend on
+    /// retained history (state, tree, observe without `since`, checkpoints) are unchanged.
+    pub fn lightweight() -> Self {
+        Self {
+            snapshot_history: 8,
+            log_capacity: 256,
+            undo_depth: 16,
+        }
+    }
+
+    pub fn snapshot_history(mut self, limit: usize) -> Self {
+        self.snapshot_history = limit;
+        self
+    }
+
+    pub fn log_capacity(mut self, limit: usize) -> Self {
+        self.log_capacity = limit;
+        self
+    }
+
+    pub fn undo_depth(mut self, limit: usize) -> Self {
+        self.undo_depth = limit;
+        self
+    }
+
+    /// Disables historical tree snapshots (`observe --since` for old revisions and
+    /// `tree_at` for revisions before the current one).
+    pub fn without_history(self) -> Self {
+        self.snapshot_history(0)
+    }
+
+    /// Disables the event log (`trace`/`log()` stay empty).
+    pub fn without_log(self) -> Self {
+        self.log_capacity(0)
+    }
+
+    /// Disables undo and redo frames.
+    pub fn without_undo(self) -> Self {
+        self.undo_depth(0)
+    }
+
+    pub(crate) fn normalized(&self) -> Self {
+        Self {
+            snapshot_history: self.snapshot_history.min(MAX_SNAPSHOT_HISTORY),
+            log_capacity: self.log_capacity.min(MAX_LOG_ENTRIES),
+            undo_depth: self.undo_depth.min(MAX_UNDO_ENTRIES),
+        }
+    }
+
+    /// Effective number of stored snapshots: at least the current revision is retained
+    /// so checkpoints and `tree()` remain valid even when `snapshot_history` is `0`.
+    pub(crate) fn effective_snapshot_cap(&self) -> usize {
+        self.normalized().snapshot_history.max(1)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn validate_checkpoint(&self) -> Result<(), UserError> {
+        if self.snapshot_history > MAX_SNAPSHOT_HISTORY
+            || self.log_capacity > MAX_LOG_ENTRIES
+            || self.undo_depth > MAX_UNDO_ENTRIES
+        {
+            return Err(invalid_checkpoint(format!(
+                "checkpoint session config exceeds supported bounds (snapshots <= {MAX_SNAPSHOT_HISTORY}, log <= {MAX_LOG_ENTRIES}, undo <= {MAX_UNDO_ENTRIES})"
+            )));
+        }
+        Ok(())
+    }
+}
 
 /// Serializable pending timer record used inside checkpoints.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -251,6 +393,10 @@ pub struct SessionCheckpoint {
     pub capabilities: Vec<IntentSpec>,
     pub snapshots: Vec<CheckpointSnapshot>,
     pub state_hash: String,
+    /// History limits active when the checkpoint was produced. Omitted from JSON when
+    /// default so existing checkpoints stay byte-identical.
+    #[serde(default, skip_serializing_if = "SessionConfig::is_default")]
+    pub config: SessionConfig,
 }
 
 struct ChainRollback {
@@ -268,6 +414,7 @@ struct ChainRollback {
     capabilities: Vec<IntentSpec>,
     snapshots: Vec<(u64, Arc<SemanticTree>)>,
     last_tree: Arc<SemanticTree>,
+    last_observe_delta: Value,
     state_hash: String,
 }
 
@@ -298,7 +445,24 @@ pub struct Session<A: App> {
     capabilities: Vec<IntentSpec>,
     snapshots: Vec<(u64, Arc<SemanticTree>)>,
     last_tree: Arc<SemanticTree>,
+    /// Tree-only delta from the previous revision to the current one, used by
+    /// `observe(None)` so per-step diffs do not depend on retained snapshots.
+    last_observe_delta: Value,
     state_hash: String,
+    config: SessionConfig,
+}
+
+/// Minimal rollback state for an atomic [`Session::signal_batch`] that has not committed yet.
+struct BatchRollback {
+    app: Value,
+    rng: Rng,
+    timers: BinaryHeap<TimerEntry>,
+    next_timer_order: u64,
+    next_effect_seq: u64,
+}
+
+fn empty_tree_delta() -> Value {
+    json!({ "added": [], "removed": [], "changed": [] })
 }
 
 impl<A: App> Session<A> {
@@ -306,8 +470,38 @@ impl<A: App> Session<A> {
         Self::launch_as(seed, Actor::agent(), init)
     }
 
+    /// Launches a session using the default history limits and the given caller actor
+    /// (admin principal), mirroring [`Session::launch_as`].
     pub fn launch_as(seed: u64, actor: Actor, init: impl FnOnce(&mut Ctx<'_>) -> A) -> Self {
         Self::launch_with_principal(seed, actor, Principal::admin(), init)
+    }
+
+    /// Launches a session with a custom [`SessionConfig`], using the default actor
+    /// (`Actor::agent()`) and admin principal. `config` limits are clamped to the global
+    /// ceilings; see [`SessionConfig`] for the tradeoffs.
+    pub fn launch_with_config(
+        seed: u64,
+        config: SessionConfig,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Self {
+        Self::launch_with_principal_and_config(
+            seed,
+            Actor::agent(),
+            Principal::admin(),
+            config,
+            init,
+        )
+    }
+
+    /// Like [`Session::launch_as`], with an explicit [`SessionConfig`] and the default
+    /// admin principal.
+    pub fn launch_as_with_config(
+        seed: u64,
+        actor: Actor,
+        config: SessionConfig,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Self {
+        Self::launch_with_principal_and_config(seed, actor, Principal::admin(), config, init)
     }
 
     /// Launches a session with an explicit caller principal. The principal is visible to
@@ -317,6 +511,23 @@ impl<A: App> Session<A> {
         seed: u64,
         actor: Actor,
         principal: Principal,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Self {
+        Self::launch_with_principal_and_config(
+            seed,
+            actor,
+            principal,
+            SessionConfig::default(),
+            init,
+        )
+    }
+
+    /// Launches a session with an explicit actor, principal and [`SessionConfig`].
+    pub fn launch_with_principal_and_config(
+        seed: u64,
+        actor: Actor,
+        principal: Principal,
+        config: SessionConfig,
         init: impl FnOnce(&mut Ctx<'_>) -> A,
     ) -> Self {
         let mut rng = Rng::new(seed);
@@ -329,9 +540,10 @@ impl<A: App> Session<A> {
             };
             init(&mut ctx)
         };
-        let tree = Arc::new(app.view());
+        let tree = shared_view(&app);
         let state_hash = hash_state(&app.state());
         let capabilities = app.capabilities();
+        let config = config.normalized();
         Self {
             seed,
             rng,
@@ -350,8 +562,15 @@ impl<A: App> Session<A> {
             capabilities,
             snapshots: vec![(0, Arc::clone(&tree))],
             last_tree: tree,
+            last_observe_delta: empty_tree_delta(),
             state_hash,
+            config,
         }
+    }
+
+    /// Active history limits for this session (normalized to the global ceilings).
+    pub fn config(&self) -> &SessionConfig {
+        &self.config
     }
 
     pub fn seed(&self) -> u64 {
@@ -434,6 +653,20 @@ impl<A: App> Session<A> {
         self.last_tree.as_ref()
     }
 
+    /// Cheap shared handle to the current semantic tree (`Arc::clone`), for renderers or
+    /// observers that want to hold the snapshot without borrow-locking the session.
+    pub fn tree_arc(&self) -> Arc<SemanticTree> {
+        Arc::clone(&self.last_tree)
+    }
+
+    /// Cheap shared handle to a retained historical tree snapshot, if `rev` is retained.
+    pub fn tree_at_arc(&self, rev: u64) -> Option<Arc<SemanticTree>> {
+        self.snapshots
+            .iter()
+            .find(|(r, _)| *r == rev)
+            .map(|(_, tree)| Arc::clone(tree))
+    }
+
     pub fn tree_json(&self) -> Value {
         self.last_tree.to_json()
     }
@@ -463,19 +696,52 @@ impl<A: App> Session<A> {
     }
 
     fn record_snapshot(&mut self, rev: u64, tree: Arc<SemanticTree>) {
+        let cap = self.config.effective_snapshot_cap();
         self.snapshots.push((rev, tree));
-        if self.snapshots.len() > MAX_SNAPSHOT_HISTORY {
-            let excess = self.snapshots.len() - MAX_SNAPSHOT_HISTORY;
+        if self.snapshots.len() > cap {
+            let excess = self.snapshots.len() - cap;
             self.snapshots.drain(0..excess);
         }
     }
 
     fn record_log(&mut self, entry: LogEntry) {
+        let cap = self.config.log_capacity;
+        if cap == 0 {
+            return;
+        }
         self.log.push(entry);
-        if self.log.len() > MAX_LOG_ENTRIES {
-            let excess = self.log.len() - MAX_LOG_ENTRIES;
+        if self.log.len() > cap {
+            let excess = self.log.len() - cap;
             self.log.drain(0..excess);
         }
+    }
+
+    fn log_enabled(&self) -> bool {
+        self.config.log_capacity > 0
+    }
+
+    fn capture_batch_rollback(&self) -> BatchRollback {
+        BatchRollback {
+            app: self.app.snapshot(),
+            rng: self.rng.clone(),
+            timers: self.timers.clone(),
+            next_timer_order: self.next_timer_order,
+            next_effect_seq: self.next_effect_seq,
+        }
+    }
+
+    fn restore_batch_rollback(&mut self, rollback: BatchRollback) -> Result<(), UserError> {
+        self.app.restore(rollback.app).map_err(|error| {
+            UserError::internal(format!(
+                "failed to roll back batch state: {}",
+                error.message
+            ))
+        })?;
+        self.rng = rollback.rng;
+        self.timers = rollback.timers;
+        self.next_timer_order = rollback.next_timer_order;
+        self.next_effect_seq = rollback.next_effect_seq;
+        Ok(())
     }
 
     fn run_transition<F>(
@@ -539,7 +805,10 @@ impl<A: App> Session<A> {
             domain_delta = merge_domain_deltas(domain_delta, step.domain_delta);
         }
 
-        let delta = merge_delta(tree_diff(&before_tree, &self.last_tree), domain_delta);
+        let delta = merge_delta(
+            shared_tree_diff(&before_tree, &self.last_tree),
+            domain_delta,
+        );
         Ok(OpReport {
             result,
             delta,
@@ -559,7 +828,6 @@ impl<A: App> Session<A> {
     {
         let prev_snapshot = self.app.snapshot();
         let prev_rng = self.rng.clone();
-        let prev_timers = self.timers.clone();
 
         let outcome = {
             let mut ctx = Ctx {
@@ -596,13 +864,21 @@ impl<A: App> Session<A> {
         // Keep every handler's domain delta so signal chains can merge all hops, including
         // the final handler that does not emit another signal.
         let domain_delta = outcome.delta.clone();
+        let undoable = undoable_override.unwrap_or(outcome.undoable);
+        // Timer frames are only needed for undo frames and multi-step signal rollback; keep
+        // them off the common hot path when both undo and signal chains are disabled/unused.
+        let prev_timers = if has_signal || (undoable && self.config.undo_depth > 0) {
+            Some(self.timers.clone())
+        } else {
+            None
+        };
         // Only signal-emitting transitions can need multi-step chain rollback, so the
         // heavier metadata/log snapshots stay off the common hot path.
         let rollback = if has_signal {
             Some(ChainRollback {
                 app: prev_snapshot.clone(),
                 rng: prev_rng.clone(),
-                timers: prev_timers.clone(),
+                timers: prev_timers.clone().unwrap_or_default(),
                 next_timer_order: self.next_timer_order,
                 next_effect_seq: self.next_effect_seq,
                 taint: self.taint.clone(),
@@ -614,6 +890,7 @@ impl<A: App> Session<A> {
                 capabilities: self.capabilities.clone(),
                 snapshots: self.snapshots.clone(),
                 last_tree: Arc::clone(&self.last_tree),
+                last_observe_delta: self.last_observe_delta.clone(),
                 state_hash: self.state_hash.clone(),
             })
         } else {
@@ -649,37 +926,42 @@ impl<A: App> Session<A> {
             });
         }
 
-        let undoable = undoable_override.unwrap_or(outcome.undoable);
         let command_label = command.label();
         if undoable {
-            self.undo_stack.push(UndoFrame {
-                label: command_label,
-                snapshot: prev_snapshot,
-                timers: prev_timers,
-                taint: self.taint.clone(),
-            });
-            trim_frames(&mut self.undo_stack);
+            if self.config.undo_depth > 0 {
+                self.undo_stack.push(UndoFrame {
+                    label: command_label,
+                    snapshot: prev_snapshot,
+                    timers: prev_timers.unwrap_or_default(),
+                    taint: self.taint.clone(),
+                });
+                trim_frames(&mut self.undo_stack, self.config.undo_depth);
+            }
             // A new undoable operation invalidates the redo branch.
             self.redo_stack.clear();
         }
 
         self.rev += 1;
-        let new_tree = Arc::new(self.app.view());
-        let delta = merge_delta(tree_diff(&self.last_tree, &new_tree), outcome.delta);
+        let new_tree = shared_view(&self.app);
+        let tree_delta = shared_tree_diff(&self.last_tree, &new_tree);
+        let delta = merge_delta(tree_delta.clone(), outcome.delta);
         self.last_tree = Arc::clone(&new_tree);
+        self.last_observe_delta = tree_delta;
         self.record_snapshot(self.rev, new_tree);
         self.state_hash = hash_state(&self.app.state());
-        self.record_log(LogEntry {
-            seq: self.rev,
-            rev: self.rev,
-            ts_ms: self.clock_ms,
-            actor: self.actor.clone(),
-            command,
-            result: outcome.result.clone(),
-            undoable,
-            state_hash: self.state_hash.clone(),
-            effects: effect_records.clone(),
-        });
+        if self.log_enabled() {
+            self.record_log(LogEntry {
+                seq: self.rev,
+                rev: self.rev,
+                ts_ms: self.clock_ms,
+                actor: self.actor.clone(),
+                command,
+                result: outcome.result.clone(),
+                undoable,
+                state_hash: self.state_hash.clone(),
+                effects: effect_records.clone(),
+            });
+        }
 
         Ok(StepResult {
             report: OpReport {
@@ -710,6 +992,7 @@ impl<A: App> Session<A> {
             capabilities: self.capabilities.clone(),
             snapshots: self.snapshots.clone(),
             last_tree: Arc::clone(&self.last_tree),
+            last_observe_delta: self.last_observe_delta.clone(),
             state_hash: self.state_hash.clone(),
         }
     }
@@ -734,6 +1017,7 @@ impl<A: App> Session<A> {
         self.capabilities = rollback.capabilities;
         self.snapshots = rollback.snapshots;
         self.last_tree = rollback.last_tree;
+        self.last_observe_delta = rollback.last_observe_delta;
         self.state_hash = rollback.state_hash;
         Ok(())
     }
@@ -961,6 +1245,156 @@ impl<A: App> Session<A> {
         )
     }
 
+    /// Applies a bounded batch of external host signals as one atomic revision commit.
+    ///
+    /// Events are delivered in order as [`HostEvent::Signal`] transitions. Unlike calling
+    /// [`Session::signal`] once per event, the whole batch shares a single revision bump,
+    /// one `view()` call, one tree diff/snapshot, one state hash and (when the log is
+    /// enabled) one `CommandRecord::SignalBatch` log entry with result
+    /// `{"applied": <count>}`. Feedback signals emitted by handlers are still delivered in
+    /// order before the next explicit event; the total number of feedback deliveries across
+    /// the batch is capped at [`MAX_SIGNAL_HOPS`] (the handler for each explicit event is
+    /// not counted), exceeding it fails with `runtime/signal-loop`.
+    ///
+    /// Empty batches, batches over [`MAX_SIGNAL_BATCH`] events and invalid signal names
+    /// fail with `input/invalid` before any state is touched. Any handler error, invalid
+    /// emitted signal or signal loop rolls the entire batch back atomically: app state,
+    /// RNG, timers, effect/timer counters, revision, tree, snapshots, log, state hash and
+    /// undo/redo stacks are restored to their pre-call values. Batches are never undoable
+    /// (like single signals) and do not clear the redo stack. The returned delta merges all
+    /// handlers' domain deltas with the same rules as signal chains (object deltas only,
+    /// same-name arrays append in order, later scalars/objects win, reserved
+    /// `added`/`removed`/`changed` keys are ignored) and merges the final tree diff with
+    /// reserved tree keys protected.
+    pub fn signal_batch(
+        &mut self,
+        events: impl IntoIterator<Item = SignalEvent>,
+    ) -> Result<OpReport, UserError> {
+        let events: Vec<SignalEvent> = events.into_iter().collect();
+        validate_signal_batch(&events)?;
+        let rollback = self.capture_batch_rollback();
+        let result = (|| -> Result<OpReport, UserError> {
+            let mut domain_delta: Option<Value> = None;
+            let mut effect_records: Vec<EffectRecord> = Vec::new();
+            let mut feedback_hops = 0usize;
+            for event in &events {
+                let mut pending: VecDeque<SignalEvent> = VecDeque::new();
+                pending.push_back(event.clone());
+                let mut first = true;
+                while let Some(signal) = pending.pop_front() {
+                    if !first {
+                        if feedback_hops >= MAX_SIGNAL_HOPS {
+                            return Err(UserError::new(
+                                "runtime/signal-loop",
+                                format!("signal feedback exceeded {MAX_SIGNAL_HOPS} hops"),
+                            )
+                            .with_details(json!({
+                                "limit": MAX_SIGNAL_HOPS,
+                                "signal": signal.name,
+                            })));
+                        }
+                        feedback_hops += 1;
+                    }
+                    first = false;
+                    let outcome = {
+                        let mut ctx = Ctx {
+                            rng: &mut self.rng,
+                            now_ms: self.clock_ms,
+                            actor: self.actor.clone(),
+                            principal: self.principal.clone(),
+                        };
+                        self.app.on_event(
+                            HostEvent::Signal {
+                                name: signal.name,
+                                payload: signal.payload,
+                            },
+                            &mut ctx,
+                        )?
+                    };
+                    for effect in &outcome.effects {
+                        if let Effect::Signal { name, .. } = effect {
+                            validate_signal_name(name)?;
+                        }
+                    }
+                    domain_delta = merge_domain_deltas(domain_delta, outcome.delta);
+                    let mut emitted: Vec<SignalEvent> = Vec::new();
+                    for effect in outcome.effects {
+                        let id = format!("ef-{}", self.next_effect_seq);
+                        self.next_effect_seq += 1;
+                        let status = match &effect {
+                            Effect::Notify { .. } => "executed",
+                            Effect::Timer { name, after_ms } => {
+                                let order = self.next_timer_order;
+                                self.next_timer_order += 1;
+                                self.timers.push(TimerEntry {
+                                    fire_at: self.clock_ms.saturating_add(*after_ms),
+                                    order,
+                                    name: name.clone(),
+                                });
+                                "scheduled"
+                            }
+                            Effect::Signal { name, payload } => {
+                                emitted.push(SignalEvent::new(name.clone(), payload.clone()));
+                                "dispatched"
+                            }
+                        };
+                        effect_records.push(EffectRecord {
+                            id,
+                            effect,
+                            status: status.to_string(),
+                        });
+                    }
+                    pending.extend(emitted);
+                }
+            }
+
+            let new_tree = shared_view(&self.app);
+            let tree_delta = shared_tree_diff(&self.last_tree, &new_tree);
+            let delta = merge_delta(tree_delta.clone(), domain_delta);
+            self.rev += 1;
+            self.last_tree = Arc::clone(&new_tree);
+            self.last_observe_delta = tree_delta;
+            self.record_snapshot(self.rev, new_tree);
+            self.state_hash = hash_state(&self.app.state());
+            let result = json!({ "applied": events.len() });
+            if self.log_enabled() {
+                self.record_log(LogEntry {
+                    seq: self.rev,
+                    rev: self.rev,
+                    ts_ms: self.clock_ms,
+                    actor: self.actor.clone(),
+                    command: CommandRecord::SignalBatch {
+                        events: events.clone(),
+                    },
+                    result: result.clone(),
+                    undoable: false,
+                    state_hash: self.state_hash.clone(),
+                    effects: effect_records.clone(),
+                });
+            }
+            Ok(OpReport {
+                result,
+                delta,
+                rev: self.rev,
+                effects: effect_records,
+            })
+        })();
+        match result {
+            Ok(report) => Ok(report),
+            Err(error) => match self.restore_batch_rollback(rollback) {
+                Ok(()) => Err(error),
+                Err(rollback_error) => Err(UserError::internal(format!(
+                    "{}; original batch error: {}",
+                    rollback_error.message, error.message
+                ))
+                .with_details(json!({
+                    "rollback": rollback_error.message,
+                    "original": error.message,
+                }))),
+            },
+        }
+    }
+
     /// Reverts the most recent undoable operation. Undo is not itself undoable.
     pub fn undo(&mut self) -> Result<OpReport, UserError> {
         let Some(frame) = self.undo_stack.pop() else {
@@ -975,28 +1409,34 @@ impl<A: App> Session<A> {
         self.app.restore(frame.snapshot)?;
         self.timers = frame.timers;
         self.taint = frame.taint;
-        self.redo_stack.push(redo_frame);
-        trim_frames(&mut self.redo_stack);
+        if self.config.undo_depth > 0 {
+            self.redo_stack.push(redo_frame);
+            trim_frames(&mut self.redo_stack, self.config.undo_depth);
+        }
         self.rev += 1;
-        let new_tree = Arc::new(self.app.view());
-        let delta = merge_delta(tree_diff(&self.last_tree, &new_tree), None);
+        let new_tree = shared_view(&self.app);
+        let tree_delta = shared_tree_diff(&self.last_tree, &new_tree);
+        let delta = merge_delta(tree_delta.clone(), None);
         self.last_tree = Arc::clone(&new_tree);
+        self.last_observe_delta = tree_delta;
         self.record_snapshot(self.rev, new_tree);
         self.state_hash = hash_state(&self.app.state());
         let result = json!({ "undone": frame.label });
-        self.record_log(LogEntry {
-            seq: self.rev,
-            rev: self.rev,
-            ts_ms: self.clock_ms,
-            actor: self.actor.clone(),
-            command: CommandRecord::Undo {
-                label: frame.label.clone(),
-            },
-            result: result.clone(),
-            undoable: false,
-            state_hash: self.state_hash.clone(),
-            effects: Vec::new(),
-        });
+        if self.log_enabled() {
+            self.record_log(LogEntry {
+                seq: self.rev,
+                rev: self.rev,
+                ts_ms: self.clock_ms,
+                actor: self.actor.clone(),
+                command: CommandRecord::Undo {
+                    label: frame.label.clone(),
+                },
+                result: result.clone(),
+                undoable: false,
+                state_hash: self.state_hash.clone(),
+                effects: Vec::new(),
+            });
+        }
         Ok(OpReport {
             result,
             delta,
@@ -1020,28 +1460,34 @@ impl<A: App> Session<A> {
         self.app.restore(frame.snapshot)?;
         self.timers = frame.timers;
         self.taint = frame.taint;
-        self.undo_stack.push(undo_frame);
-        trim_frames(&mut self.undo_stack);
+        if self.config.undo_depth > 0 {
+            self.undo_stack.push(undo_frame);
+            trim_frames(&mut self.undo_stack, self.config.undo_depth);
+        }
         self.rev += 1;
-        let new_tree = Arc::new(self.app.view());
-        let delta = merge_delta(tree_diff(&self.last_tree, &new_tree), None);
+        let new_tree = shared_view(&self.app);
+        let tree_delta = shared_tree_diff(&self.last_tree, &new_tree);
+        let delta = merge_delta(tree_delta.clone(), None);
         self.last_tree = Arc::clone(&new_tree);
+        self.last_observe_delta = tree_delta;
         self.record_snapshot(self.rev, new_tree);
         self.state_hash = hash_state(&self.app.state());
         let result = json!({ "redone": frame.label });
-        self.record_log(LogEntry {
-            seq: self.rev,
-            rev: self.rev,
-            ts_ms: self.clock_ms,
-            actor: self.actor.clone(),
-            command: CommandRecord::Redo {
-                label: frame.label.clone(),
-            },
-            result: result.clone(),
-            undoable: false,
-            state_hash: self.state_hash.clone(),
-            effects: Vec::new(),
-        });
+        if self.log_enabled() {
+            self.record_log(LogEntry {
+                seq: self.rev,
+                rev: self.rev,
+                ts_ms: self.clock_ms,
+                actor: self.actor.clone(),
+                command: CommandRecord::Redo {
+                    label: frame.label.clone(),
+                },
+                result: result.clone(),
+                undoable: false,
+                state_hash: self.state_hash.clone(),
+                effects: Vec::new(),
+            });
+        }
         Ok(OpReport {
             result,
             delta,
@@ -1071,18 +1517,14 @@ impl<A: App> Session<A> {
                 .find(|(rev, _)| *rev == since)
                 .map(|(_, tree)| tree.as_ref())
                 .ok_or_else(|| {
+                    let cap = self.config.effective_snapshot_cap();
                     UserError::invalid(format!(
-                        "snapshot for rev {since} is no longer retained (history keeps at most {MAX_SNAPSHOT_HISTORY} revisions)"
+                        "snapshot for rev {since} is no longer retained (history keeps at most {cap} revisions)"
                     ))
                 })?;
             return Ok(observe_json(tree_diff(snapshot, &self.last_tree), self.rev));
         }
-        let prev = if self.snapshots.len() >= 2 {
-            self.snapshots[self.snapshots.len() - 2].1.as_ref()
-        } else {
-            self.snapshots[0].1.as_ref()
-        };
-        Ok(observe_json(tree_diff(prev, &self.last_tree), self.rev))
+        Ok(observe_json(self.last_observe_delta.clone(), self.rev))
     }
 
     /// Compact summary, optionally trimmed to a rough token budget.
@@ -1256,7 +1698,9 @@ impl<A: App> Session<A> {
         }
     }
 
-    /// Semantic tree snapshot at an earlier revision (for tests and debugging).
+    /// Semantic tree snapshot at an earlier revision (for tests and debugging). Only
+    /// revisions retained under `SessionConfig::snapshot_history` are available; the
+    /// current revision is always present.
     pub fn tree_at(&self, rev: u64) -> Option<&SemanticTree> {
         self.snapshots
             .iter()
@@ -1311,6 +1755,7 @@ impl<A: App> Session<A> {
             capabilities: self.capabilities.clone(),
             snapshots,
             state_hash: self.state_hash.clone(),
+            config: self.config.clone(),
         }
     }
 
@@ -1407,7 +1852,7 @@ impl<A: App> Session<A> {
                     "actual": final_hash,
                 })));
             }
-            let tree = Arc::new(self.app.view());
+            let tree = shared_view(&self.app);
             let stored_tree = &checkpoint
                 .snapshots
                 .last()
@@ -1450,8 +1895,34 @@ impl<A: App> Session<A> {
             capabilities: _,
             snapshots,
             state_hash: _,
+            config: _checkpoint_config,
         } = checkpoint;
-        // `self.actor` and `self.principal` are intentionally preserved.
+        // `self.actor`, `self.principal` and `self.config` are intentionally preserved.
+        // The checkpoint's own limits were already validated against its contents; the
+        // receiving session now trims retained history to its configured bounds.
+        let last_observe_delta = if snapshots.len() >= 2 {
+            tree_diff(
+                &snapshots[snapshots.len() - 2].tree,
+                &snapshots[snapshots.len() - 1].tree,
+            )
+        } else {
+            empty_tree_delta()
+        };
+        let mut restored_snapshots: Vec<(u64, Arc<SemanticTree>)> = snapshots
+            .into_iter()
+            .map(|snapshot| (snapshot.rev, Arc::new(snapshot.tree)))
+            .collect();
+        let snapshot_cap = self.config.effective_snapshot_cap();
+        if restored_snapshots.len() > snapshot_cap {
+            let excess = restored_snapshots.len() - snapshot_cap;
+            restored_snapshots.drain(0..excess);
+        }
+        let log_cap = self.config.log_capacity;
+        let log = if log.len() > log_cap {
+            log[log.len() - log_cap..].to_vec()
+        } else {
+            log
+        };
         self.seed = seed;
         self.rng = rng;
         self.rev = rev;
@@ -1466,14 +1937,14 @@ impl<A: App> Session<A> {
             frame
         };
         self.undo_stack = undo_stack.into_iter().map(merge_frame_taint).collect();
+        trim_frames(&mut self.undo_stack, self.config.undo_depth);
         self.redo_stack = redo_stack.into_iter().map(merge_frame_taint).collect();
+        trim_frames(&mut self.redo_stack, self.config.undo_depth);
         self.taint = merge_taints(&existing_taint, &taint);
         self.capabilities = capabilities;
-        self.snapshots = snapshots
-            .into_iter()
-            .map(|snapshot| (snapshot.rev, Arc::new(snapshot.tree)))
-            .collect();
+        self.snapshots = restored_snapshots;
         self.last_tree = tree;
+        self.last_observe_delta = last_observe_delta;
         self.state_hash = state_hash;
         Ok(())
     }
@@ -1506,8 +1977,29 @@ impl<A: App> Session<A> {
         principal: Principal,
         init: impl FnOnce(&mut Ctx<'_>) -> A,
     ) -> Result<Self, UserError> {
+        Self::from_checkpoint_with_principal_and_config(
+            checkpoint,
+            actor,
+            principal,
+            SessionConfig::default(),
+            init,
+        )
+    }
+
+    /// Builds a new session from a checkpoint with an explicit actor, principal and
+    /// [`SessionConfig`]. The checkpoint is validated against its own declared limits and
+    /// the global ceilings, then the new session applies `config` and trims retained
+    /// history (snapshots, log, undo/redo frames) to those bounds.
+    pub fn from_checkpoint_with_principal_and_config(
+        checkpoint: SessionCheckpoint,
+        actor: Actor,
+        principal: Principal,
+        config: SessionConfig,
+        init: impl FnOnce(&mut Ctx<'_>) -> A,
+    ) -> Result<Self, UserError> {
         let seed = checkpoint.seed;
-        let mut session = Self::launch_with_principal(seed, actor, principal, init);
+        let mut session =
+            Self::launch_with_principal_and_config(seed, actor, principal, config, init);
         session.restore_checkpoint(checkpoint)?;
         Ok(session)
     }
@@ -1666,6 +2158,21 @@ fn validate_checkpoint_command(command: &CommandRecord) -> Result<(), UserError>
                 ))
             })?;
         }
+        CommandRecord::SignalBatch { events } => {
+            if events.is_empty() || events.len() > MAX_SIGNAL_BATCH {
+                return Err(invalid_checkpoint(format!(
+                    "checkpoint log signal batch must contain 1..={MAX_SIGNAL_BATCH} events"
+                )));
+            }
+            for event in events {
+                validate_signal_name(&event.name).map_err(|error| {
+                    invalid_checkpoint(format!(
+                        "checkpoint log signal batch has invalid name: {}",
+                        error.message
+                    ))
+                })?;
+            }
+        }
         CommandRecord::Undo { label } | CommandRecord::Redo { label } => {
             if label.is_empty() {
                 return Err(invalid_checkpoint(
@@ -1699,6 +2206,7 @@ fn validate_checkpoint_log_entry(
         &entry.command,
         CommandRecord::Timer { .. }
             | CommandRecord::Signal { .. }
+            | CommandRecord::SignalBatch { .. }
             | CommandRecord::Undo { .. }
             | CommandRecord::Redo { .. }
     );
@@ -1771,14 +2279,17 @@ fn validate_checkpoint_shape(checkpoint: &SessionCheckpoint) -> Result<(), UserE
     if !is_valid_state_hash(&checkpoint.state_hash) {
         return Err(invalid_checkpoint("checkpoint state hash is malformed"));
     }
+    checkpoint.config.validate_checkpoint()?;
     if checkpoint.snapshots.is_empty() {
         return Err(invalid_checkpoint(
             "checkpoint has no semantic tree snapshots",
         ));
     }
-    if checkpoint.snapshots.len() > MAX_SNAPSHOT_HISTORY {
+    let snapshot_cap = checkpoint.config.effective_snapshot_cap();
+    if checkpoint.snapshots.len() > snapshot_cap {
         return Err(invalid_checkpoint(format!(
-            "checkpoint retains more than {MAX_SNAPSHOT_HISTORY} semantic tree snapshots"
+            "checkpoint retains {} semantic tree snapshots, exceeding its configured limit of {snapshot_cap}",
+            checkpoint.snapshots.len()
         )));
     }
     if checkpoint.snapshots.last().map(|snapshot| snapshot.rev) != Some(checkpoint.rev) {
@@ -1804,9 +2315,10 @@ fn validate_checkpoint_shape(checkpoint: &SessionCheckpoint) -> Result<(), UserE
             "checkpoint semantic tree snapshots must have contiguous revs",
         ));
     }
-    if checkpoint.log.len() > MAX_LOG_ENTRIES {
+    if checkpoint.log.len() > checkpoint.config.log_capacity {
         return Err(invalid_checkpoint(format!(
-            "checkpoint log exceeds {MAX_LOG_ENTRIES} entries"
+            "checkpoint log exceeds its configured limit of {} entries",
+            checkpoint.config.log_capacity
         )));
     }
     if checkpoint
@@ -1855,7 +2367,10 @@ fn validate_checkpoint_shape(checkpoint: &SessionCheckpoint) -> Result<(), UserE
                 "checkpoint at rev 0 must not contain log, timers or undo/redo frames",
             ));
         }
-    } else {
+    } else if checkpoint.config.log_capacity > 0 && !checkpoint.log.is_empty() {
+        // A log-disabled session may be restored into a log-enabled one before any new
+        // transition has recorded an entry; an empty log at a non-zero rev stays valid
+        // and the next transition resumes the contiguous sequence.
         let last = checkpoint
             .log
             .last()
@@ -1875,23 +2390,31 @@ fn validate_checkpoint_shape(checkpoint: &SessionCheckpoint) -> Result<(), UserE
             &mut prev_effect_seq,
         )?;
     }
-    if checkpoint.snapshots.iter().any(|snapshot| {
-        snapshot.rev > 0 && !checkpoint.log.iter().any(|entry| entry.rev == snapshot.rev)
-    }) {
-        return Err(invalid_checkpoint(
-            "checkpoint semantic tree snapshots must have matching log entries",
-        ));
+    // Snapshots older than the retained log suffix may legitimately have lost their
+    // matching log entry (for example with a small log limit); snapshots inside the log
+    // range must still match. When the log is disabled entirely there is nothing to check.
+    if let Some(first_log_rev) = checkpoint.log.first().map(|entry| entry.rev) {
+        if checkpoint.snapshots.iter().any(|snapshot| {
+            snapshot.rev > 0
+                && snapshot.rev >= first_log_rev
+                && !checkpoint.log.iter().any(|entry| entry.rev == snapshot.rev)
+        }) {
+            return Err(invalid_checkpoint(
+                "checkpoint semantic tree snapshots must have matching log entries",
+            ));
+        }
     }
     validate_checkpoint_timers(
         &checkpoint.timers,
         checkpoint.next_timer_order,
         "checkpoint",
     )?;
-    if checkpoint.undo_stack.len() > MAX_UNDO_ENTRIES
-        || checkpoint.redo_stack.len() > MAX_UNDO_ENTRIES
+    if checkpoint.undo_stack.len() > checkpoint.config.undo_depth
+        || checkpoint.redo_stack.len() > checkpoint.config.undo_depth
     {
         return Err(invalid_checkpoint(format!(
-            "checkpoint undo/redo stacks exceed {MAX_UNDO_ENTRIES} frames"
+            "checkpoint undo/redo stacks exceed its configured limit of {} frames",
+            checkpoint.config.undo_depth
         )));
     }
     for (name, frames) in [
@@ -1927,6 +2450,52 @@ fn validate_signal_name(name: &str) -> Result<(), UserError> {
     Ok(())
 }
 
+fn validate_signal_batch(events: &[SignalEvent]) -> Result<(), UserError> {
+    if events.is_empty() {
+        return Err(
+            UserError::invalid_input("signal batch must contain at least one event")
+                .with_field("events"),
+        );
+    }
+    if events.len() > MAX_SIGNAL_BATCH {
+        return Err(UserError::invalid_input(format!(
+            "signal batch exceeds {MAX_SIGNAL_BATCH} events"
+        ))
+        .with_field("events")
+        .with_details(json!({
+            "limit": MAX_SIGNAL_BATCH,
+            "actual": events.len(),
+        })));
+    }
+    for (index, event) in events.iter().enumerate() {
+        validate_signal_name(&event.name).map_err(|error| {
+            error.with_details(json!({
+                "index": index,
+                "name": event.name,
+                "limit": MAX_SIGNAL_NAME_LEN,
+            }))
+        })?;
+    }
+    Ok(())
+}
+
+fn shared_view<A: App>(app: &A) -> Arc<SemanticTree> {
+    match app.view_shared() {
+        Some(tree) => tree,
+        None => Arc::new(app.view()),
+    }
+}
+
+/// Diffs two shared tree snapshots. Reusing the same `Arc` (for example from an app's
+/// cached `view_shared`) is a no-op and avoids a full-tree traversal.
+fn shared_tree_diff(before: &Arc<SemanticTree>, after: &Arc<SemanticTree>) -> Value {
+    if Arc::ptr_eq(before, after) {
+        empty_tree_delta()
+    } else {
+        tree_diff(before, after)
+    }
+}
+
 fn sorted_timers(heap: &BinaryHeap<TimerEntry>) -> Vec<TimerEntry> {
     let mut timers = heap.clone().into_vec();
     timers.sort_by_key(|timer| (timer.fire_at, timer.order));
@@ -1956,9 +2525,10 @@ fn frame_from_checkpoint(frame: CheckpointFrame) -> UndoFrame {
     }
 }
 
-fn trim_frames(frames: &mut Vec<UndoFrame>) {
-    if frames.len() > MAX_UNDO_ENTRIES {
-        let excess = frames.len() - MAX_UNDO_ENTRIES;
+fn trim_frames(frames: &mut Vec<UndoFrame>, limit: usize) {
+    let limit = limit.min(MAX_UNDO_ENTRIES);
+    if frames.len() > limit {
+        let excess = frames.len() - limit;
         frames.drain(0..excess);
     }
 }

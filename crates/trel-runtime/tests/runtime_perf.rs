@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use trel_core::*;
 use trel_runtime::*;
@@ -349,4 +351,265 @@ fn state_hash_and_token_estimate_keep_their_exact_contract() {
     assert_eq!(trel_runtime::diff::hash_state(&value), "9273d33e043970ca");
     // Serialized length is 49 bytes -> ceil(49 / 4) = 13 tokens.
     assert_eq!(trel_runtime::diff::estimate_tokens(&value), 13);
+}
+
+/// Large-tree app that accepts streamed token signals and counts how often the runtime
+/// materializes its view, so batch vs sequential overhead is observable deterministically.
+struct StreamScaleApp {
+    rows: usize,
+    stream: String,
+    view_calls: Arc<AtomicUsize>,
+}
+
+impl StreamScaleApp {
+    fn new(rows: usize) -> Self {
+        Self {
+            rows,
+            stream: String::new(),
+            view_calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl App for StreamScaleApp {
+    fn name(&self) -> &'static str {
+        "StreamScale"
+    }
+
+    fn view(&self) -> SemanticTree {
+        self.view_calls.fetch_add(1, Ordering::SeqCst);
+        let rows: Vec<Node> = (0..self.rows)
+            .map(|i| {
+                Node::new(format!("row/{i}"), Role::Row, format!("Row {i}")).children(vec![
+                    Node::new(format!("row/{i}/title"), Role::Cell, format!("Row {i}"))
+                        .value(format!("Row {i}")),
+                    Node::new(format!("row/{i}/done"), Role::Checkbox, "Done").checked(i % 3 == 0),
+                ])
+            })
+            .collect();
+        SemanticTree::new(Node::new("app", Role::Window, "Stream").children(vec![
+            Node::new("stream", Role::Text, "Stream").value(self.stream.clone()),
+            Node::new("table", Role::Table, "Rows").children(rows),
+        ]))
+    }
+
+    fn describe(&self) -> Value {
+        json!({
+            "screen": "Stream",
+            "state": { "rows": self.rows, "stream_len": self.stream.len() }
+        })
+    }
+
+    fn state(&self) -> Value {
+        json!({ "stream_scale": { "rows": self.rows, "stream": self.stream } })
+    }
+
+    fn snapshot(&self) -> Value {
+        json!({ "rows": self.rows, "stream": self.stream })
+    }
+
+    fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
+        self.rows = snapshot["rows"].as_u64().unwrap_or(0) as usize;
+        self.stream = snapshot["stream"].as_str().unwrap_or_default().to_string();
+        Ok(())
+    }
+
+    fn capabilities(&self) -> Vec<IntentSpec> {
+        Vec::new()
+    }
+
+    fn invoke(
+        &mut self,
+        _intent: &str,
+        _input: Value,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        Err(UserError::unknown_intent("stream"))
+    }
+
+    fn act(
+        &mut self,
+        node: &str,
+        action: Action,
+        _arg: Option<&str>,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        Err(UserError::action_not_allowed(node, action, &[]))
+    }
+
+    fn on_event(
+        &mut self,
+        event: HostEvent,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        if let HostEvent::Signal { name, payload } = event {
+            if name == "token" {
+                let piece = payload["text"].as_str().unwrap_or_default().to_string();
+                self.stream.push_str(&piece);
+                return Ok(TransitionOutcome::unit().with_delta(json!({
+                    "tokens": [piece],
+                    "last": piece,
+                    "added": ["hijack"],
+                })));
+            }
+        }
+        Ok(TransitionOutcome::unit())
+    }
+}
+
+#[test]
+fn batched_token_stream_does_one_view_hash_log_and_snapshot_commit() {
+    let rows = 300usize;
+    let tokens = 200usize;
+    let events: Vec<SignalEvent> = (0..tokens)
+        .map(|i| {
+            SignalEvent::new(
+                "token",
+                json!({ "text": format!("{}", char::from(b'a' + (i % 26) as u8)) }),
+            )
+        })
+        .collect();
+
+    // Sequential single-signal ingestion pays one full commit per token.
+    let mut sequential = Session::launch_as(7, Actor::test(), |_| StreamScaleApp::new(rows));
+    for event in &events {
+        sequential
+            .signal(&event.name, event.payload.clone())
+            .unwrap();
+    }
+    assert_eq!(sequential.rev(), tokens as u64);
+    assert_eq!(sequential.log().len(), tokens);
+    assert_eq!(
+        sequential.app().view_calls.load(Ordering::SeqCst),
+        tokens + 1,
+        "launch plus each single signal materializes the whole view"
+    );
+    assert!(sequential
+        .log()
+        .iter()
+        .all(|entry| matches!(entry.command, CommandRecord::Signal { .. })));
+
+    // Batched ingestion pays one commit for the whole token stream.
+    let mut batched = Session::launch_as(7, Actor::test(), |_| StreamScaleApp::new(rows));
+    let report = batched.signal_batch(events.clone()).unwrap();
+    assert_eq!(batched.rev(), 1);
+    assert_eq!(batched.log().len(), 1);
+    assert_eq!(
+        batched.app().view_calls.load(Ordering::SeqCst),
+        2,
+        "launch plus one commit materializes the whole view once for the batch"
+    );
+    assert_eq!(
+        batched.state(),
+        sequential.state(),
+        "final app state is identical"
+    );
+    assert_eq!(
+        batched.tree_json(),
+        sequential.tree_json(),
+        "final semantic tree is identical"
+    );
+    assert_eq!(batched.state_hash(), sequential.state_hash());
+    assert_eq!(report.rev, 1);
+    assert_eq!(report.result, json!({ "applied": tokens }));
+    assert_eq!(report.delta["tokens"].as_array().unwrap().len(), tokens);
+    assert_eq!(report.delta["changed"], json!(["stream"]));
+    assert_eq!(report.delta["added"], json!([]));
+    assert!(!report.delta["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|value| value == "hijack"));
+    assert_eq!(
+        batched.observe(None).unwrap(),
+        batched.observe(Some(0)).unwrap(),
+        "one commit and one snapshot suffice for the whole token stream"
+    );
+    let batch_entry = &batched.log()[0];
+    assert_eq!(
+        batch_entry.command.label(),
+        format!("signal_batch:{tokens}")
+    );
+    assert!(matches!(
+        batch_entry.command,
+        CommandRecord::SignalBatch { .. }
+    ));
+
+    // Lightweight config bounds the retained history even further while preserving the
+    // final state/tree/diff for long streaming sessions.
+    let light = SessionConfig::lightweight()
+        .snapshot_history(0)
+        .log_capacity(0)
+        .undo_depth(0);
+    let mut light_batch = Session::launch_as_with_config(7, Actor::test(), light.clone(), |_| {
+        StreamScaleApp::new(rows)
+    });
+    light_batch.signal_batch(events).unwrap();
+    assert_eq!(light_batch.app().view_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(light_batch.state_hash(), sequential.state_hash());
+    assert_eq!(light_batch.tree_json(), sequential.tree_json());
+    assert!(light_batch.log().is_empty());
+    assert!(light_batch.tree_at(0).is_none());
+    assert!(light_batch.tree_at(1).is_some());
+    assert_eq!(
+        light_batch.observe(None).unwrap()["changed"],
+        json!(["stream"])
+    );
+    let checkpoint = light_batch.export_checkpoint();
+    assert_eq!(checkpoint.config, light);
+    assert_eq!(checkpoint.snapshots.len(), 1);
+    assert!(checkpoint.log.is_empty());
+}
+
+#[test]
+#[ignore = "run with --ignored --nocapture for batch vs sequential streaming timings"]
+fn ignored_batch_streaming_benchmark() {
+    let rows = 4_000usize;
+    let tokens = 200usize;
+    let events: Vec<SignalEvent> = (0..tokens)
+        .map(|i| {
+            SignalEvent::new(
+                "token",
+                json!({ "text": format!("{}", char::from(b'a' + (i % 26) as u8)) }),
+            )
+        })
+        .collect();
+
+    let seq_started = Instant::now();
+    let mut sequential = Session::launch_as(7, Actor::test(), |_| StreamScaleApp::new(rows));
+    for event in &events {
+        sequential
+            .signal(&event.name, event.payload.clone())
+            .unwrap();
+    }
+    let sequential_ms = elapsed_ms(seq_started.elapsed());
+
+    let batch_started = Instant::now();
+    let mut batched = Session::launch_as(7, Actor::test(), |_| StreamScaleApp::new(rows));
+    batched.signal_batch(events.clone()).unwrap();
+    let batch_ms = elapsed_ms(batch_started.elapsed());
+
+    let light_started = Instant::now();
+    let mut light = Session::launch_as_with_config(
+        7,
+        Actor::test(),
+        SessionConfig::lightweight()
+            .snapshot_history(0)
+            .log_capacity(0)
+            .undo_depth(0),
+        |_| StreamScaleApp::new(rows),
+    );
+    light.signal_batch(events).unwrap();
+    let light_ms = elapsed_ms(light_started.elapsed());
+
+    assert_eq!(batched.state_hash(), sequential.state_hash());
+    assert_eq!(light.state_hash(), sequential.state_hash());
+    println!(
+        "streaming benchmark: rows={rows} nodes={} tokens={tokens} sequential={sequential_ms:.2}ms \
+         batch={batch_ms:.2}ms light_batch={light_ms:.2}ms view_calls seq={} batch={} light={}",
+        batched.tree().flatten().len(),
+        sequential.app().view_calls.load(Ordering::SeqCst),
+        batched.app().view_calls.load(Ordering::SeqCst),
+        light.app().view_calls.load(Ordering::SeqCst),
+    );
 }
