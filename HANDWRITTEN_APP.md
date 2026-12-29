@@ -1045,7 +1045,9 @@ Node::new("chat/composer", Role::TextInput, "Message")
     .action(Action::Press)
 ```
 
-也可以在窗口创建后通过 `TrelView::set_submit_on_enter(enabled, cx)` 切换，并用
+HTML 交互预览（`trel preview --serve` / `RenderOptions::submit_on_enter`）提供同语义的
+`--submit-on-enter` 开关（单行 Enter 提交并保持焦点、Textarea Enter/Cmd+Ctrl+Enter 提交/
+Shift+Enter 换行、IME 守卫；默认关闭）。也可以在窗口创建后通过 `TrelView::set_submit_on_enter(enabled, cx)` 切换，并用
 `TrelView::submit_on_enter()` 查询当前值。
 
 行为契约：
@@ -1672,13 +1674,24 @@ if let Some(fonts) = macos_bundle_font_dir() {
 `NATIVE_RENDERER_GUIDE.md` 中“GPUI 0.3 没有窗口无障碍挂载点、Windows UIA 必须由宿主自建
 `UiaBridge`、macOS 尚未桥接”的描述是**错误**的；相关文档已修正，Trel 现已接入 GPUI 内置
 AccessKit：`TrelView` 在 `window.is_a11y_active()` 时通过根容器的 `a11y_synthetic_children`
-把语义节点作为合成子节点发布（稳定 hash `NodeId`、角色/标签/值/说明/状态、上一帧物理像素
-bounds），并用 `Window::on_a11y_action` 把 Click/Focus/SetValue 映射回
-`ActionEvent`/`on_action`（SetValue 从 `ActionData::Value`/`NumericValue` 填充 `arg`）。
-`crates/trel-render-gpui/tests/a11y_integration.rs` 在 mock 平台激活真实 GPUI a11y 树并校验
-节点；真实屏幕阅读器交互仍需各平台桌面手工核对。当前合成子节点以根容器下的扁平列表发布
-（保留每个节点的角色/标签/值/状态/几何，不保留父子嵌套），`UiaBridge` 仅保留给不走 GPUI
-适配器的非 Windows/自建窗口宿主。
+发布保留语义父子层级的合成节点（稳定 hash `NodeId`、角色/标签/值/说明/状态、上一帧物理像素
+bounds；`Window` 根映射到渲染容器，仅顶层语义节点挂在根容器下）。`Window::on_a11y_action`
+注册的 Click/Focus/SetValue 行为：
+
+- Click：按节点声明的 `Click`/`Press` 转发 `ActionEvent`；
+- Focus：转发 `ActionEvent` 的同时把原生 GPUI 焦点移到该节点（`focused_node_id` 与键盘焦点
+  同步；禁用节点不抢焦点）；
+- SetValue/SetText：从 `ActionData::Value`/`NumericValue` 填充 `ActionEvent.arg`；对可编辑
+  输入更新本地草稿（清 IME 标记、光标移到末尾、按 `max-length` 截断）并触发
+  `on_text_change`，对 Slider/Rating/Combobox/Checkbox 等已有本地预览的控件更新预览并触发
+  `on_value_change`，同时仍通知 `on_action` 供宿主调用 `Session::act(..., arg)` 提交。
+
+宿主可直接在 `on_action` 里把 `ActionEvent { node_id, role, action, arg }` 一对一交给
+`Session::act(&node_id, action, arg.as_deref())`。`TrelView::handle_accessibility_action`
+暴露同一本地效果 + 回调入口（供测试/自建宿主使用）。`crates/trel-render-gpui/tests/a11y_integration.rs`
+在 mock 平台激活真实 GPUI a11y 树并校验层级、Focus 真实焦点与 SetValue 草稿/值预览/回调；
+真实屏幕阅读器交互（VoiceOver/Narrator/NVDA/Orca）仍需各平台桌面手工核对。
+`UiaBridge` 仅保留给不走 GPUI 适配器的非 GPUI/自建窗口宿主。
 
 当前仍可用的纯映射辅助（跨平台、无需窗口，便于测试/自定义适配）：
 

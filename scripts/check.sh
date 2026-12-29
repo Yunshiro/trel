@@ -9,6 +9,7 @@ cargo fmt \
   -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite \
   -p trel-runtime -p trel-test -p trel-proto \
   -p trel-macros -p trel-cli -p trel-platform-windows \
+  -p trel-platform-macos -p trel-platform-linux \
   -p trel-contract-tests -p trel-bench -- --check
 
 cargo clippy --workspace --all-targets --locked -- -D warnings

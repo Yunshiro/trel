@@ -90,12 +90,26 @@ run(tree, options);
   宿主自行 clamp。
 - **macOS 平台原语**：`trel-platform-macos` 提供与 Windows 同构的独立 crate：`window_style`
   （NSWindow 置顶/可见性/`hidesOnDeactivate`，AppKit 非主线程返回 `Unavailable`，
-  `set_skip_taskbar` 为 `Unsupported`）、Dock badge/attention、`UNUserNotificationCenter`
-  通知校验/展示（bundle guard）、Carbon 全局快捷键解析/注册/事件队列、`flock`+Unix socket
-  单实例/激活转发、钥匙串 `SecItem*`，以及 `bundle_resources_dir`/`bundle_fonts_dir`（从
+  `set_skip_taskbar` 为 `Unsupported`）、Dock badge/attention、`NSStatusItem` 托盘与菜单
+  （`Tray`/`TrayConfig`/`TrayMenuEntry`/`TrayEvent`，有界队列/回调，主线程 AppKit）、
+  `UNUserNotificationCenter` 通知校验/展示（bundle guard）与显式
+  `install_notification_delegate` 点击激活桥（`NotificationActivation`）、GPUI 安全的 Dock
+  reopen 观察器（`install_reopen_observer` 动态子类代理现有 `NSApplicationDelegate` 并转发
+  原始实现，`ReopenEvent` 队列；`handle_application_reopen` 供自定义 delegate 调用）、
+  Carbon 全局快捷键解析/注册/事件队列、`flock`+Unix socket 单实例/激活转发、钥匙串
+  `SecItem*`，以及 `bundle_resources_dir`/`bundle_fonts_dir`（从
   `.app/Contents/MacOS/exe` 推导 `Contents/Resources`，可传给 `RenderOptions::font_dir`）。
   `trel-render-gpui::native` 在 macOS 从 raw AppKit `NSView` 取其 `NSWindow` 并应用上述窗口
-  标志；非 macOS 目标返回 `Unsupported` 桩。
+  标志；非 macOS 目标返回 `Unsupported` 桩。完整接入示例见
+  `crates/trel-render-gpui/examples/macos_host.rs`；真实通知横幅/点击投递仍需已打包签名
+  的 `.app`（代码签名/公证流水线不在仓库内），托盘/通知/Carbon/窗口效果需桌面手工 QA。
+- **Linux 平台原语**：`trel-platform-linux` 是零依赖独立 crate（非 Linux 目标为 `Unsupported`
+  桩）：真实 `flock`+Unix socket `SingleInstance` 激活转发、EWMH 窗口标志（`wmctrl`/`xprop`
+  桥接，X11/XWayland；`hides_on_deactivate` 为 `Unsupported`）、FreeDesktop 通知
+  （`notify-send`）、`secret-tool` 密钥桥、XDG 路径/字体资源目录、可移植快捷键解析与托盘
+  模型/事件队列。明确边界：X11 `XGrabKey`/Wayland global shortcuts 后端与
+  StatusNotifierItem D-Bus 托盘后端仍未实现（返回明确 `Unsupported` 与 `backend_status()`）；
+  无桌面工具/会话时返回结构化 `Unavailable`，Linux 运行时测试在 Linux CI/桌面运行。
 - **语义树更新**：渲染器从不修改语义树。`on_action` 收到的 `ActionEvent { node_id, role, action, arg }`（`arg` 可用于带参数动作/AccessKit SetValue，其余为 `None`；可直接传 `Session::act(node_id, action, arg.as_deref())`）
   应交给宿主状态机/运行时处理；宿主生成新的 `SemanticTree` 后调用 `TrelView::set_tree(tree, cx)`；
   需要替换回调时用 `TrelView::set_on_action` / `set_on_text_change` / `set_on_drag_drop` /
@@ -222,12 +236,17 @@ run(tree, options);
   `ellipsis=N`/`max-chars=N`（字素簇感知省略）以及 `link`/`href`/`url` 的强调色下划线视觉样式
   （不打开 URL）。
 - **无障碍**：已接入 GPUI 0.3 内置 AccessKit（macOS/Windows/Linux 平台适配器）。`TrelView`
-  在 `window.is_a11y_active()` 时通过根容器 `a11y_synthetic_children` 发布每个语义节点（稳定
-  hash `NodeId`、`map_role`、label/value/description/state、上一帧物理像素 bounds），并用
-  `window.on_a11y_action` 把 AccessKit Click/Focus/SetValue 映射回 `ActionEvent`
-  （`tests/a11y_integration.rs` 在 mock 平台激活真实 a11y 树验证）。`accessibility::build_tree`
-  / `build_tree_with_bounds` 仍提供纯 `trel-platform-windows` 映射供非 GPUI 宿主/测试；
-  `UiaBridge` 仅保留给不走 GPUI 适配器的 Windows 宿主。
+  在 `window.is_a11y_active()` 时通过根容器的 `a11y_synthetic_children` 发布保留语义父子
+  层级的合成节点（稳定 hash `NodeId`、`map_role`、label/value/description/state、上一帧
+  物理像素 bounds；`Window` 根映射到渲染容器，仅在根容器下列出顶层语义节点）。通过
+  `window.on_a11y_action` 注册 Click/Focus/SetValue：Click 转发 `ActionEvent`；Focus 在转发
+  回调的同时把原生 GPUI 焦点移到对应节点；SetValue/SetText 把 `ActionData::Value`/
+  `NumericValue` 填入 `ActionEvent.arg`，对可编辑输入更新本地草稿并触发 `on_text_change`
+  （支持的值/开关控件同步本地预览并触发 `on_value_change`），仍通知 `on_action` 供宿主
+  提交会话（`tests/a11y_integration.rs` 在 mock 平台激活真实 a11y 树并验证层级与本地效果）。
+  `accessibility::build_tree` / `build_tree_with_bounds` 仍提供纯 `trel-platform-windows`
+  映射供非 GPUI 宿主/测试；`UiaBridge` 仅保留给不走 GPUI 适配器的 Windows 宿主。真实
+  VoiceOver/Narrator/NVDA/Orca 播报与平台动作投递仍需桌面手工 QA。
 
 ### 主题桥接覆盖的 token
 
@@ -315,8 +334,9 @@ assert!(is_supported(Role::Button));
    但交互式拖出/真实桌面 OLE 落盘仍需桌面会话；Checkbox/Radio/Switch/Combobox 与
    ExpansionTile/TreeView 有本地预览并通过回调上报，语义树始终由宿主拥有；`Progress` 圆形/
    不确定态与 Spinner/RefreshIndicator 使用主题 token 动画并遵守减少动态；`[css]`、
-   `[component.<key>]` 与打包字体仍不在原生层，但纯 AccessKit 树构建器
-   （`accessibility::build_tree`）与可选快捷键注册表（`shortcuts`）已提供。右键 ContextMenu、
+   `[component.<key>]` 与打包字体仍不在原生层，但 GPUI 内置 AccessKit（层级合成节点 +
+   Focus/SetValue 本地效果）、纯投影辅助（`accessibility::build_tree`）与可选快捷键注册表
+   （`shortcuts`）已提供；HTML 预览提供与原生一致的 `--submit-on-enter` Enter 提交语义。右键 ContextMenu、
    级联子菜单、HoverCard 延迟/可配置离开宽限期、Toast 可选自动消失/悬停暂停已接入；掉入/
    选取的 Upload 文件经 `accept` 过滤后本地记录并通过 `on_files_dropped` 上报。
 6. **验证与回归**：以 HTML 预览作为视觉参考时，运行 `cargo test -p trel-contract-tests --locked`
@@ -339,12 +359,16 @@ assert!(is_supported(Role::Button));
    截图并上传 artifact 供审阅提交，之后 CI 字节校验；真实 GPU golden 与驱动/字体环境绑定，
    不跨 GPU/OS 移植）。用 `cargo run -p trel-bench --release -- --quick` 检查启动/运行时/HTML/
    原生 mock 帧基线（见 [BENCHMARKS.md](BENCHMARKS.md)）；`--quick --only chat` 运行 1000 条
-   虚拟化聊天消息的流式追加基准（报告帧耗时、增量解析统计与渲染项数）。Windows CI 的
+   虚拟化聊天消息的流式追加基准（报告帧耗时、增量解析统计、渲染项数与进程 RSS 前后/增量
+   KiB）。真实 tokio/OpenCode SSE 接入示例为 `examples/opencode_sse_host.rs`
+   （共享解析/重连辅助 `examples/support/opencode_sse.rs`，集成测试
+   `tests/opencode_sse_host.rs`；仅明文 `http://`，64 条批次 / 16ms tick，失败批次回滚后
+   重发布 `session.tree()`）。Windows CI 的
    `native-render-windows` 作业在 `UPDATE_SNAPSHOTS=0` 下运行 headless mock-platform/交互驱动
    测试、软件快照 golden 校验、契约测试与冒烟，不创建 GPU/真实窗口，不产生真实 GPU 帧或真实
    窗口像素结果；Linux CI 的 `native-render-linux-gpu` 作业在无显示服务器的 `ubuntu-latest` 上
    运行真实 `WgpuHeadlessRenderer` 截图/校验；macOS CI 的 `native-render-macos` 作业运行
-   `trel-platform-macos`、新增的 input/a11y/board/chat 集成测试与 macOS Metal
+   `trel-platform-macos`、input/a11y/board/chat/opencode_sse 集成测试与 macOS Metal
    `MetalHeadlessRenderer` 快照/校验（无已提交 manifest 时 `--update` 生成 5 个 fixture 并上传
    artifact）。**本机验证**：在安装 Xcode Metal Toolchain 的 macOS 上以
    `cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked -- --update`
@@ -362,11 +386,12 @@ assert!(is_supported(Role::Button));
   带输入法的桌面会话验证；macOS 手工 QA 清单：Cmd+←/→ 行首尾、Cmd+↑/↓ 文首尾、
   Cmd+Backspace/Delete 行删、Option+Backspace 删词、Option 死键输入（如 Option+e）、中文输入法
   组合中 Enter 不提交/不换行、流式 `set_tree` 期间草稿/焦点/候选保持。
-- 无异步 effect/后台任务集成；宿主负责异步状态并重建树。
-- 无障碍通过 GPUI 内置 AccessKit（合成子节点 + `on_a11y_action` 动作映射）接入；
+- 无异步 effect/后台任务集成；宿主负责异步状态并重建树（真实 tokio/OpenCode SSE 接入见
+  `examples/opencode_sse_host.rs` 与 `tests/opencode_sse_host.rs`，仅作为宿主集成示例）。
+- 无障碍通过 GPUI 内置 AccessKit（层级合成子节点 + `on_a11y_action` 动作映射，Focus 真实
+  转移焦点、SetValue 更新本地草稿/值预览并转发 `arg`）接入；
   `accessibility::build_tree`/`build_tree_with_bounds` 与 `UiaBridge` 仅作为非 GPUI 宿主的纯映射备用。
-  合成节点目前以根容器的扁平子节点发布（保留角色/标签/值/状态/bounds，不保留父子嵌套），
-  真实屏幕阅读器交互仍需桌面端手工核对；`tests/a11y_integration.rs` 在 mock 平台激活 a11y 树并校验节点。
+  真实屏幕阅读器交互仍需桌面端手工核对；`tests/a11y_integration.rs` 在 mock 平台激活 a11y 树并校验层级与本地效果。
 - 变量行高虚拟列表依赖首帧估算 + 后续布局探测回填，仍无预测量通道；自定义动能惯性滚动为
   可选（`RenderOptions::kinetic_scroll(true)` 或节点 `kinetic-scroll`，默认关闭以保持原行为）；
   高级 data grid（列拖拽/分组/导出）未实现；`Scroll` 仅绘制轻量滚动条占位。

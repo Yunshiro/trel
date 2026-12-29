@@ -5,6 +5,46 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Follow-up completion pass (all previously listed gaps except code signing/notarization):
+  - macOS P1: `trel-platform-macos` adds `NSStatusItem` tray/menu (`Tray`, `TrayConfig`,
+    `TrayMenuEntry`, `TrayEvent`, bounded queue/callback), opt-in
+    `UNUserNotificationCenterDelegate` click activation (`install_notification_delegate`,
+    `NotificationActivation` queue/callback, foreground banner presentation), and a GPUI-safe
+    Dock reopen bridge (`install_reopen_observer` dynamic delegate subclass forwarding the
+    original IMP, `ReopenEvent`, `handle_application_reopen`). Added
+    `trel-render-gpui/examples/macos_host.rs`, crate docs, and 35 platform tests.
+  - Accessibility: GPUI synthetic AccessKit nodes now preserve semantic parent/child
+    hierarchy (Window root maps to the rendered container; top-level semantic nodes only under
+    root). Focus actions move real GPUI keyboard focus; SetValue/SetText update local editable
+    drafts (clear IME mark, caret end, max-length) and supported value/toggle previews,
+    emit `on_text_change`/`on_value_change`, and still forward `ActionEvent.arg`;
+    `TrelView::handle_accessibility_action` exposes the same local-effect + callback path for
+    tests/hosts. `tests/a11y_integration.rs` verifies hierarchy, Focus, SetValue and Click.
+  - HTML preview parity: `trel-render-html::RenderOptions::submit_on_enter` and
+    `trel preview --submit-on-enter` implement single-line Enter submit (keep focus, flush
+    draft, Press preferred over Click, no-op without action), Textarea Enter/Cmd/Ctrl+Enter
+    submit, Shift+Enter newline, and IME composition guards (JS harness + Rust tests).
+  - Async host: `examples/opencode_sse_host.rs` + `examples/support/opencode_sse.rs` +
+    `tests/opencode_sse_host.rs` implement a real tokio runtime/HTTP/1.1 SSE client
+    (chunked/Content-Length/close-delimited), OpenCode event mapping/dedup, reconnect/retry
+    backoff, bounded 64-event/16ms batches, atomic rollback republish, draft/IME preservation
+    and `retry:` resume tests against a local mock SSE server. Added workspace/dev `tokio`.
+  - Benchmarks & persistence: `trel-bench` `native.chat_stream` now reports
+    `rss_before_kb`/`rss_after_kb`/`rss_delta_kb` (Linux `/proc`, macOS `task_info`/`ps`,
+    Windows `GetProcessMemoryInfo`), documented in `BENCHMARKS.md`; added compiled
+    `crates/trel-runtime/tests/handwritten_rusqlite.rs` for host-owned domain tables with
+    explicit schema/FK/index, transactional writeback, failure compensation, undo/redo and
+    restart reload, and updated `HANDWRITTEN_APP.md`.
+  - Linux platform crate: added zero-dependency `crates/trel-platform-linux` with real
+    `flock`+Unix-socket single instance/activation forwarding, EWMH `wmctrl`/`xprop` window
+    style bridge, `notify-send` notifications, `secret-tool` secret bridge, XDG
+    resource/font path helpers, portable hotkey parsing, tray model/event queue, and
+    `backend_status()`; Linux global hotkey manager and StatusNotifierItem tray backend remain
+    explicit `Unsupported` boundaries.
+  - Docs/CI: updated README/NATIVE_RENDERER_GUIDE/GAP/TESTING/AGENTS/HANDWRITTEN_APP and
+    included `trel-platform-linux`/macOS platform crate in fmt/CI verification. macOS `.app`
+    packaging, Developer ID signing and notarization remain out of scope (require Apple
+    credentials); real desktop VoiceOver/IME/tray/notification banner QA remains manual.
 - eros-facing native contracts and recipes:
   - `HANDWRITTEN_APP.md` documents hand-written `impl App` (required/optional methods,
     snapshot/restore/state/describe contracts, `HostEvent::Signal` shape,

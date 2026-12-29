@@ -103,10 +103,10 @@ in-memory queues).
 
 - macOS has no per-window taskbar or Dock exclusion flag; hiding the Dock icon
   is an application-wide activation policy owned by the host.
-- No real banner delivery, authorization UI or notification click activation
-  is exercised by automated tests; they require a bundled, signed desktop app.
-  The delegate/parsing queue is unit-tested without a bundle and unbundled
-  installs fail with `Unavailable` before calling UserNotifications.
+- No real banner delivery, authorization UI or click activation delivery is
+  exercised by automated tests; they require a bundled, signed desktop app.
+  The delegate/parsing/queue/callback path is unit-tested without a bundle and
+  unbundled installs fail with `Unavailable` before calling UserNotifications.
 - The reopen observer is exercised through its portable queue and structured
   `Unavailable` errors in tests; the dynamic subclass swap itself requires a
   real main-thread `NSApplication`/delegate and is covered by manual desktop

@@ -24,7 +24,7 @@ jobs:
           -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite
           -p trel-runtime -p trel-test -p trel-proto
           -p trel-macros -p trel-cli -p trel-platform-windows -p trel-platform-macos
-          -p trel-contract-tests -p trel-bench -- --check
+          -p trel-platform-linux -p trel-contract-tests -p trel-bench -- --check
 
   clippy:
     name: clippy
@@ -136,7 +136,8 @@ jobs:
         run: |
           cargo test -p trel-platform-macos --locked
           cargo test -p trel-render-gpui --locked --lib --test runtime_integration \
-            --test input_contracts --test a11y_integration --test board_drag --test chat_stream
+            --test input_contracts --test a11y_integration --test board_drag --test chat_stream \
+            --test opencode_sse_host
       - name: Real GPUI headless GPU snapshots (macOS Metal)
         id: gpu
         run: |
