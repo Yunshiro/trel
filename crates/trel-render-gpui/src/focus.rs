@@ -333,9 +333,11 @@ pub fn nav_key_from_key(key: &str, horizontal: bool) -> Option<NavKey> {
 /// Nodes participating in roving navigation inside `group`.
 pub fn nav_items<'a>(group: &'a Node, dismissed: &HashSet<String>) -> Vec<&'a Node> {
     let wanted = |role: Role| match group.role {
-        Role::PopupMenu | Role::ContextMenu | Role::CommandPalette => role == Role::Button,
+        Role::PopupMenu | Role::ContextMenu | Role::CommandPalette | Role::Button => {
+            matches!(role, Role::Button | Role::ListItem)
+        }
         Role::TabList => role == Role::Tab,
-        Role::List => role == Role::ListItem,
+        Role::List | Role::ListItem => role == Role::ListItem,
         _ => false,
     };
     group
@@ -378,6 +380,205 @@ pub fn navigation_target(
         (NavKey::Previous, None) => ids.len() - 1,
     };
     ids.get(index).cloned()
+}
+
+/// Keyboard action for a focused menu item (including cascading submenus).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuKeyAction {
+    /// Move focus to another item in the active menu list.
+    Focus(String),
+    /// Open the focused item's submenu and focus its first enabled item.
+    OpenSubmenu { parent: String, first_child: String },
+    /// Close the current submenu and focus its parent item.
+    CloseSubmenu { parent: String },
+}
+
+/// Returns the submenu children of a menu item (excluding tooltips), if it can
+/// host a cascading submenu.
+pub fn menu_submenu_children(node: &Node) -> Vec<&Node> {
+    if !matches!(node.role, Role::Button | Role::ListItem) {
+        return Vec::new();
+    }
+    node.children
+        .iter()
+        .filter(|child| child.role != Role::Tooltip)
+        .collect()
+}
+
+/// Finds the path from `root` to `target` as node references.
+fn node_path<'a>(root: &'a Node, target: &str) -> Option<Vec<&'a Node>> {
+    fn walk<'a>(node: &'a Node, target: &str, path: &mut Vec<&'a Node>) -> bool {
+        path.push(node);
+        if node.id == target {
+            return true;
+        }
+        for child in &node.children {
+            if walk(child, target, path) {
+                return true;
+            }
+        }
+        path.pop();
+        false
+    }
+    let mut path = Vec::new();
+    walk(root, target, &mut path).then_some(path)
+}
+
+/// Returns whether `node_id` sits inside a `PopupMenu`/`ContextMenu` subtree.
+pub fn is_menu_item(root: &Node, node_id: &str) -> bool {
+    node_path(root, node_id).is_some_and(|path| {
+        path.iter()
+            .any(|node| matches!(node.role, Role::PopupMenu | Role::ContextMenu))
+    })
+}
+
+/// Resolves the active menu list for `focused_id` (root menu or the immediate
+/// enclosing submenu parent), or `None` when focus is not in a menu.
+fn menu_context<'a>(
+    root: &'a Node,
+    focused_id: &str,
+    dismissed: &HashSet<String>,
+) -> Option<(Vec<&'a Node>, bool)> {
+    let path = node_path(root, focused_id)?;
+    let menu_index = path
+        .iter()
+        .rposition(|node| matches!(node.role, Role::PopupMenu | Role::ContextMenu))?;
+    // path: ... menu_root, item, [submenu_parent..., focused]
+    if path.len() < menu_index + 2 {
+        return None;
+    }
+    let parent = path[path.len() - 2];
+    let inside_submenu =
+        matches!(parent.role, Role::Button | Role::ListItem) && path.len() >= menu_index + 3;
+    if !inside_submenu && !matches!(parent.role, Role::PopupMenu | Role::ContextMenu) {
+        return None;
+    }
+    let group = parent;
+    let items = nav_items(group, dismissed);
+    Some((items, inside_submenu))
+}
+
+/// Pure menu keyboard navigation for arrows/Home/End/Left/Right.
+///
+/// Unlike [`navigation_target`], this understands focused items nested inside
+/// open cascading submenus: Up/Down/Home/End rove inside the active submenu,
+/// Right opens the focused item's submenu (focusing its first enabled child),
+/// and Left closes the submenu returning focus to its parent item.
+pub fn menu_navigation_target(
+    root: &Node,
+    focused_id: &str,
+    key: &str,
+    dismissed: &HashSet<String>,
+) -> Option<MenuKeyAction> {
+    let (items, inside_submenu) = menu_context(root, focused_id, dismissed)?;
+    match key {
+        "right" => {
+            let focused = root.find(focused_id)?;
+            if !focused.state.enabled {
+                return None;
+            }
+            let submenu = nav_items(focused, dismissed);
+            if let Some(first) = submenu.first() {
+                return Some(MenuKeyAction::OpenSubmenu {
+                    parent: focused.id.clone(),
+                    first_child: first.id.clone(),
+                });
+            }
+            None
+        }
+        "left" if inside_submenu => {
+            let path = node_path(root, focused_id)?;
+            let parent = path[path.len() - 2];
+            Some(MenuKeyAction::CloseSubmenu {
+                parent: parent.id.clone(),
+            })
+        }
+        "down" | "up" | "home" | "end" => {
+            if items.is_empty() {
+                return None;
+            }
+            let ids: Vec<&str> = items.iter().map(|node| node.id.as_str()).collect();
+            let current = ids.iter().position(|id| *id == focused_id);
+            let index = match (key, current) {
+                ("home", _) => 0,
+                ("end", _) => ids.len() - 1,
+                ("down", Some(index)) => (index + 1) % ids.len(),
+                ("up", Some(index)) => (index + ids.len() - 1) % ids.len(),
+                ("down", None) => 0,
+                ("up", None) => ids.len() - 1,
+                _ => return None,
+            };
+            ids.get(index)
+                .map(|id| MenuKeyAction::Focus((*id).to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Pure menu typeahead: matches enabled visible menu items whose label starts
+/// with `query` (case-insensitive). Repeating the same single-character query
+/// cycles through matching items starting after `current_id`.
+pub fn menu_typeahead_match<'a>(
+    items: &[&'a Node],
+    previous_query: &str,
+    query: &str,
+    current_id: Option<&str>,
+) -> Option<String> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let matches: Vec<&'a Node> = items
+        .iter()
+        .copied()
+        .filter(|node| node.label.to_lowercase().starts_with(&needle))
+        .collect();
+    if matches.is_empty() {
+        return None;
+    }
+    let repeat = previous_query.eq_ignore_ascii_case(query) && needle.chars().count() == 1;
+    if repeat {
+        if let Some(current) = current_id {
+            if let Some(pos) = matches.iter().position(|node| node.id == current) {
+                return matches
+                    .get((pos + 1) % matches.len())
+                    .map(|node| node.id.clone());
+            }
+        }
+    }
+    matches.first().map(|node| node.id.clone())
+}
+
+/// Returns the id of the active menu list holder for `focused_id` (the root
+/// menu or the immediate submenu parent item).
+pub fn menu_group_id(root: &Node, focused_id: &str, dismissed: &HashSet<String>) -> Option<String> {
+    let path = node_path(root, focused_id)?;
+    menu_context(root, focused_id, dismissed)?;
+    let parent = path.get(path.len().saturating_sub(2))?;
+    Some(parent.id.clone())
+}
+
+/// Resolves a printable character typed while focus is in a menu.
+///
+/// Returns `(group_id, target_item_id)` where `group_id` is the active menu or
+/// submenu parent (used as the typeahead buffer key so switching menus resets
+/// the query).
+pub fn menu_typeahead_target(
+    root: &Node,
+    focused_id: &str,
+    typed: &str,
+    previous_query: &str,
+    dismissed: &HashSet<String>,
+) -> Option<(String, String)> {
+    let (items, _) = menu_context(root, focused_id, dismissed)?;
+    let group_id = menu_group_id(root, focused_id, dismissed)?;
+    let mut query = previous_query.to_string();
+    if query.chars().count() >= 24 {
+        query.clear();
+    }
+    query.push_str(typed);
+    let target = menu_typeahead_match(&items, previous_query, &query, Some(focused_id))?;
+    Some((group_id, target))
 }
 
 /// Roles whose hover/focus can reveal an attached HoverCard.
@@ -709,6 +910,91 @@ mod tests {
         assert_eq!(
             overlay_anchor_id(&root, "menu").as_deref(),
             Some("trigger2")
+        );
+    }
+
+    #[test]
+    fn menu_keyboard_roving_enters_and_leaves_cascading_submenus() {
+        let root = Node::new("window", Role::Window, "Menu").child(
+            Node::new("menu", Role::PopupMenu, "Menu").children(vec![
+                Node::new("more", Role::Button, "More")
+                    .child(Node::new("sub", Role::Button, "Sub action").action(Action::Click)),
+                Node::new("after", Role::Button, "After").action(Action::Click),
+            ]),
+        );
+        let dismissed = HashSet::new();
+        assert!(is_menu_item(&root, "sub"));
+        assert!(!is_menu_item(&root, "window"));
+        assert_eq!(
+            menu_navigation_target(&root, "more", "right", &dismissed),
+            Some(MenuKeyAction::OpenSubmenu {
+                parent: "more".to_string(),
+                first_child: "sub".to_string(),
+            })
+        );
+        // Nested focus navigates inside the submenu, not the root menu.
+        assert_eq!(
+            menu_navigation_target(&root, "sub", "down", &dismissed),
+            Some(MenuKeyAction::Focus("sub".to_string()))
+        );
+        assert_eq!(
+            menu_navigation_target(&root, "sub", "left", &dismissed),
+            Some(MenuKeyAction::CloseSubmenu {
+                parent: "more".to_string()
+            })
+        );
+        // Root roving still cycles through root items only.
+        assert_eq!(
+            menu_navigation_target(&root, "more", "down", &dismissed),
+            Some(MenuKeyAction::Focus("after".to_string()))
+        );
+        assert_eq!(
+            menu_navigation_target(&root, "after", "up", &dismissed),
+            Some(MenuKeyAction::Focus("more".to_string()))
+        );
+        // Leaf item has no submenu to open.
+        assert_eq!(
+            menu_navigation_target(&root, "sub", "right", &dismissed),
+            None
+        );
+        // Not in a menu.
+        assert_eq!(
+            menu_navigation_target(&root, "window", "down", &dismissed),
+            None
+        );
+        let items = nav_items(root.find("menu").unwrap(), &dismissed);
+        assert_eq!(
+            menu_typeahead_match(&items, "", "a", Some("more")),
+            Some("after".to_string())
+        );
+        let submenu_items = nav_items(root.find("more").unwrap(), &dismissed);
+        assert_eq!(
+            menu_typeahead_match(&submenu_items, "s", "s", Some("sub")),
+            Some("sub".to_string()),
+            "only one S item: repeat stays on it"
+        );
+        // Two labels with the same prefix cycle on repeated single chars.
+        let multi = Node::new("menu", Role::PopupMenu, "Menu").children(vec![
+            Node::new("a1", Role::Button, "Alpha"),
+            Node::new("a2", Role::Button, "Also"),
+            Node::new("b", Role::Button, "Beta"),
+        ]);
+        let multi_items = nav_items(&multi, &dismissed);
+        assert_eq!(
+            menu_typeahead_match(&multi_items, "a", "a", Some("a1")),
+            Some("a2".to_string())
+        );
+        assert_eq!(
+            menu_typeahead_match(&multi_items, "a", "al", Some("a2")),
+            Some("a1".to_string())
+        );
+        assert_eq!(
+            menu_typeahead_match(&multi_items, "", "z", Some("a1")),
+            None
+        );
+        assert_eq!(
+            menu_typeahead_target(&root, "more", "a", "", &dismissed),
+            Some(("menu".to_string(), "after".to_string()))
         );
     }
 

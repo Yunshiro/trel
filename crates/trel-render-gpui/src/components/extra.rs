@@ -13,7 +13,7 @@ use crate::theme::ResolvedTheme;
 
 pub(crate) fn render_banner(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let inverse = node.parse_props().has_flag("inverse");
+    let inverse = node.compile_props().has_flag("inverse");
     let (bg, fg, border) = if inverse {
         (
             theme.colors.btn_bg,
@@ -207,7 +207,7 @@ pub(crate) fn code_viewer_lines(
 
 pub(crate) fn render_code_viewer(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let diff = tokens.has_flag("diff");
     let language = tokens.get("lang").map(str::to_string).unwrap_or_default();
     let code = node.value.clone().unwrap_or_else(|| node.label.clone());
@@ -237,7 +237,7 @@ pub(crate) fn render_code_viewer(node: &Node, ctx: &RenderContext<'_>) -> AnyEle
 
 pub(crate) fn render_column_header(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     if tokens.has_flag("hidden") {
         return div().into_any_element();
     }
@@ -382,12 +382,12 @@ pub(crate) fn table_parts(node: &Node) -> (Vec<&Node>, Vec<&Node>) {
 }
 
 pub(crate) fn slice_table_rows<'a>(node: &Node, rows: Vec<&'a Node>) -> Vec<&'a Node> {
-    let tokens = node.parse_props();
-    let Some(page_size) = tokens.u32("page-size") else {
+    let table = node.compile_props().table_props();
+    let Some(page_size) = table.page_size else {
         return rows;
     };
     let page_size = page_size.clamp(1, 500) as usize;
-    let page = tokens.u32("page").unwrap_or(1).max(1) as usize;
+    let page = table.page.max(1) as usize;
     let start = (page - 1).saturating_mul(page_size);
     rows.into_iter().skip(start).take(page_size).collect()
 }
@@ -396,7 +396,7 @@ pub(crate) fn render_table(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let (headers, rows) = table_parts(node);
     let rows = slice_table_rows(node, rows);
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let mut table = div()
         .flex()
         .flex_col()
@@ -438,7 +438,7 @@ pub(crate) fn render_table(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
             theme.colors.ink_muted,
         ));
     } else {
-        let striped = tokens.has_flag("striped");
+        let striped = tokens.table_props().striped;
         for (index, row) in rows.into_iter().enumerate() {
             let row_el = render_node(row, ctx);
             if striped && index % 2 == 1 {
@@ -459,25 +459,10 @@ pub(crate) fn render_table(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 }
 
 pub(crate) fn slider_parts(node: &Node) -> (f32, f32, f32, f32, String) {
-    let tokens = node.parse_props();
-    let min = tokens
-        .get("min")
-        .and_then(|v| v.parse::<f32>().ok())
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0);
-    let mut max = tokens
-        .get("max")
-        .and_then(|v| v.parse::<f32>().ok())
-        .filter(|v| v.is_finite())
-        .unwrap_or(100.0);
-    if max <= min {
-        max = min + 1.0;
-    }
-    let step = tokens
-        .get("step")
-        .and_then(|v| v.parse::<f32>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(1.0);
+    let slider = node.compile_props().slider_props();
+    let min = slider.min as f32;
+    let max = slider.max as f32;
+    let step = slider.step as f32;
     let value = node
         .value
         .as_deref()
@@ -485,8 +470,7 @@ pub(crate) fn slider_parts(node: &Node) -> (f32, f32, f32, f32, String) {
         .filter(|v| v.is_finite())
         .unwrap_or(min)
         .clamp(min, max);
-    let suffix = tokens.get("suffix").unwrap_or("").to_string();
-    (min, max, step, value, suffix)
+    (min, max, step, value, slider.suffix)
 }
 
 pub(crate) fn format_number(value: f32) -> String {
@@ -716,7 +700,7 @@ pub(crate) fn date_grid_rows(
 
 pub(crate) fn render_date_picker(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let (year, month) = crate::calendar::picker_month(node.value.as_deref(), tokens.get("month"));
     let selected = node
         .value
@@ -780,7 +764,7 @@ pub(crate) fn render_date_picker(node: &Node, ctx: &RenderContext<'_>) -> AnyEle
 
 pub(crate) fn render_time_picker(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let value = node.value.clone().unwrap_or_default();
     let mut column = div().flex().flex_col().gap(px(theme.spacing.xs)).w_full();
     if !node.label.is_empty() {
@@ -859,8 +843,8 @@ pub fn pagination_window(current: usize, pages: usize, width: usize) -> Vec<Opti
 }
 
 pub(crate) fn pagination_state(node: &Node) -> (usize, usize) {
-    let tokens = node.parse_props();
-    let pages = tokens.u32("pages").unwrap_or(1).max(1) as usize;
+    let props = node.compile_props();
+    let pages = props.int("pages").unwrap_or(1).max(1) as usize;
     let current = node
         .value
         .as_deref()

@@ -53,6 +53,7 @@ pub(crate) struct RenderCtx<'a> {
     pub on_action: Option<&'a ActionCallback>,
     pub allow_local_images: bool,
     pub virtual_scroll: VirtualScrollOptions,
+    pub scale_factor: f32,
 }
 
 pub(crate) fn emit_click_listener(
@@ -192,6 +193,11 @@ pub(crate) fn render_view(
         .virtual_lists
         .borrow_mut()
         .retain(|id, _| all_ids.contains(id));
+    view.state.kinetic_lists.retain(|id| all_ids.contains(id));
+    view.state
+        .rich_markdown
+        .borrow_mut()
+        .retain(|id, _| all_ids.contains(id));
     view.state.hovered_toasts.retain(|id| all_ids.contains(id));
     view.state
         .toast_remaining
@@ -319,6 +325,7 @@ pub(crate) fn render_view(
         virtual_scroll,
         ..
     } = view;
+    let scale_factor = window.scale_factor();
     let mut ctx = RenderCtx {
         theme,
         root: &tree.root,
@@ -328,6 +335,7 @@ pub(crate) fn render_view(
         on_action: on_action.as_ref(),
         allow_local_images: *allow_local_images,
         virtual_scroll: *virtual_scroll,
+        scale_factor,
     };
     render_window(&tree.root, &mut ctx)
 }
@@ -529,7 +537,7 @@ impl TrelView {
                                 == Some(id)
                     })
                     .map(|(node, _)| {
-                        let tokens = node.parse_props();
+                        let tokens = node.compile_props();
                         let delay = tokens
                             .u32("delay")
                             .map(|ms| Duration::from_millis(u64::from(ms)))
@@ -718,6 +726,9 @@ impl TrelView {
         }
         if let Some((source, target)) = self.state.drag.finish() {
             if let Some(event) = DragDropEvent::from_tree(&self.tree.root, &source, &target) {
+                if let Some(callback) = &self.on_host_event {
+                    callback(event.to_host_event(trel_core::DragPhase::Drop));
+                }
                 if let Some(callback) = &self.on_drag_drop {
                     callback(event);
                 }
@@ -733,13 +744,56 @@ impl TrelView {
         }
     }
 
-    pub(crate) fn scroll_node_by(&mut self, node_id: &str, delta_y: f32, cx: &mut Context<Self>) {
-        let mut lists = self.state.virtual_lists.borrow_mut();
-        if let Some(state) = lists.get_mut(node_id) {
-            state.scroll_by(delta_y);
-            drop(lists);
-            cx.notify();
+    pub(crate) fn scroll_node_by(
+        &mut self,
+        node_id: &str,
+        delta_y: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut start_kinetic = false;
+        {
+            let mut lists = self.state.virtual_lists.borrow_mut();
+            if let Some(state) = lists.get_mut(node_id) {
+                state.scroll_by(delta_y);
+                start_kinetic = state.kinetic_enabled && state.kinetic.is_active();
+            }
         }
+        if start_kinetic && self.state.kinetic_lists.insert(node_id.to_string()) {
+            let id = node_id.to_string();
+            cx.spawn_in(window, async move |weak, cx| {
+                const FRAME: Duration = Duration::from_millis(16);
+                loop {
+                    cx.background_executor().timer(FRAME).await;
+                    let keep = weak
+                        .update(cx, |view, cx| {
+                            let (changed, active) = {
+                                let mut lists = view.state.virtual_lists.borrow_mut();
+                                let Some(state) = lists.get_mut(&id) else {
+                                    return false;
+                                };
+                                let before = state.offset;
+                                state.tick_kinetic(FRAME);
+                                let changed = (state.offset - before).abs() > 1e-4;
+                                (changed, state.kinetic_enabled && state.kinetic.is_active())
+                            };
+                            if !active {
+                                view.state.kinetic_lists.remove(&id);
+                            }
+                            if changed || !active {
+                                cx.notify();
+                            }
+                            active
+                        })
+                        .unwrap_or(false);
+                    if !keep {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     pub(crate) fn set_control_value(
@@ -1081,7 +1135,7 @@ impl TrelView {
                 && self.state.hover_anchor.as_deref() != trigger.as_deref()
             {
                 let delay = card
-                    .parse_props()
+                    .compile_props()
                     .u32("leave-delay")
                     .map(|ms| Duration::from_millis(u64::from(ms)))
                     .unwrap_or(self.hover_card_leave_delay);
@@ -1160,7 +1214,7 @@ impl TrelView {
                 if node.role != Role::Toast || !node.state.enabled {
                     return None;
                 }
-                let tokens = node.parse_props();
+                let tokens = node.compile_props();
                 let timeout = tokens
                     .u32("timeout")
                     .or_else(|| tokens.u32("auto-dismiss"))
@@ -1440,6 +1494,8 @@ impl TrelView {
         }
 
         if key == "escape" {
+            self.state.menu_typeahead.clear();
+            self.state.menu_typeahead_group = None;
             let palette_with_query = focus::active_modal(&self.tree.root, &self.state.dismissed)
                 .filter(|modal| modal.role == Role::CommandPalette)
                 .map(|modal| modal.id.clone())
@@ -1537,6 +1593,107 @@ impl TrelView {
 
         if focus::is_editable(&node) {
             return;
+        }
+
+        // Menu keyboard polish: roving inside open submenus, Right to enter a
+        // cascading submenu, Left to leave it, and prefix typeahead.
+        if let Some(group_id) =
+            focus::menu_group_id(&self.tree.root, &focused, &self.state.dismissed)
+        {
+            if self.state.menu_typeahead_group.as_deref() != Some(group_id.as_str()) {
+                self.state.menu_typeahead.clear();
+                self.state.menu_typeahead_group = Some(group_id.clone());
+            }
+            if let Some(action) = focus::menu_navigation_target(
+                &self.tree.root,
+                &focused,
+                &key,
+                &self.state.dismissed,
+            ) {
+                self.state.menu_typeahead.clear();
+                match action {
+                    focus::MenuKeyAction::Focus(target) => {
+                        self.focus_node(&target, window, cx);
+                    }
+                    focus::MenuKeyAction::OpenSubmenu {
+                        parent,
+                        first_child,
+                    } => {
+                        self.state.submenu_open = Some(parent);
+                        self.focus_node(&first_child, window, cx);
+                    }
+                    focus::MenuKeyAction::CloseSubmenu { parent } => {
+                        self.state.submenu_open = None;
+                        self.focus_node(&parent, window, cx);
+                    }
+                }
+                cx.stop_propagation();
+                return;
+            }
+            let no_command_mods = !event.keystroke.modifiers.control
+                && !event.keystroke.modifiers.alt
+                && !event.keystroke.modifiers.platform;
+            let typed = if no_command_mods {
+                event
+                    .keystroke
+                    .key_char
+                    .clone()
+                    .or_else(|| {
+                        (event.keystroke.key.chars().count() == 1
+                            && !event.keystroke.key.chars().next().unwrap().is_control())
+                        .then(|| event.keystroke.key.clone())
+                    })
+                    .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+            } else {
+                None
+            };
+            if let Some(typed) = typed {
+                let mut query = self.state.menu_typeahead.clone();
+                if query == typed && typed.chars().count() == 1 {
+                    // Repeated single-character typeahead cycles matches.
+                } else {
+                    if query.chars().count() >= 24 {
+                        query.clear();
+                    }
+                    query.push_str(&typed);
+                }
+                let items = self
+                    .tree
+                    .find(&group_id)
+                    .map(|group| focus::nav_items(group, &self.state.dismissed))
+                    .unwrap_or_default();
+                if let Some(target) = focus::menu_typeahead_match(
+                    &items,
+                    &self.state.menu_typeahead,
+                    &query,
+                    Some(&focused),
+                ) {
+                    self.state.menu_typeahead = query;
+                    if target != focused {
+                        self.focus_node(&target, window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                } else {
+                    self.state.menu_typeahead.clear();
+                }
+                cx.stop_propagation();
+                return;
+            }
+            // Enter/Space on a submenu parent opens its submenu instead of
+            // emitting an unrelated action; leaf items fall through to activation.
+            if matches!(key.as_str(), "enter" | "return" | "space" | " ") {
+                let submenu = focus::nav_items(&node, &self.state.dismissed);
+                if !submenu.is_empty() {
+                    self.state.menu_typeahead.clear();
+                    self.state.submenu_open = Some(node.id.clone());
+                    let first = submenu[0].id.clone();
+                    self.focus_node(&first, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            self.state.menu_typeahead.clear();
         }
 
         if let Some(target) =
@@ -1922,6 +2079,7 @@ fn static_ctx<'a>(ctx: &'a RenderCtx<'_>) -> RenderContext<'a> {
     RenderContext {
         theme: ctx.theme,
         on_action: ctx.on_action,
+        scale_factor: ctx.scale_factor,
     }
 }
 
@@ -2177,7 +2335,7 @@ fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 
 fn render_card_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let wide = tokens.has_flag("wide");
     let drop_active = node.state.drop_target
         || (ctx.state.drag.is_dragging() && ctx.state.drag.target_id() == Some(node.id.as_str()));
@@ -2324,7 +2482,7 @@ fn render_fallback_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
 
 fn render_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let primary = tokens.has_flag("primary") || is_primary_heuristic(node);
     let small = tokens.has_flag("small");
     let enabled = node.state.enabled;
@@ -2517,7 +2675,7 @@ fn floating_tooltip(tooltip: &Node, ctx: &RenderCtx<'_>, anchor: &Node) -> AnyEl
 
 fn render_icon_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let primary = tokens.has_flag("primary");
     let ghost = tokens.has_flag("ghost");
     let enabled = node.state.enabled;
@@ -2824,7 +2982,7 @@ fn render_switch_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 
 fn render_tag_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let enabled = node.state.enabled;
     let selected = node.state.selected;
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
@@ -2916,7 +3074,7 @@ fn render_list_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 
 fn render_list_item_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let enabled = node.state.enabled;
     let selected = node.state.selected;
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
@@ -2958,9 +3116,10 @@ fn render_list_item_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement
                 theme.colors.ink,
             ));
         }
-        if !tokens.free_text.is_empty() {
+        let free_text = tokens.free_text();
+        if !free_text.is_empty() {
             item = item.child(styled_text(
-                div().child(SharedString::from(tokens.free_text.clone())),
+                div().child(SharedString::from(free_text.to_string())),
                 theme,
                 TypeScale::Caption,
                 theme.colors.ink_muted,
@@ -3238,7 +3397,7 @@ fn boxed_placeholder(
 
 fn render_image_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let width = layout::extent(node, "w", 16.0, 1024.0).unwrap_or_else(|| {
         if tokens.has_flag("sm") {
             96.0
@@ -4265,11 +4424,12 @@ fn palette_command_ids(palette: &Node, query: &str) -> Vec<String> {
 fn render_palette_panel(node: &Node, ctx: &mut RenderCtx<'_>) -> Div {
     let theme = ctx.theme;
     let placeholder = {
-        let text = node.parse_props().free_text;
+        let props = node.compile_props();
+        let text = props.free_text();
         if text.is_empty() {
             "Type a command?".to_string()
         } else {
-            text
+            text.to_string()
         }
     };
     let options = crate::components::render::FieldOptions {
@@ -4503,9 +4663,11 @@ fn render_submenu_entry(
 ) -> AnyElement {
     let theme = ctx.theme;
     let enabled = node.state.enabled;
+    let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
     let open = ctx.state.submenu_open.as_deref() == Some(node.id.as_str())
         || node.state.expanded == Some(true);
-    let meta = node.parse_props().free_text;
+    let props = node.compile_props();
+    let meta = props.free_text();
     let mut row = div()
         .flex()
         .flex_row()
@@ -4515,7 +4677,7 @@ fn render_submenu_entry(
         .px(px(theme.spacing.sm))
         .py(px(6.0))
         .rounded(px(theme.radii.sm))
-        .bg(if open {
+        .bg(if open || focused {
             theme.colors.accent_soft.to_gpui()
         } else {
             Color::TRANSPARENT.to_gpui()
@@ -4546,6 +4708,9 @@ fn render_submenu_entry(
     ));
     let mut stateful = row.id(node.id.clone());
     if enabled {
+        let handle = ctx.state.focus_handle(&node.id, ctx.cx);
+        stateful = stateful.track_focus(&handle);
+        stateful = focus_mouse_binding(stateful, ctx.view.clone(), node.id.clone(), handle);
         let hover = theme.colors.hover;
         stateful = stateful
             .cursor_pointer()
@@ -4577,6 +4742,7 @@ fn render_submenu_entry(
     } else {
         stateful = stateful.opacity(0.55);
     }
+    stateful = with_focus_ring(stateful, enabled && focused, theme);
     let row_el = probeable(stateful, ctx, &node.id).into_any_element();
     let mut wrapper = div().relative().w_full().child(row_el);
     if open && enabled {
@@ -4609,7 +4775,8 @@ fn render_submenu_entry(
 
 fn render_menu_static_item(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let meta = node.parse_props().free_text;
+    let props = node.compile_props();
+    let meta = props.free_text();
     let mut row = div()
         .flex()
         .flex_row()
@@ -4644,7 +4811,8 @@ fn render_menu_item_stateful(
     let theme = ctx.theme;
     let enabled = node.state.enabled;
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
-    let meta = node.parse_props().free_text;
+    let props = node.compile_props();
+    let meta = props.free_text();
     let mut row = div()
         .relative()
         .flex()

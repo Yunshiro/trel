@@ -78,6 +78,80 @@ impl AlignPair {
         }
         None
     }
+
+    /// Maps a compiled `trel_core::Alignment` token/view to renderer axes.
+    pub fn from_alignment(alignment: trel_core::Alignment) -> Self {
+        use trel_core::Alignment as Core;
+        match alignment {
+            Core::TopLeft => Self {
+                items: Align::Start,
+                justify: Align::Start,
+            },
+            Core::TopRight => Self {
+                items: Align::Start,
+                justify: Align::End,
+            },
+            Core::BottomLeft => Self {
+                items: Align::End,
+                justify: Align::Start,
+            },
+            Core::BottomRight => Self {
+                items: Align::End,
+                justify: Align::End,
+            },
+            Core::Center => Self {
+                items: Align::Center,
+                justify: Align::Center,
+            },
+            Core::Top => Self {
+                items: Align::Start,
+                justify: Align::Center,
+            },
+            Core::Bottom => Self {
+                items: Align::End,
+                justify: Align::Center,
+            },
+            Core::Left => Self {
+                items: Align::Center,
+                justify: Align::Start,
+            },
+            Core::Right => Self {
+                items: Align::Center,
+                justify: Align::End,
+            },
+            Core::Stretch => Self {
+                items: Align::Stretch,
+                justify: Align::Stretch,
+            },
+        }
+    }
+}
+
+/// Logical thickness of one physical device pixel at `scale_factor`.
+///
+/// GPUI draws in logical pixels; on HiDPI displays a 1px border becomes 2+ physical
+/// pixels. Use this helper for separators/hairlines so they stay crisp at 1 device
+/// pixel. Non-finite or non-positive scale factors fall back to 1.0.
+pub fn hairline_px(scale_factor: f32) -> f32 {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    1.0 / scale
+}
+
+/// Snaps a logical-pixel coordinate/thickness to the nearest physical device pixel.
+pub fn snap_device_pixel(value: f32, scale_factor: f32) -> f32 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    (value * scale).round() / scale
 }
 
 /// Parsed `grid` specification.
@@ -132,111 +206,65 @@ fn u32_value(node: &Node) -> Option<u32> {
 /// HTML preview defaults (`cols = 2`, `gap = 12`, clamp ranges from the role
 /// schema).
 pub fn grid_spec(node: &Node) -> GridSpec {
-    let tokens = node.parse_props();
-    let cols = tokens
-        .u32("cols")
-        .or_else(|| u32_value(node))
-        .unwrap_or(2)
-        .clamp(1, 12) as u16;
-    let gap = tokens.u32("gap").unwrap_or(12).clamp(0, 96);
-    GridSpec { cols, gap }
+    let props = node.compile_props();
+    let grid = props.grid_props(u32_value(node));
+    GridSpec {
+        cols: grid.columns as u16,
+        gap: grid.gap,
+    }
 }
 
 /// Parses `gap=N` and `start`/`end` alignment flags for `wrap`.
 pub fn wrap_spec(node: &Node) -> WrapSpec {
-    let tokens = node.parse_props();
-    let gap = tokens.u32("gap").unwrap_or(12).clamp(0, 96);
-    let align = if tokens.has_flag("start") {
-        Align::Start
-    } else if tokens.has_flag("end") {
-        Align::End
-    } else {
-        Align::Center
+    let props = node.compile_props();
+    let wrap = props.wrap_props();
+    let align = match wrap.alignment {
+        trel_core::WrapAlignment::Start => Align::Start,
+        trel_core::WrapAlignment::Center => Align::Center,
+        trel_core::WrapAlignment::End => Align::End,
     };
-    WrapSpec { gap, align }
+    WrapSpec {
+        gap: wrap.gap,
+        align,
+    }
 }
 
 /// Parses `p`, `px`, `py`, `pt`, `pr`, `pb`, `pl` (with `value` as fallback for
 /// `p`), matching the HTML preview defaults (`p = 12`, clamp `0..=256`).
 pub fn padding_spec(node: &Node) -> PaddingSpec {
-    let tokens = node.parse_props();
-    let base = u32_value(node)
-        .or_else(|| tokens.u32("p"))
-        .unwrap_or(12)
-        .clamp(0, 256) as f32;
-    let px = tokens
-        .u32("px")
-        .map(|value| value.clamp(0, 256) as f32)
-        .unwrap_or(base);
-    let py = tokens
-        .u32("py")
-        .map(|value| value.clamp(0, 256) as f32)
-        .unwrap_or(base);
-    let top = tokens
-        .u32("pt")
-        .map(|value| value.clamp(0, 256) as f32)
-        .unwrap_or(py);
-    let right = tokens
-        .u32("pr")
-        .map(|value| value.clamp(0, 256) as f32)
-        .unwrap_or(px);
-    let bottom = tokens
-        .u32("pb")
-        .map(|value| value.clamp(0, 256) as f32)
-        .unwrap_or(py);
-    let left = tokens
-        .u32("pl")
-        .map(|value| value.clamp(0, 256) as f32)
-        .unwrap_or(px);
+    let props = node.compile_props();
+    let edges = props.padding(u32_value(node));
     PaddingSpec {
-        top,
-        right,
-        bottom,
-        left,
+        top: edges.top as f32,
+        right: edges.right as f32,
+        bottom: edges.bottom as f32,
+        left: edges.left as f32,
     }
 }
 
 /// Parses `max-h=N` / `max-w=N` / `horizontal` with `value` fallback and the
 /// HTML preview clamps (`32..=4096`, vertical default `240`).
 pub fn scroll_spec(node: &Node) -> ScrollSpec {
-    let tokens = node.parse_props();
-    let horizontal = tokens.has_flag("horizontal");
-    let fallback = u32_value(node);
-    if horizontal {
-        let max_width = tokens
-            .u32("max-w")
-            .or(fallback)
-            .map(|value| value.clamp(32, 4096) as f32);
-        ScrollSpec {
-            horizontal: true,
-            max_height: None,
-            max_width,
-        }
-    } else {
-        let max_height = tokens
-            .u32("max-h")
-            .or(fallback)
-            .unwrap_or(240)
-            .clamp(32, 4096) as f32;
-        ScrollSpec {
-            horizontal: false,
-            max_height: Some(max_height),
-            max_width: None,
-        }
+    let props = node.compile_props();
+    let scroll = props.scroll_props(u32_value(node));
+    ScrollSpec {
+        horizontal: scroll.horizontal,
+        max_height: scroll.max_height.map(|value| value as f32),
+        max_width: scroll.max_width.map(|value| value as f32),
     }
 }
 
 /// Parses stack alignment flags; defaults to top-left.
 pub fn stack_alignment(node: &Node) -> AlignPair {
-    let tokens = node.parse_props();
-    AlignPair::from_flags(&tokens.flags).unwrap_or(AlignPair::START)
+    let props = node.compile_props();
+    AlignPair::from_alignment(props.alignment())
 }
 
 /// Parses an optional pixel extent from a description token such as `w=120`
 /// or `h=64`, clamped to `min..=max`.
 pub fn extent(node: &Node, key: &str, min: f32, max: f32) -> Option<f32> {
-    node.parse_props()
-        .u32(key)
+    node.compile_props()
+        .int(key)
         .map(|value| (value as f32).clamp(min, max))
 }
 
@@ -315,7 +343,7 @@ impl BoxSpec {
 }
 
 fn dimension_token(node: &Node, key: &str, min: f32, max: f32) -> Option<Dimension> {
-    node.parse_props()
+    node.compile_props()
         .get(key)
         .and_then(|raw| Dimension::parse(raw, min, max))
 }
@@ -353,11 +381,11 @@ impl PositionedSpec {
 /// Parses alignment flags and optional `top/right/bottom/left` (or `x`/`y`)
 /// offsets for `Positioned`. Offsets may be pixels or percentages.
 pub fn positioned_spec(node: &Node) -> PositionedSpec {
-    let tokens = node.parse_props();
-    let align = AlignPair::from_flags(&tokens.flags).unwrap_or(AlignPair::START);
+    let props = node.compile_props();
+    let align = AlignPair::from_alignment(props.alignment());
     let offset = |keys: &[&str]| -> Option<Dimension> {
         keys.iter().find_map(|key| {
-            tokens
+            props
                 .get(key)
                 .and_then(|raw| Dimension::parse(raw, -8192.0, 8192.0))
         })
@@ -374,8 +402,8 @@ pub fn positioned_spec(node: &Node) -> PositionedSpec {
 /// Whether a `Scroll` node should reserve space / paint a scrollbar track.
 /// `no-scrollbar` or `hide-scrollbar` opts out; `scrollbar` forces it on.
 pub fn scrollbar_visible(node: &Node) -> bool {
-    let tokens = node.parse_props();
-    !(tokens.has_flag("no-scrollbar") || tokens.has_flag("hide-scrollbar"))
+    let props = node.compile_props();
+    !(props.has_flag("no-scrollbar") || props.has_flag("hide-scrollbar"))
 }
 
 /// Parses a custom scrollbar thumb ratio from `node.value` (clamped to `0..=1`).
@@ -638,6 +666,24 @@ mod tests {
         let edge = positioned_spec(&node(Role::Positioned, "top=8 right=10%"));
         assert_eq!(edge.top, Some(Dimension::Pixels(8.0)));
         assert_eq!(edge.right, Some(Dimension::Percent(0.1)));
+    }
+
+    #[test]
+    fn hidpi_hairline_and_pixel_snapping_are_device_pixel_aware() {
+        assert_eq!(hairline_px(1.0), 1.0);
+        assert_eq!(hairline_px(2.0), 0.5);
+        assert!((hairline_px(1.5) - 2.0 / 3.0).abs() < 1e-6);
+        assert_eq!(hairline_px(0.0), 1.0);
+        assert_eq!(hairline_px(f32::NAN), 1.0);
+        assert_eq!(snap_device_pixel(10.4, 1.0), 10.0);
+        assert_eq!(snap_device_pixel(10.4, 2.0), 10.5);
+        assert_eq!(snap_device_pixel(10.6, 2.0), 10.5);
+        assert_eq!(snap_device_pixel(f32::NAN, 2.0), 0.0);
+        // A snapped hairline still resolves to exactly one physical pixel.
+        for scale in [1.0f32, 1.25, 1.5, 2.0, 3.0] {
+            let t = snap_device_pixel(hairline_px(scale), scale);
+            assert!((t * scale - 1.0).abs() < 1e-4, "scale {scale}: {t}");
+        }
     }
 
     #[test]

@@ -226,6 +226,348 @@ pub fn spring_settled(
     ((next - value) / dt.as_secs_f32()).abs() <= 30.0 * epsilon.max(0.001)
 }
 
+/// Deterministic, cancelable and retargetable scalar animation.
+///
+/// This is the reusable interruptible-animation primitive for native hosts and
+/// renderer helpers. It supports both eased timed transitions (theme `--ease`
+/// and duration tokens) and closed-form springs. Calling [`Self::retarget`]
+/// starts a new segment from the current value so reversals/retargets never
+/// jump; [`Self::cancel`] freezes the current value. With `reduced_motion` all
+/// queries and advances resolve immediately to the target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationController {
+    from: f32,
+    to: f32,
+    elapsed: Duration,
+    curve: AnimationCurve,
+    active: bool,
+    /// Value captured by the last advance/cancel for continuity checks.
+    last_value: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AnimationCurve {
+    Eased {
+        duration: Duration,
+        easing: Easing,
+    },
+    Spring {
+        stiffness: f32,
+        damping: f32,
+        initial_velocity: f32,
+    },
+}
+
+impl AnimationController {
+    /// Creates an eased controller from `from` to `to` using a theme motion spec.
+    pub fn eased(from: f32, to: f32, spec: MotionSpec) -> Self {
+        Self {
+            from,
+            to,
+            elapsed: Duration::ZERO,
+            curve: AnimationCurve::Eased {
+                duration: spec.duration,
+                easing: spec.easing,
+            },
+            active: from != to,
+            last_value: from,
+        }
+    }
+
+    /// Creates a spring controller from `from` to `to`.
+    pub fn spring(from: f32, to: f32, stiffness: f32, damping: f32, initial_velocity: f32) -> Self {
+        Self {
+            from,
+            to,
+            elapsed: Duration::ZERO,
+            curve: AnimationCurve::Spring {
+                stiffness,
+                damping,
+                initial_velocity,
+            },
+            active: from != to || initial_velocity != 0.0,
+            last_value: from,
+        }
+    }
+
+    /// Creates a controller already settled at `value`.
+    pub fn settled(value: f32) -> Self {
+        Self {
+            from: value,
+            to: value,
+            elapsed: Duration::ZERO,
+            curve: AnimationCurve::Eased {
+                duration: Duration::ZERO,
+                easing: Easing::default(),
+            },
+            active: false,
+            last_value: value,
+        }
+    }
+
+    /// Whether the controller still advances toward its target.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn from(&self) -> f32 {
+        self.from
+    }
+
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.elapsed
+    }
+
+    /// Normalized eased progress (`0.0..=1.0`) for eased controllers; for
+    /// springs this is the ratio `(value - from) / (to - from)` clamped to
+    /// `0.0..=1.0` when the endpoints differ (otherwise `1.0`).
+    pub fn progress(&self, reduced_motion: bool) -> f32 {
+        if reduced_motion || !self.active {
+            return 1.0;
+        }
+        match self.curve {
+            AnimationCurve::Eased { duration, easing } => {
+                transition_progress(self.elapsed, duration, easing, false)
+            }
+            AnimationCurve::Spring { .. } => {
+                if (self.to - self.from).abs() < f32::EPSILON {
+                    1.0
+                } else {
+                    clamp01((self.value(reduced_motion) - self.from) / (self.to - self.from))
+                }
+            }
+        }
+    }
+
+    /// Current value at the controller's elapsed time.
+    pub fn value(&self, reduced_motion: bool) -> f32 {
+        if reduced_motion {
+            return self.to;
+        }
+        if !self.active {
+            return self.to;
+        }
+        match self.curve {
+            AnimationCurve::Eased { duration, easing } => {
+                let t = transition_progress(self.elapsed, duration, easing, false);
+                lerp(self.from, self.to, t)
+            }
+            AnimationCurve::Spring {
+                stiffness,
+                damping,
+                initial_velocity,
+            } => spring_value(
+                stiffness,
+                damping,
+                self.elapsed,
+                self.from,
+                self.to,
+                initial_velocity,
+            ),
+        }
+    }
+
+    fn is_settled(&self) -> bool {
+        match self.curve {
+            AnimationCurve::Eased { duration, .. } => self.elapsed >= duration,
+            AnimationCurve::Spring {
+                stiffness,
+                damping,
+                initial_velocity,
+            } => spring_settled(
+                stiffness,
+                damping,
+                self.elapsed,
+                self.from,
+                self.to,
+                initial_velocity,
+                0.001,
+            ),
+        }
+    }
+
+    /// Advances by `dt` and returns the new value. In reduced-motion mode the
+    /// controller jumps to its target and deactivates.
+    pub fn advance(&mut self, dt: Duration, reduced_motion: bool) -> f32 {
+        if reduced_motion {
+            self.from = self.to;
+            self.elapsed = Duration::ZERO;
+            self.active = false;
+            self.last_value = self.to;
+            return self.to;
+        }
+        if !self.active {
+            return self.to;
+        }
+        self.elapsed = self.elapsed.saturating_add(dt);
+        let value = self.value(false);
+        self.last_value = value;
+        if self.is_settled() {
+            self.from = self.to;
+            self.active = false;
+            self.last_value = self.to;
+            return self.to;
+        }
+        value
+    }
+
+    /// Retargets to `target` from the current value, keeping continuity.
+    /// Returns `true` when an active animation was (re)started. Reduced motion
+    /// snaps immediately to the new target.
+    pub fn retarget(&mut self, target: f32, reduced_motion: bool) -> bool {
+        if reduced_motion {
+            self.from = target;
+            self.to = target;
+            self.elapsed = Duration::ZERO;
+            self.active = false;
+            self.last_value = target;
+            return false;
+        }
+        let current = self.value(false);
+        if (target - current).abs() < f32::EPSILON {
+            self.from = target;
+            self.to = target;
+            self.elapsed = Duration::ZERO;
+            self.active = false;
+            self.last_value = target;
+            return false;
+        }
+        self.from = current;
+        self.to = target;
+        self.elapsed = Duration::ZERO;
+        self.last_value = current;
+        match &mut self.curve {
+            AnimationCurve::Eased { .. } => {}
+            AnimationCurve::Spring {
+                initial_velocity, ..
+            } => {
+                // Preserve continuity of value; restart spring velocity from rest.
+                *initial_velocity = 0.0;
+            }
+        }
+        self.active = true;
+        true
+    }
+
+    /// Cancels the animation, freezing the current displayed value.
+    pub fn cancel(&mut self) -> f32 {
+        let current = if self.active {
+            self.value(false)
+        } else {
+            self.to
+        };
+        self.from = current;
+        self.to = current;
+        self.elapsed = Duration::ZERO;
+        self.active = false;
+        self.last_value = current;
+        current
+    }
+
+    /// Snaps directly to `value` and stops.
+    pub fn snap_to(&mut self, value: f32) {
+        self.from = value;
+        self.to = value;
+        self.elapsed = Duration::ZERO;
+        self.active = false;
+        self.last_value = value;
+    }
+
+    /// Last value produced by [`Self::advance`] or [`Self::cancel`].
+    pub fn last_value(&self) -> f32 {
+        self.last_value
+    }
+}
+
+/// Interruptible color transition between interaction palettes.
+///
+/// Wraps [`AnimationController`] with [`InteractionGraph`]: call
+/// [`Self::retarget`] whenever the resolved interaction state changes and
+/// [`Self::colors`] to render the current interpolated palette. On retarget
+/// the currently displayed palette becomes the new start, so mid-flight
+/// reversals are continuous (the "interruptible" transition contract).
+#[derive(Clone, Debug)]
+pub struct InteractionTransition {
+    graph: InteractionGraph,
+    start: InteractionColors,
+    to: InteractionTarget,
+    controller: AnimationController,
+}
+
+impl InteractionTransition {
+    /// Starts a settled transition at `state`'s resolved target.
+    pub fn new(
+        graph: InteractionGraph,
+        state: InteractionState,
+        motion: &Motion,
+        reduced_motion: bool,
+    ) -> Self {
+        let _ = (motion, reduced_motion);
+        let target = InteractionGraph::target(state);
+        let colors = graph.colors(target);
+        Self {
+            graph,
+            start: colors,
+            to: target,
+            controller: AnimationController::settled(1.0),
+        }
+    }
+
+    pub fn target(&self) -> InteractionTarget {
+        self.to
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.controller.is_active()
+    }
+
+    /// Resolves the new state target; if it differs from the current target,
+    /// the current interpolated palette becomes the start of a new ease.
+    /// With reduced motion the new target snaps into place.
+    pub fn retarget(
+        &mut self,
+        state: InteractionState,
+        motion: &Motion,
+        reduced_motion: bool,
+    ) -> bool {
+        let next = InteractionGraph::target(state);
+        if next == self.to {
+            return false;
+        }
+        if reduced_motion {
+            self.to = next;
+            self.start = self.graph.colors(next);
+            self.controller.snap_to(1.0);
+            return false;
+        }
+        let current = self.colors(false);
+        let spec = MotionSpec::from_tokens(motion, MotionSpeed::Fast);
+        self.start = current;
+        self.to = next;
+        self.controller = AnimationController::eased(0.0, 1.0, spec);
+        true
+    }
+
+    /// Advances the palette transition by `dt`.
+    pub fn advance(&mut self, dt: Duration, reduced_motion: bool) -> f32 {
+        self.controller.advance(dt, reduced_motion)
+    }
+
+    /// Returns the interpolated palette between the start and current target.
+    pub fn colors(&self, reduced_motion: bool) -> InteractionColors {
+        let target = self.graph.colors(self.to);
+        if reduced_motion {
+            return target;
+        }
+        let progress = self.controller.value(false).clamp(0.0, 1.0);
+        self.start.lerp(target, progress)
+    }
+}
+
 /// Builds a GPUI one-shot [`gpui::Animation`] from a theme motion spec.
 ///
 /// GPUI's `AnimationExt` automatically renders one-shot animations at their end
@@ -711,5 +1053,120 @@ mod tests {
         assert!(from_node.hovered && from_node.focused && !from_node.disabled);
         let disabled_node = trel_core::Node::new("d", trel_core::Role::Button, "D").enabled(false);
         assert!(InteractionState::from_node(&disabled_node, false, false, false).disabled);
+    }
+
+    #[test]
+    fn animation_controller_eases_retargets_cancels_and_respects_reduced_motion() {
+        let easing = Easing::default();
+        let spec = MotionSpec {
+            duration: Duration::from_millis(200),
+            easing,
+        };
+        let mut animation = AnimationController::eased(0.0, 100.0, spec);
+        assert!(animation.is_active());
+        assert_eq!(animation.value(false), 0.0);
+        let mid = animation.advance(Duration::from_millis(100), false);
+        let expected_mid = lerp(0.0, 100.0, ease(easing, 0.5));
+        assert!((mid - expected_mid).abs() < 1e-4, "{mid} vs {expected_mid}");
+
+        // Retargeting from a mid-flight position keeps value continuity and
+        // reverses direction without restarting from zero.
+        assert!(animation.retarget(0.0, false));
+        assert_eq!(animation.from(), mid);
+        assert_eq!(animation.target(), 0.0);
+        assert_eq!(animation.elapsed(), Duration::ZERO);
+        let after_retarget = animation.advance(Duration::from_millis(100), false);
+        assert!(after_retarget < mid, "retarget reversed direction");
+        assert!(after_retarget > 0.0);
+
+        // Cancelling freezes at the current displayed value.
+        let frozen = animation.cancel();
+        assert!(!animation.is_active());
+        assert_eq!(animation.value(false), frozen);
+        assert_eq!(animation.advance(Duration::from_millis(500), false), frozen);
+
+        // Reduced motion snaps immediately to the target and deactivates.
+        let mut reduced = AnimationController::eased(0.0, 10.0, spec);
+        assert_eq!(reduced.advance(Duration::ZERO, true), 10.0);
+        assert!(!reduced.is_active());
+        assert!(!reduced.retarget(4.0, true));
+        assert_eq!(reduced.value(true), 4.0);
+        assert_eq!(reduced.value(false), 4.0);
+    }
+
+    #[test]
+    fn animation_controller_spring_settles_and_can_be_retargeted() {
+        let mut spring = AnimationController::spring(0.0, 1.0, 240.0, 28.0, 0.0);
+        let mut elapsed = Duration::ZERO;
+        let mut last = 0.0;
+        for _ in 0..200 {
+            elapsed += Duration::from_millis(10);
+            last = spring.advance(Duration::from_millis(10), false);
+            if !spring.is_active() {
+                break;
+            }
+        }
+        assert!(
+            !spring.is_active(),
+            "spring should settle deterministically"
+        );
+        assert!((last - 1.0).abs() < 0.01, "settled at {last}");
+        assert_eq!(spring.value(false), 1.0);
+
+        // Retargeting mid-flight is deterministic and continuous.
+        let mut live = AnimationController::spring(0.0, 1.0, 240.0, 20.0, 0.0);
+        let before = live.advance(Duration::from_millis(120), false);
+        assert!(live.retarget(-1.0, false));
+        assert_eq!(live.from(), before);
+        let after = live.advance(Duration::from_millis(16), false);
+        assert!(after < before, "retargeted spring moves toward new target");
+        assert!(after > -1.0);
+    }
+
+    #[test]
+    fn interaction_transition_retargets_continuously_from_current_palette() {
+        let theme = crate::theme::ResolvedTheme::light();
+        let graph = interaction_graph(&theme, InteractionKind::Secondary);
+        let normal = InteractionState::default();
+        let hover = InteractionState {
+            hovered: true,
+            ..Default::default()
+        };
+        let mut transition = InteractionTransition::new(graph, normal, &theme.motion, false);
+        assert_eq!(
+            transition.colors(false),
+            graph.colors(InteractionTarget::Normal)
+        );
+        assert!(transition.retarget(hover, &theme.motion, false));
+        let expected_spec = MotionSpec::from_tokens(&theme.motion, MotionSpeed::Fast);
+        let mid = transition.advance(expected_spec.duration / 2, false);
+        let mid_colors = transition.colors(false);
+        let expected_t = ease(expected_spec.easing, 0.5);
+        assert!((mid - expected_t).abs() < 1e-4);
+        let expected = graph
+            .colors(InteractionTarget::Normal)
+            .lerp(graph.colors(InteractionTarget::Hover), expected_t);
+        assert_eq!(mid_colors, expected);
+
+        // Interrupt with a new target halfway: the new start equals the
+        // currently displayed palette, so colors do not jump.
+        let pressed = InteractionState {
+            pressed: true,
+            ..Default::default()
+        };
+        assert!(transition.retarget(pressed, &theme.motion, false));
+        assert_eq!(transition.colors(false), mid_colors);
+        assert_eq!(transition.target(), InteractionTarget::Press);
+        // Later the pressed palette is reached.
+        transition.advance(Duration::from_secs(1), false);
+        assert_eq!(
+            transition.colors(false),
+            graph.colors(InteractionTarget::Press)
+        );
+
+        // Reduced motion jumps to the target immediately.
+        let mut reduced = InteractionTransition::new(graph, normal, &theme.motion, true);
+        assert!(!reduced.retarget(hover, &theme.motion, true));
+        assert_eq!(reduced.colors(true), graph.colors(InteractionTarget::Hover));
     }
 }

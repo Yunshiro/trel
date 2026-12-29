@@ -63,9 +63,17 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   preview value; `control_checked` and `control_expanded` expose local toggle/expansion
   previews. Host updates to the tree win and discard matching local previews.
 - `RenderOptions::on_drag_drop` receives a structured `DragDropEvent` (source/target
-  ids/roles, parent ids, sibling indices and single-string payload derived from the
-  source `value` or `label`) when a pointer drag completes over a valid target. The
-  renderer never reorders or mutates the tree.
+  ids/roles, parent ids, sibling indices, single-string payload derived from the
+  source `value` or `label`, and optional `selected_ids` for an enabled multi-item
+  selection where the source is selected) when a pointer drag completes over a valid
+  target. `DragDropEvent::to_payload()` / `to_payload_with_coordinates` / `to_host_event`
+  convert it to `trel_core::DragPayload` and `HostEvent::Drag`; `action_arg()` yields
+  the legacy `Action::Drag` argument. `RenderOptions::on_host_event` (alias
+  `forward_drag_drop_to_host_event`) forwards completed drags as `HostEvent::Drag
+  { phase: Drop, .. }` for direct `Session::act_drag`/`host_event` wiring. The renderer
+  never reorders or mutates the tree.
+- `RenderOptions::on_host_event` receives core `HostEvent`s forwarded by the renderer
+  (currently `HostEvent::Drag` on drop, with optional multi-select ids).
 - `RenderOptions::on_toast_dismiss` receives `ToastDismissEvent { node_id }` when a
   locally timed toast expires; the toast is hidden locally until the host removes or
   re-adds it. The host still owns the canonical toast queue.
@@ -74,7 +82,11 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   routed into local `Upload` dropzones (honoring their `accept=...` token) and exposed
   through `TrelView::uploaded_files(node_id)`; the `Upload` "Choose files…" control uses
   `files::pick_files_with_app` (built on `pick_files`/GPUI `prompt_for_paths`) and reports
-  selected paths through the same boundary.
+  selected paths through the same boundary. `TrelView::handle_external_files(paths, cx)`
+  routes host-collected paths through the same filtering/callback path; `ole` provides an
+  opt-in Windows OLE bridge (`OleFileDropTarget::register(hwnd)` + `OleDropQueue`, pure
+  conversion helpers testable cross-platform) for hosts that already have the window
+  HWND. The renderer itself performs no file I/O.
 - `TrelView::set_shortcuts` / `bind_shortcut` install an optional `ShortcutRegistry`
   (`shortcuts` module; `Shortcut::parse("Ctrl+Shift+P")`, deterministic first-match
   dispatch, conflict/duplicate helpers). Bound shortcuts dispatch before built-in key
@@ -82,7 +94,13 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   when unbound.
 - `TrelView::chat_fold_open(key)` reports local `RichText` chat-block fold state;
   `chat_fold_key(node_id, block_index)` builds the stable key. Fenced code blocks and
-  chat patch blocks consume the shared `trel_render_html::highlight` tokenizer.
+  chat patch blocks consume the shared `trel_render_html::highlight` tokenizer. Native
+  `RichText` keeps a per-node `StreamingMarkdownCache` (shared `MarkdownStream` feed):
+  appended `value` tails are consumed incrementally without re-parsing finalized blocks,
+  identical values are no-ops, and non-append edits reset with one full parse;
+  `TrelView::rich_cache_stats(node_id)` reports `full_parses`/`incremental_feeds`/
+  `appended_bytes`/`last_delta`. `StreamingMarkdownCache` is also usable directly by hosts
+  and `render_markdown_blocks` consumes the same cached document model.
 - `TrelView::virtual_stats(node_id)` returns `VirtualRenderStats` (total items,
   scroll offset, visible and rendered ranges) for the last frame; `node_bounds(node_id)`
   returns last painted bounds; `scroll_node_to(node_id, offset, cx)` scrolls a
@@ -94,8 +112,11 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   `App::reduce_motion()` is also honored.
 - `RenderOptions::virtual_scroll(VirtualScrollOptions)` configures list/table
   windowing (`threshold`, `estimated_row_height`, `overscan`,
-  `default_viewport_height`, `stick_to_bottom`). Node tokens `virtual`, `max-h=N`,
-  `item-h=N`, `overscan=N` and `stick-bottom` override per node.
+  `default_viewport_height`, `stick_to_bottom`, `kinetic_scroll`). Node tokens `virtual`,
+  `max-h=N`, `item-h=N`, `overscan=N`, `stick-bottom` and `kinetic-scroll` override per
+  node. `RenderOptions::kinetic_scroll(true)` opts into renderer-owned inertial wheel
+  scrolling (disabled by default; `virtual_scroll::KineticScroll` is a pure
+  velocity/friction/settle/clamp model with deterministic tests).
 - `RenderOptions::hover_card_delay(Duration)`, `hover_card_leave_delay(Duration)`,
   `drag_threshold(f32)` and `toast_auto_dismiss(Option<Duration>)` configure interaction
   timing. `leave-delay=N` on a `HoverCard` overrides the leave grace period (default
@@ -149,7 +170,7 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
 | `Dialog`, `ConfirmDialog`, `Drawer`, `BottomSheet` | Scrim layer with a focused panel, Escape/scrim-click/cancel-control dismissal, focus trap and focus restore. Drawer honors the `left` token; `BottomSheet`/`ConfirmDialog`/`PopupMenu`/`ContextMenu` hide when `expanded = false`. Dialog/Drawer/BottomSheet/ConfirmDialog cancellation emits the click action of the first enabled close/cancel button if present. |
 | `CommandPalette` | Modal palette with native search input, case-insensitive command filtering, Up/Down/Home/End selection, Enter to invoke the selected command, Escape to clear a non-empty query first and close when empty. Closing or removing the node clears the local query and selection. |
 | `Toast` | Bottom-right toast stack showing the newest five enabled toasts with a `+N more` overflow counter; toast cards report click actions. Host owns queue timing/removal; optional per-node `timeout=N`/`auto-dismiss=N` (ms) or `RenderOptions::toast_auto_dismiss` hides the toast locally and fires `on_toast_dismiss`. Hovering a toast pauses its remaining auto-dismiss countdown until the pointer leaves. |
-| `PopupMenu`, `ContextMenu` | Anchored panels with click-outside and Escape dismissal; items support roving navigation and keyboard activation. Right-clicking a node with an attached `ContextMenu` (direct child, or direct child of an ancestor container) opens it locally at the pointer even when `expanded = false`; the host tree is not mutated. Menu buttons/list-items with children act as cascading submenu parents (hover/click opens a nested panel; Escape closes the submenu first; up to 3 levels) and their nested items report normal actions. |
+| `PopupMenu`, `ContextMenu` | Anchored panels with click-outside and Escape dismissal; items support roving navigation and keyboard activation. Right-clicking a node with an attached `ContextMenu` (direct child, or direct child of an ancestor container) opens it locally at the pointer even when `expanded = false`; the host tree is not mutated. Menu buttons/list-items with children act as cascading submenu parents (hover/click opens a nested panel; Escape closes the submenu first; up to 3 levels) and their nested items report normal actions. Keyboard roving enters cascading submenus: Up/Down/Home/End navigate inside an open submenu, Right (or Enter/Space on a submenu parent) opens it and focuses the first enabled child, Left closes it returning focus to the parent item, and printable keys perform prefix typeahead (repeated single-character queries cycle matches). |
 | `Popover`, `HoverCard` | Anchored panels with click-outside/Escape dismissal and focus ring support. A `HoverCard` attached to a hoverable parent/previous sibling appears after a delay (`delay=N` ms on the card or `RenderOptions::hover_card_delay`), honors a leave grace period (`leave-delay=N` or `RenderOptions::hover_card_leave_delay`, default immediate for compatibility), and keeps visible while the pointer is over the card; unanchored standalone specimens stay host-visible. |
 | `Tooltip` | Tooltip children of `Button`/`IconButton`/`Card`/`ListItem` appear on hover/focus using GPUI's anchored positioning (flip/clamp with an 8px window margin) and the `top/bottom/left/right` tokens. A top-level `Tooltip` renders as a static bubble. |
 | `TabList`, `Tab`, `TabPanel` | Roving horizontal tab navigation, focus ring, keyboard/click Select action, and panel visibility driven by `selected`. |
@@ -173,6 +194,11 @@ threshold (80 by default) or the node sets `virtual`:
 - `VirtualListModel` (`virtual_scroll` module) tracks estimated row heights plus
   per-row measurements in a `BTreeMap`, computes offsets/indexes by binary search, and
   returns bounded visible ranges in `O(log n)` without scanning all rows.
+- `KineticScroll` models opt-in inertial wheel scrolling: a wheel delta applies the
+  immediate clamped jump and starts an exponentially decaying velocity tail
+  (`friction`/`min_velocity`/bounds) driven by a deterministic 16ms view timer until it
+  settles or hits a boundary. Disabled by default (`RenderOptions::kinetic_scroll(false)`),
+  so the default wheel path stays jump-only and leaves platform momentum to GPUI.
 - Only visible rows plus `overscan` are rendered as GPUI elements; top/bottom spacer
   elements preserve total scroll height and wheel events update the clamped offset.
 - Row layout probes feed measured heights back into the model after GPUI's layout pass
@@ -195,10 +221,18 @@ structured `DragDropEvent`) wired to the renderer:
   `NodeState.dragging`/`drop_target` mirrors.
 - Dropping over a different target invokes `on_drag_drop` with source/target ids/roles,
   parent ids and sibling indices so hosts can apply same-list reorder or cross-column
-  moves. The host owns the tree update; `Action::Drag` itself keeps its existing
-  single-string payload convention in `trel-core`.
-- Dragging is single-window pointer state (no OS drag-out/`IDropTarget`); external file
-  drops are handled separately through `on_files_dropped`.
+  moves. When the drag source is selected, enabled selected drag-source siblings are
+  carried in `selected_ids` (multi-select drag) and in `DragPayload::selected_ids`.
+  `DragDropEvent::to_payload` / `to_host_event` / `action_arg` bridge to
+  `trel_core::DragPayload`, `HostEvent::Drag` and the legacy `Action::Drag` argument;
+  `RenderOptions::on_host_event` forwards `HostEvent::Drag { phase: Drop }` directly. The
+  host owns the tree update; `Action::Drag` itself keeps its existing single-string
+  payload convention in `trel-core`.
+- Dragging is single-window pointer state; cross-window/OS drag-out and file drag-in via
+  GPUI are host/platform boundaries. External OS file drops use `on_files_dropped`; an
+  opt-in Windows OLE `IDropTarget` bridge (`ole::OleFileDropTarget`) can be registered by
+  a host with the window HWND and its queue drained into
+  `TrelView::handle_external_files`.
 
 ## Motion, interaction transitions and layout constraints
 
@@ -209,9 +243,15 @@ reusable interaction transition graph (`InteractionState`, `InteractionTarget`,
 `InteractionColors`, `InteractionGraph`, `InteractionKind`, `interaction_graph`) with
 priority resolution (disabled > pressed > hover > focus > normal), theme-driven color
 and opacity interpolation via the fast motion token, and reduced-motion short-circuit.
-Buttons, icon buttons, cards and inputs use the graph for normal/hover/focus/pressed
-palettes; one-shot modal/popup/toast entry, pressed feedback, Spinner and indeterminate
-Progress animations remain wired through GPUI `AnimationExt`.
+`AnimationController` is a deterministic, cancelable and retargetable scalar animation
+model (eased timed segments and closed-form springs; `retarget` starts from the current
+value, `cancel` freezes it, reduced motion snaps to the target) and
+`InteractionTransition` is its interruptible palette counterpart over the interaction
+graph (mid-flight retargets start from the currently displayed palette). Buttons, icon
+buttons, cards and inputs use the graph for normal/hover/focus/pressed palettes;
+one-shot modal/popup/toast entry, pressed feedback, Spinner and indeterminate Progress
+animations remain wired through GPUI `AnimationExt`, and per-element/persistent
+all-role animation wiring remains incremental host/renderer work.
 
 The renderer wires `trel-theme` motion tokens into:
 
@@ -223,9 +263,15 @@ The renderer wires `trel-theme` motion tokens into:
 Layout maps `row/stack/grid/wrap/padding/spacer/scroll`, `Positioned` alignment flags
 plus `left/right/top/bottom` (or `x`/`y`) pixel/percent offsets, and `w/h/min-w/min-h/
 max-w/max-h` pixel or percentage constraints on containers, cards and `Positioned`
-children. `Scroll` clips/scrolled content with GPUI overflow scrolling, renders a thin
-scrollbar placeholder (opt out with `no-scrollbar`/`hide-scrollbar`) and keeps native
-overscroll behavior.
+children. Layout and component prop parsing uses `trel_core::CompiledProps` (typed
+`grid_props`/`wrap_props`/`padding`/`scroll_props`/`table_props`/`column_header_props`/
+`text_input_props`/`slider_props` views plus raw-compatible token accessors) rather
+than reparsing descriptions through the legacy string parser. `layout::hairline_px(
+scale)` / `snap_device_pixel(value, scale)` compute 1-physical-pixel logical widths
+and device-grid snapping; `Separator` uses the window scale factor to stay a true
+HiDPI hairline. `Scroll` clips/scrolled content with GPUI overflow scrolling, renders
+a thin scrollbar placeholder (opt out with `no-scrollbar`/`hide-scrollbar`) and keeps
+native overscroll behavior.
 
 `Text` supports `truncate`/`ellipsis` (GPUI truncation), `ellipsis=N`/`max-chars=N`
 (grapheme-aware ellipsis) and visual link styling via `link`/`href`/`url` tokens
@@ -287,10 +333,14 @@ closing. `WindowManager::save_state(cx, path)` captures live bounds/titles/behav
 into a versioned JSON `WindowManagerState` (≤256 KiB, ≤64 windows, clamped finite
 geometry, duplicate-label cleanup) via an atomic same-directory write;
 `WindowManager::load_state(path)` validates and restores it (`SavedWindowState::
-to_window_config`). `validate_state_path` rejects empty paths, `..`, directories and
-symlinks. GPUI 0.3 `WindowOptions` has no always-on-top, skip-taskbar or hide-on-blur
-fields, so `WindowConfig` records those flags but they are not applied by the current
-backend; there is no OS-level z-order management.
+to_window_config`). `WindowManager::install_close_autosave(cx, path)` registers a GPUI
+`Window::on_window_should_close` hook on tracked windows and remembers the path for
+windows opened later, saving live bounds/titles with `save_state` before close (never
+blocking the close); `auto_save_path()` / `clear_close_autosave()` inspect/disable it.
+`validate_state_path` rejects empty paths, `..`, directories and symlinks. GPUI 0.3
+`WindowOptions` has no always-on-top, skip-taskbar or hide-on-blur fields, so
+`WindowConfig` records those flags but they are not applied by the current backend;
+there is no OS-level z-order management (host-owned platform boundary).
 
 ## Accessibility and keyboard shortcuts
 
@@ -406,14 +456,18 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
   behave the same way.
 - Virtualization uses estimated heights refined by layout probes after each frame;
   there is no pre-measurement pass and variable rows can shift slightly on first paint.
-  Scroll inertia is left to GPUI/platform trackpad momentum; virtual lists handle
-  wheel deltas directly without custom kinetic decay. Regular `Scroll` relies on GPUI's
+  Custom kinetic scroll is opt-in (`RenderOptions::kinetic_scroll(true)` / `
+  kinetic-scroll` token); default virtual wheel handling remains direct clamped deltas
+  and leaves trackpad momentum to GPUI/platform. Regular `Scroll` relies on GPUI's
   native overflow scrolling and shows a lightweight placeholder thumb rather than a
   full scrollbar geometry bridge.
-- Drag-and-drop is pointer based within one window; `Action::Drag` still carries a
-  single string payload in `trel-core`. Structured payloads live in the renderer's
-  `DragDropEvent` callback; no OS drag-out, OLE `IDropTarget` file drag-in, or
-  multi-select drag is implemented. Upload's OS file picker uses GPUI prompts and the
+- Drag-and-drop is pointer based within one window; structured payloads and
+  `to_payload`/`to_host_event` conversions support single and optional selected-sibling
+  multi-item drags, and `HostEvent::Drag` can be forwarded to hosts. Cross-window/OS
+  drag-out remains a host/platform boundary; Windows OLE `IDropTarget` file drag-in is
+  available through the opt-in `ole::OleFileDropTarget` bridge (the host supplies the
+  HWND and pumps/drains it) rather than automatic GPUI hookup, and no real OS drag e2e
+  test is run in headless CI. Upload's OS file picker uses GPUI prompts and the
   external-drop callback; the renderer itself performs no file I/O.
 - `Map`, `WebView`, `Video` and `Canvas` are honest safe placeholders: `WebView` and
   `Video` validate/display allowlisted URLs without loading frames/media/network, and
@@ -426,15 +480,19 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
   leave grace default is zero unless `RenderOptions::hover_card_leave_delay` or
   `leave-delay=N` is set. Focus-driven HoverCard triggers remain limited to the
   attached/adjacent trigger; toast hover pauses the timed countdown. Cascading menus
-  support nested hover/click submenus (up to 3 levels) but keyboard roving into an
-  unopened submenu and full menu-typeahead are not implemented.
+  support nested hover/click submenus (up to 3 levels) and keyboard roving/activation
+  into open submenus plus prefix typeahead; deeper-than-3-level cascades are not
+  rendered.
 - `WindowConfig` records `always_on_top`/`skip_taskbar` but GPUI 0.3 does not expose
-  those options or OS z-order control. Window state JSON persistence exists, but the
-  renderer does not auto-save on close. `position` is top-left logical pixels and may
-  need host clamping to visible monitor bounds.
-- `[css]` custom variables and `[component.<key>]` overrides, plus font asset loading,
-  remain HTML-only; only the typed theme tokens and platform font resolution are used
-  natively. No font files are bundled or downloaded.
+  those options or OS z-order control. Window state JSON persistence exists and
+  `WindowManager::install_close_autosave` saves on `on_window_should_close`; hosts that
+  close windows outside managed handles or need periodic autosave during resize still
+  call `save_state` themselves. `position` is top-left logical pixels and may need host
+  clamping to visible monitor bounds.
+- `[css]` custom variables and `[component.<key>]` overrides, plus remote/bundled font
+  asset loading, remain HTML-only/host-provided boundaries; only the typed theme tokens
+  and platform font resolution (hosts may register custom font assets with GPUI) are
+  used natively. No font files are bundled or downloaded.
 - GPUI 0.3.0 tracks the latest stable Rust; its dependency graph currently requires
   Rust 1.89, newer than the workspace's 1.85 MSRV, so this crate is excluded from the
   workspace MSRV job.

@@ -52,6 +52,10 @@ pub struct ValueChangeEvent {
 /// Host callback invoked when a drag operation finishes over a valid target.
 pub type DragCallback = Rc<dyn Fn(DragDropEvent)>;
 
+/// Host callback receiving structured `trel_core::HostEvent` values forwarded by
+/// the renderer (currently completed drags as `HostEvent::Drag { phase: Drop }`).
+pub type HostEventCallback = Rc<dyn Fn(trel_core::HostEvent)>;
+
 /// Host callback invoked when a locally timed toast expires.
 pub type ToastDismissCallback = Rc<dyn Fn(ToastDismissEvent)>;
 

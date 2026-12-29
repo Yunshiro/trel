@@ -32,6 +32,9 @@ pub struct ActionEvent {
 pub struct RenderContext<'a> {
     pub theme: &'a ResolvedTheme,
     pub on_action: Option<&'a ActionCallback>,
+    /// Window display scale factor used for HiDPI hairlines/pixel snapping.
+    /// Static previews default to `1.0`.
+    pub scale_factor: f32,
 }
 
 /// Renders one semantic node and its subtree into a GPUI element.
@@ -467,16 +470,20 @@ fn render_scroll(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_separator(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    if node.parse_props().has_flag("vertical") {
+    // A separator is a true 1-physical-pixel hairline, snapped to the device grid.
+    let thickness =
+        layout::snap_device_pixel(layout::hairline_px(ctx.scale_factor), ctx.scale_factor)
+            .max(layout::hairline_px(ctx.scale_factor));
+    if node.compile_props().has_flag("vertical") {
         div()
-            .w(px(1.0))
+            .w(px(thickness))
             .min_h(px(16.0))
             .flex_shrink_0()
             .bg(theme.colors.hairline.to_gpui())
             .into_any_element()
     } else {
         div()
-            .h(px(1.0))
+            .h(px(thickness))
             .w_full()
             .flex_shrink_0()
             .bg(theme.colors.hairline.to_gpui())
@@ -488,7 +495,7 @@ fn render_separator(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_text(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let mut content = join_label_value(node);
     let limit = tokens
         .get("ellipsis")
@@ -524,7 +531,7 @@ fn render_text(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 fn render_heading(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let content = join_label_value(node);
-    let scale = if node.parse_props().has_flag("display") {
+    let scale = if node.compile_props().has_flag("display") {
         TypeScale::Display
     } else {
         TypeScale::Heading
@@ -546,7 +553,7 @@ fn render_status(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .flex_row()
         .items_center()
         .gap(px(theme.spacing.xs));
-    if node.state.selected || node.parse_props().has_flag("live") {
+    if node.state.selected || node.compile_props().has_flag("live") {
         row = row.child(
             div()
                 .size(px(6.0))
@@ -567,7 +574,7 @@ fn render_status(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let primary = tokens.has_flag("primary") || is_primary_heuristic(node);
     let small = tokens.has_flag("small");
     let enabled = node.state.enabled;
@@ -642,7 +649,7 @@ fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_icon_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let primary = tokens.has_flag("primary");
     let ghost = tokens.has_flag("ghost");
     let enabled = node.state.enabled;
@@ -748,10 +755,11 @@ pub(crate) struct FieldOptions {
 }
 
 pub(crate) fn field_options(node: &Node) -> FieldOptions {
-    let props = node.parse_props();
-    let mut hint = props.free_text.clone();
-    let mut max_length = props.u32("maxlength");
-    let mut mono = props.has_flag("mono");
+    let props = node.compile_props();
+    let typed = props.text_input_props();
+    let mut hint = typed.hint;
+    let mut max_length = typed.max_length;
+    let mut mono = typed.mono;
     match node.role {
         Role::MaskedInput => {
             hint = super::more::masked_mask(node);
@@ -773,19 +781,13 @@ pub(crate) fn field_options(node: &Node) -> FieldOptions {
     }
     FieldOptions {
         hint,
-        password: props.has_flag("password"),
-        clear: props.has_flag("clear"),
+        password: typed.password,
+        clear: typed.clear,
         mono,
-        counter: props.has_flag("counter"),
+        counter: typed.counter,
         max_length,
-        prefix: props
-            .get("prefix")
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        suffix: props
-            .get("suffix")
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
+        prefix: typed.prefix,
+        suffix: typed.suffix,
     }
 }
 
@@ -1287,7 +1289,7 @@ fn render_switch(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_tag(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let enabled = node.state.enabled;
     let selected = node.state.selected;
     let (bg, fg, border) = if selected {
@@ -1369,7 +1371,7 @@ fn render_tag(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_avatar(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let (avatar_size, scale) = if tokens.has_flag("sm") {
         (24.0, TypeScale::Caption)
     } else if tokens.has_flag("lg") {
@@ -1378,9 +1380,9 @@ fn render_avatar(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         (32.0, TypeScale::Label)
     };
     let status = tokens
-        .flags
+        .flags()
         .iter()
-        .copied()
+        .map(String::as_str)
         .find(|flag| matches!(*flag, "online" | "away" | "offline"));
     let initials = initials(&node.label);
     let mut frame = div()
@@ -1440,7 +1442,7 @@ fn render_progress(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     } else {
         theme.colors.ink_muted
     };
-    if node.parse_props().has_flag("circular") {
+    if node.compile_props().has_flag("circular") {
         let size = 52.0;
         let mut ring = div()
             .relative()
@@ -1535,7 +1537,7 @@ fn render_progress(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_spinner(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let size = if tokens.has_flag("sm") {
         12.0
     } else if tokens.has_flag("lg") {
@@ -1559,7 +1561,7 @@ fn render_spinner(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_skeleton(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let (width, height, radius) = if tokens.has_flag("circle") {
         (32.0, 32.0, 999.0)
     } else if tokens.has_flag("title") {
@@ -1591,7 +1593,7 @@ fn render_skeleton(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_card(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let wide = tokens.has_flag("wide");
     let border = if node.state.selected {
         theme.colors.accent_dot
@@ -1643,7 +1645,7 @@ fn render_card(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_badge(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let accent = tokens.has_flag("accent");
     let muted = tokens.has_flag("muted");
     let dot_flag = tokens.has_flag("dot");
@@ -1722,7 +1724,7 @@ fn render_badge(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_icon(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let size = if tokens.has_flag("sm") {
         14.0
     } else if tokens.has_flag("lg") {
@@ -1753,7 +1755,7 @@ fn render_icon(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_image(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let width = layout::extent(node, "w", 16.0, 1024.0).unwrap_or_else(|| {
         if tokens.has_flag("sm") {
             96.0
@@ -1810,7 +1812,7 @@ fn render_image(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 }
 
 fn render_list(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let max_height = tokens
         .u32("max-h")
         .map(|value| value.clamp(32, 4096) as f32);
@@ -1836,7 +1838,7 @@ fn render_list(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let enabled = node.state.enabled;
     let selected = node.state.selected;
     let background = if selected {
@@ -1865,9 +1867,10 @@ fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 theme.colors.ink,
             ));
         }
-        if !tokens.free_text.is_empty() {
+        let free_text = tokens.free_text();
+        if !free_text.is_empty() {
             item = item.child(styled_text(
-                div().child(SharedString::from(tokens.free_text.clone())),
+                div().child(SharedString::from(free_text.to_string())),
                 theme,
                 TypeScale::Caption,
                 theme.colors.ink_muted,
@@ -2065,11 +2068,12 @@ fn render_command_palette_static(node: &Node, ctx: &RenderContext<'_>) -> AnyEle
         node.label.clone()
     };
     let placeholder = {
-        let text = node.parse_props().free_text;
+        let props = node.compile_props();
+        let text = props.free_text();
         if text.is_empty() {
             "Type a command…".to_string()
         } else {
-            text
+            text.to_string()
         }
     };
     let panel = overlay_panel(

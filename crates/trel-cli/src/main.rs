@@ -675,6 +675,7 @@ fn run(cli: Cli) -> i32 {
                 x,
                 y,
                 payload: payload.unwrap_or_default(),
+                selected_ids: Vec::new(),
             };
             let params = json!({
                 "phase": phase,

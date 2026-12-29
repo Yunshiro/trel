@@ -10,7 +10,8 @@ use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, AnyElement, Bounds, Entity, Pixels, SharedString};
 use trel_render_html::markdown::{
-    Block, ChatBlock, ChatStatus, Inline, ListItem as MdListItem, ListKind, TableAlignment,
+    Block, ChatBlock, ChatStatus, Inline, ListItem as MdListItem, ListKind, MarkdownDelta,
+    MarkdownDocument, MarkdownStream, TableAlignment,
 };
 
 use crate::components::render::styled_text;
@@ -21,6 +22,118 @@ use crate::view::TrelView;
 /// Stable local fold-state key for a top-level chat block in a RichText node.
 pub fn chat_fold_key(node_id: &str, block_index: usize) -> String {
     format!("{node_id}::chat::{block_index}")
+}
+
+/// Diagnostics for an incremental native `RichText` Markdown cache.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkdownCacheStats {
+    /// Number of times the source was parsed from scratch (new node or reset
+    /// after a non-append edit).
+    pub full_parses: usize,
+    /// Number of appended tails fed through `trel_render_html::markdown::MarkdownStream`.
+    pub incremental_feeds: usize,
+    /// Total bytes fed incrementally.
+    pub appended_bytes: usize,
+    /// Block delta produced by the most recent source update.
+    pub last_delta: MarkdownDelta,
+}
+
+/// Incremental native Markdown cache for one `RichText` semantic node.
+///
+/// The host supplies the full `RichText.value` string (the semantic tree has
+/// no per-block child nodes). When the new value extends the previous value
+/// (streaming chat tokens), only the appended tail is fed through the shared
+/// [`MarkdownStream`], which retains finalized blocks and re-parses just the
+/// mutable tail block; otherwise the cache resets with one full parse. Rendering
+/// always consumes the cached [`MarkdownDocument`] so the displayed blocks are
+/// byte-for-byte the same structured model as a one-shot parse.
+#[derive(Clone, Debug)]
+pub struct StreamingMarkdownCache {
+    source: String,
+    stream: MarkdownStream,
+    full_parses: usize,
+    incremental_feeds: usize,
+    appended_bytes: usize,
+    last_delta: MarkdownDelta,
+}
+
+impl Default for StreamingMarkdownCache {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            stream: MarkdownStream::new(),
+            full_parses: 0,
+            incremental_feeds: 0,
+            appended_bytes: 0,
+            last_delta: MarkdownDelta::default(),
+        }
+    }
+}
+
+impl StreamingMarkdownCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a cache pre-populated with `source` (one full parse when non-empty).
+    pub fn from_source(source: &str) -> Self {
+        let mut cache = Self::new();
+        cache.update(source);
+        cache
+    }
+
+    pub fn document(&self) -> &MarkdownDocument {
+        self.stream.document()
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn stats(&self) -> MarkdownCacheStats {
+        MarkdownCacheStats {
+            full_parses: self.full_parses,
+            incremental_feeds: self.incremental_feeds,
+            appended_bytes: self.appended_bytes,
+            last_delta: self.last_delta.clone(),
+        }
+    }
+
+    pub fn last_delta(&self) -> &MarkdownDelta {
+        &self.last_delta
+    }
+
+    /// Updates the cached source and returns `true` when the source changed.
+    ///
+    /// Identical input is a no-op (no parse, no feed). Prefix appends are fed
+    /// incrementally; resets/edits elsewhere trigger one full re-parse.
+    pub fn update(&mut self, source: &str) -> bool {
+        if source == self.source {
+            return false;
+        }
+        let old_blocks = self.stream.document().blocks.clone();
+        if self.source.is_empty() && !source.is_empty() {
+            // First meaningful content counts as a full parse.
+            self.stream = MarkdownStream::from_source(source);
+            self.full_parses += 1;
+            self.last_delta = MarkdownDocument { blocks: old_blocks }.diff(self.stream.document());
+        } else if let Some(tail) = source.strip_prefix(self.source.as_str()) {
+            if tail.is_empty() {
+                return false;
+            }
+            self.last_delta = self.stream.feed(tail);
+            self.incremental_feeds += 1;
+            self.appended_bytes += tail.len();
+        } else {
+            // Non-append edit (truncate/replace): reset with one full parse.
+            self.stream = MarkdownStream::from_source(source);
+            self.full_parses += 1;
+            self.last_delta = MarkdownDocument { blocks: old_blocks }.diff(self.stream.document());
+        }
+        self.source.clear();
+        self.source.push_str(source);
+        true
+    }
 }
 
 /// Stateful fold wiring passed by the stateful RichText renderer. Static
@@ -550,9 +663,8 @@ fn table_cell(
     justify.into_any_element()
 }
 
-/// Renders structured Markdown blocks for a `RichText` node.
-pub fn render_markdown_blocks(source: &str, theme: &ResolvedTheme) -> AnyElement {
-    let doc = trel_render_html::markdown::MarkdownDocument::parse(source);
+/// Renders already-parsed structured Markdown blocks for a `RichText` node.
+fn render_markdown_document(doc: &MarkdownDocument, theme: &ResolvedTheme) -> AnyElement {
     if doc.blocks.is_empty() {
         return styled_text(
             div().child(SharedString::from("")),
@@ -575,13 +687,18 @@ pub fn render_markdown_blocks(source: &str, theme: &ResolvedTheme) -> AnyElement
         .into_any_element()
 }
 
-/// Renders structured Markdown blocks with locally interactive chat folds.
+/// Renders structured Markdown blocks for a `RichText` node.
+pub fn render_markdown_blocks(source: &str, theme: &ResolvedTheme) -> AnyElement {
+    let cache = StreamingMarkdownCache::from_source(source);
+    render_markdown_document(cache.document(), theme)
+}
+
+/// Renders a cached Markdown document with locally interactive chat folds.
 pub(crate) fn render_markdown_blocks_interactive(
-    source: &str,
+    doc: &MarkdownDocument,
     theme: &ResolvedTheme,
     controller: &FoldController<'_>,
 ) -> AnyElement {
-    let doc = trel_render_html::markdown::MarkdownDocument::parse(source);
     if doc.blocks.is_empty() {
         return styled_text(
             div().child(SharedString::from("")),
@@ -639,5 +756,87 @@ mod tests {
             .any(|block| matches!(block, Block::HorizontalRule)));
         let theme = ResolvedTheme::new(&Theme::light(), ColorScheme::Light);
         let _ = render_markdown_blocks("plain", &theme);
+    }
+
+    #[test]
+    fn streaming_cache_only_reparses_appended_tail_and_matches_one_shot_document() {
+        let mut cache = StreamingMarkdownCache::from_source("# Title\n\nHello");
+        assert_eq!(cache.stats().full_parses, 1);
+        assert_eq!(cache.stats().incremental_feeds, 0);
+        assert_eq!(cache.stats().appended_bytes, 0);
+
+        // Identical source is a no-op.
+        assert!(!cache.update("# Title\n\nHello"));
+        assert_eq!(cache.stats().full_parses, 1);
+        assert_eq!(cache.stats().incremental_feeds, 0);
+
+        // Stream token chunks that keep an open paragraph and then a fence.
+        let chunks = [
+            " world",
+            "\n\n- one\n- two",
+            "\n\n```rust\nfn main() {",
+            "\n    println!(\"hi\");\n}\n```",
+            "\n\n## End",
+        ];
+        let mut full = String::from("# Title\n\nHello");
+        for chunk in chunks {
+            full.push_str(chunk);
+            let before_blocks = cache.document().blocks.clone();
+            assert!(cache.update(&full));
+            let one_shot = MarkdownDocument::parse(&full);
+            assert_eq!(cache.document(), &one_shot, "chunk {chunk:?}");
+            assert_eq!(cache.document().block_hashes(), one_shot.block_hashes());
+            assert_eq!(
+                cache.document().render_html(),
+                one_shot.render_html(),
+                "final HTML blocks match one-shot parse"
+            );
+            // The reported block delta applies cleanly to the previous doc.
+            let previous = MarkdownDocument {
+                blocks: before_blocks,
+            };
+            assert_eq!(
+                previous.patch(cache.last_delta()),
+                Some(cache.document().clone()),
+                "delta reconstructs the cached doc for chunk {chunk:?}"
+            );
+        }
+        let stats = cache.stats();
+        assert_eq!(
+            stats.full_parses, 1,
+            "append streaming never re-parses from scratch"
+        );
+        assert_eq!(stats.incremental_feeds, chunks.len());
+        assert_eq!(
+            stats.appended_bytes,
+            chunks.iter().map(|chunk| chunk.len()).sum::<usize>()
+        );
+
+        // Non-append edits (truncate or replace) reset with a single full parse.
+        let replaced = "# Other\n\nBody";
+        assert!(cache.update(replaced));
+        assert_eq!(cache.stats().full_parses, 2);
+        assert_eq!(cache.document(), &MarkdownDocument::parse(replaced));
+        assert!(cache.update(""));
+        assert_eq!(cache.stats().full_parses, 3);
+        assert!(cache.document().blocks.is_empty());
+        assert!(cache.update("fresh"));
+        assert_eq!(cache.stats().full_parses, 4);
+        assert_eq!(cache.document(), &MarkdownDocument::parse("fresh"));
+    }
+
+    #[test]
+    fn streaming_cache_preserves_chat_blocks_and_highlights_during_updates() {
+        let mut cache = StreamingMarkdownCache::new();
+        let first = "```reasoning status=running\nthinking";
+        cache.update(first);
+        assert!(matches!(cache.document().blocks[0], Block::Chat(_)));
+        let complete = format!("{first}\nmore\n```\n\n```rust\nlet x = 1;\n```\n");
+        cache.update(&complete);
+        let one_shot = MarkdownDocument::parse(&complete);
+        assert_eq!(cache.document(), &one_shot);
+        assert_eq!(cache.document().render_html(), one_shot.render_html());
+        assert!(cache.stats().incremental_feeds >= 1);
+        assert_eq!(cache.stats().full_parses, 1);
     }
 }

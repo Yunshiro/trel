@@ -5,6 +5,39 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Final GPUI adjacent-gap completion (`NATIVE_RENDERER_GAP.md` 1.2/1.4/1.8/2.4/2.5/2.7/2.8/3.1/3.4):
+  `trel-render-gpui` adds `DragDropEvent::to_payload`/`to_payload_with_coordinates`/
+  `to_host_event`/`action_arg` bridges to `trel_core::DragPayload`, `HostEvent::Drag` and
+  the legacy `Action::Drag` argument, optional multi-select drag `selected_ids` on both
+  `DragDropEvent` and additive `DragPayload` (legacy JSON shapes unchanged), and
+  `RenderOptions::on_host_event`/`forward_drag_drop_to_host_event` forwarding completed drags
+  as `HostEvent::Drag { phase: Drop }`; pure cancelable/retargetable `AnimationController`
+  (eased/spring, continuity on retarget, freeze on cancel, reduced-motion snap) and
+  interruptible palette `InteractionTransition` integrated with the interaction graph;
+  opt-in kinetic inertial scrolling (`virtual_scroll::KineticScroll` velocity/friction/
+  settle/clamp model + `RenderOptions::kinetic_scroll(true)`/`kinetic-scroll` token + 16ms
+  virtual-list timer, disabled by default); menu keyboard roving into cascading submenus
+  (Right/Enter/Space open and focus first child, Left closes to parent, roving inside active
+  submenu) plus prefix typeahead with repeated-character cycling; native RichText
+  `StreamingMarkdownCache` consuming shared `MarkdownStream` so appended `value` tails feed
+  incrementally without re-parsing finalized blocks (`TrelView::rich_cache_stats` exposes
+  full/incremental counts and block delta; final blocks/HTML match one-shot parsing; residual
+  boundary: single RichText node without per-block child Role protocol); all remaining
+  `trel-render-gpui` prop reads migrated from legacy `parse_props` to `CompiledProps` with
+  typed layout/table/input/slider views (behavior and software snapshot goldens unchanged);
+  HiDPI `layout::hairline_px`/`snap_device_pixel` helpers used by `Separator`;
+  `WindowManager::install_close_autosave`/`auto_save_path`/`clear_close_autosave` using GPUI
+  `Window::on_window_should_close` (plus registration for later-opened windows); optional
+  Windows OLE file-drop bridge `ole::OleFileDropTarget`/`OleDropQueue` with cross-platform
+  pure conversion helpers and `TrelView::handle_external_files`. Documented host/platform
+  boundaries: GPUI 0.3 has no OS z-order/always-on-top options, GPUI 0.3 `Window` does not
+  expose HWND directly (host supplies HWND and pumps OLE), cross-window/OS drag-out and real
+  OS input e2e remain host-owned, `[css]`/`[component.*]` native overrides and remote/bundled
+  font asset loading remain HTML/host boundaries, and per-element persistent animation
+  coverage beyond current entry/press/spinner/progress wiring remains incremental.
+  Tests: pure/unit coverage plus mock-platform driver tests for drag host-event bridge and
+  multi-select, menu submenu keyboard/typeahead, opt-in kinetic scroll settling, and RichText
+  streaming cache stats; existing snapshot goldens unchanged.
 - Native renderer snapshot + interaction test pipeline (`NATIVE_RENDERER_GAP.md` 6.1/6.2/6.4,
   software fallback only): `trel-render-gpui::snapshot` adds a deterministic CPU paint-list
   rasterizer for a representative role subset (integer geometry, 4x subpixel coverage for

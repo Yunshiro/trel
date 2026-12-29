@@ -107,6 +107,10 @@ pub struct DragPayload {
     /// Single-string payload compatible with `Action::Drag` transports.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub payload: String,
+    /// Optional multi-selection drag ids (all selected sources moved together).
+    /// Kept empty for single-item drags so legacy JSON shapes are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_ids: Vec<String>,
 }
 
 impl DragPayload {
@@ -165,6 +169,28 @@ impl DragPayload {
         self
     }
 
+    /// Attaches optional multi-selection ids (deduplicated, source included).
+    pub fn with_selected_ids<I, S>(mut self, ids: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut selected: Vec<String> = Vec::new();
+        for id in ids {
+            let id = id.into();
+            if !id.is_empty() && !selected.contains(&id) {
+                selected.push(id);
+            }
+        }
+        self.selected_ids = selected;
+        self
+    }
+
+    /// Whether this payload represents a multi-item drag.
+    pub fn is_multi_select(&self) -> bool {
+        self.selected_ids.len() > 1
+    }
+
     /// Whether source and target share the same known parent (an in-list reorder).
     pub fn same_parent(&self) -> bool {
         self.source_parent_id.is_some() && self.source_parent_id == self.target_parent_id
@@ -215,6 +241,12 @@ impl DragPayload {
             return Err(HostInputError::new(
                 "coordinates",
                 "drag coordinates must be finite numbers",
+            ));
+        }
+        if self.selected_ids.iter().any(|id| id.is_empty()) {
+            return Err(HostInputError::new(
+                "selected_ids",
+                "drag selected_ids entries must not be empty",
             ));
         }
         Ok(())
@@ -497,6 +529,19 @@ mod tests {
             .with_target_parent("list");
         assert!(reordered.same_parent());
         assert!(reordered.validate().is_ok());
+        let multi = DragPayload::new("a", "A")
+            .with_selected_ids(["a", "b", "a", ""])
+            .with_target("c");
+        assert_eq!(multi.selected_ids, vec!["a", "b"]);
+        assert!(multi.is_multi_select());
+        assert!(multi.validate().is_ok());
+        assert!(!multi.same_parent());
+        // Empty selection serializes identically to legacy payloads.
+        let legacy = DragPayload::new("a", "A");
+        assert!(serde_json::to_value(&legacy)
+            .unwrap()
+            .get("selected_ids")
+            .is_none());
     }
 
     #[test]

@@ -18,7 +18,7 @@ use gpui::{
     MouseButton, ScrollDelta,
 };
 use support::Driver;
-use trel_core::{Action, Node, NodeState, Role, SemanticTree};
+use trel_core::{Action, DragPhase, HostEvent, Node, NodeState, Role, SemanticTree};
 use trel_render_gpui::{
     pick_files, ActionEvent, DragDropEvent, FileDialogOptions, FileDialogResult, RenderOptions,
     TextChangeEvent,
@@ -622,4 +622,217 @@ fn external_file_drop_and_file_dialog_hooks() {
     assert_eq!(*result.borrow(), Some(FileDialogResult::Cancelled));
 
     let _ = driver.window;
+}
+
+#[test]
+fn drag_drop_bridges_to_core_host_event_with_multi_select() {
+    let drops: Rc<RefCell<Vec<DragDropEvent>>> = Rc::new(RefCell::new(Vec::new()));
+    let host_events: Rc<RefCell<Vec<HostEvent>>> = Rc::new(RefCell::new(Vec::new()));
+    let drop_sink = drops.clone();
+    let host_sink = host_events.clone();
+    let options = RenderOptions::default()
+        .on_drag_drop(move |event| drop_sink.borrow_mut().push(event))
+        .forward_drag_drop_to_host_event(move |event| host_sink.borrow_mut().push(event));
+    let card = |id: &str, selected: bool| {
+        Node::new(id, Role::Card, format!("Card {id}"))
+            .description("wide")
+            .value(format!("payload-{id}"))
+            .selected(selected)
+            .action(Action::Drag)
+    };
+    let tree = SemanticTree::new(Node::new("window", Role::Window, "Board").child(
+        Node::new("board", Role::Stack, "Board").children(vec![
+            card("a", true),
+            card("b", true),
+            card("c", false),
+            card("d", false),
+        ]),
+    ));
+    let mut driver = Driver::open(tree, &options);
+    driver.draw_until_settled();
+    driver.drag_between("a", "d");
+    let recorded = drops.borrow();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].selected_ids, vec!["a", "b"]);
+    let payload = recorded[0].to_payload();
+    assert!(payload.is_multi_select());
+    assert_eq!(payload.selected_ids, vec!["a", "b"]);
+    let host = host_events.borrow();
+    assert_eq!(host.len(), 1);
+    match &host[0] {
+        HostEvent::Drag {
+            phase,
+            payload: inner,
+        } => {
+            assert_eq!(*phase, DragPhase::Drop);
+            assert_eq!(inner, &payload);
+            assert_eq!(inner.target_id.as_deref(), Some("d"));
+            assert_eq!(inner.source_parent_id.as_deref(), Some("board"));
+        }
+        other => panic!("expected HostEvent::Drag, got {other:?}"),
+    }
+    drop(recorded);
+    drop(host);
+
+    // Unselected single-item drag keeps the legacy shape (empty selected_ids).
+    driver.drag_between("c", "d");
+    let recorded = drops.borrow();
+    assert_eq!(recorded.len(), 2);
+    assert!(recorded[1].selected_ids.is_empty());
+    assert!(!recorded[1].to_payload().is_multi_select());
+    let host = host_events.borrow();
+    match &host[1] {
+        HostEvent::Drag { payload, .. } => {
+            assert!(payload.selected_ids.is_empty());
+            assert_eq!(payload.source_id, "c");
+        }
+        other => panic!("expected HostEvent::Drag, got {other:?}"),
+    }
+}
+
+#[test]
+fn menu_keyboard_enters_cascading_submenu_and_typeahead_selects() {
+    let actions: Rc<RefCell<Vec<ActionEvent>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = actions.clone();
+    let options = RenderOptions::default().on_action(move |event| sink.borrow_mut().push(event));
+    let tree = SemanticTree::new(Node::new("window", Role::Window, "Menu").child(
+        Node::new("menu", Role::PopupMenu, "Menu").children(vec![
+            Node::new("menu/copy", Role::Button, "Copy").action(Action::Click),
+            Node::new("menu/more", Role::Button, "More").children(vec![
+                Node::new("menu/sub", Role::Button, "Sub action").action(Action::Click),
+                Node::new("menu/sub2", Role::Button, "Sub two").action(Action::Click),
+            ]),
+            Node::new("menu/paste", Role::Button, "Paste").action(Action::Click),
+            Node::new("menu/print", Role::Button, "Print").action(Action::Click),
+        ]),
+    ));
+    let mut driver = Driver::open(tree, &options);
+    driver.draw_until_settled();
+    driver.click_node("menu/copy");
+    assert_eq!(driver.focused().as_deref(), Some("menu/copy"));
+
+    // Typeahead picks the first P item and repeated P cycles to the next.
+    driver.keystrokes("p");
+    assert_eq!(driver.focused().as_deref(), Some("menu/paste"));
+    driver.keystrokes("p");
+    assert_eq!(driver.focused().as_deref(), Some("menu/print"));
+
+    // Rove to the submenu parent, open with Right and move inside it.
+    driver.keystrokes("home");
+    assert_eq!(driver.focused().as_deref(), Some("menu/copy"));
+    driver.keystrokes("down");
+    assert_eq!(driver.focused().as_deref(), Some("menu/more"));
+    driver.keystrokes("right");
+    assert_eq!(driver.focused().as_deref(), Some("menu/sub"));
+    driver.keystrokes("down");
+    assert_eq!(driver.focused().as_deref(), Some("menu/sub2"));
+    driver.keystrokes("up");
+    assert_eq!(driver.focused().as_deref(), Some("menu/sub"));
+    // Left closes the submenu and restores focus to the parent entry.
+    driver.keystrokes("left");
+    assert_eq!(driver.focused().as_deref(), Some("menu/more"));
+    // Enter on a submenu parent also opens it; Enter on the leaf activates.
+    driver.keystrokes("enter");
+    assert_eq!(driver.focused().as_deref(), Some("menu/sub"));
+    driver.keystrokes("enter");
+    assert_eq!(
+        actions.borrow().last(),
+        Some(&ActionEvent {
+            node_id: "menu/sub".to_string(),
+            role: Role::Button,
+            action: Action::Click,
+        })
+    );
+    // Roving in the submenu stays inside its children while open; closing
+    // returns to the root list.
+    driver.keystrokes("right"); // leaf has no submenu, ignored
+    assert_eq!(driver.focused().as_deref(), Some("menu/sub"));
+    driver.keystrokes("left");
+    driver.keystrokes("down");
+    assert_eq!(driver.focused().as_deref(), Some("menu/paste"));
+}
+
+#[test]
+fn opt_in_kinetic_scroll_continues_after_wheel_then_settles() {
+    let items: Vec<Node> = (0..300)
+        .map(|index| {
+            Node::new(
+                format!("row-{index}"),
+                Role::ListItem,
+                format!("Row {index}"),
+            )
+        })
+        .collect();
+    let tree = SemanticTree::new(
+        Node::new("window", Role::Window, "Kinetic").child(
+            Node::new("list", Role::List, "Items")
+                .description("virtual max-h=120 item-h=28")
+                .children(items),
+        ),
+    );
+    let mut driver = Driver::open(tree, &RenderOptions::default().kinetic_scroll(true));
+    driver.draw_until_settled();
+    let list_center = driver.center_of("list");
+    driver.wheel(list_center, ScrollDelta::Pixels(point(px(0.0), px(-56.0))));
+    let immediate = driver.virtual_stats("list").scroll_offset;
+    assert!((immediate - 56.0).abs() < 0.5, "{immediate}");
+    for _ in 0..40 {
+        driver.advance_clock(16);
+    }
+    let settled = driver.virtual_stats("list").scroll_offset;
+    assert!(
+        settled > immediate + 10.0,
+        "kinetic tail should advance past wheel delta: {immediate} -> {settled}"
+    );
+    // Once settled, further clock ticks do not move the list.
+    for _ in 0..10 {
+        driver.advance_clock(50);
+    }
+    let after = driver.virtual_stats("list").scroll_offset;
+    assert!(
+        (after - settled).abs() < 1.0,
+        "kinetic motion must settle: {settled} -> {after}"
+    );
+}
+
+#[test]
+fn rich_text_streaming_cache_feeds_appended_delta_incrementally() {
+    let tree = SemanticTree::new(
+        Node::new("window", Role::Window, "Chat")
+            .child(Node::new("rich", Role::RichText, "Chat").value("# Title\n\nHello")),
+    );
+    let mut driver = Driver::open(tree, &RenderOptions::default());
+    driver.draw_until_settled();
+    let initial = driver
+        .view
+        .update(&mut driver.cx, |view, _| view.rich_cache_stats("rich"))
+        .expect("rich cache stats after render");
+    assert_eq!(initial.full_parses, 1);
+    assert_eq!(initial.incremental_feeds, 0);
+
+    let updated = SemanticTree::new(Node::new("window", Role::Window, "Chat").child(
+        Node::new("rich", Role::RichText, "Chat").value("# Title\n\nHello world\n\n- item"),
+    ));
+    driver.set_tree(updated);
+    driver.draw();
+    let stats = driver
+        .view
+        .update(&mut driver.cx, |view, _| view.rich_cache_stats("rich"))
+        .expect("rich cache stats after append");
+    assert_eq!(stats.full_parses, 1, "append must not reparse from scratch");
+    assert!(stats.incremental_feeds >= 1);
+    assert!(stats.appended_bytes > 0);
+
+    // Non-append replacement resets with one full parse.
+    let replaced = SemanticTree::new(
+        Node::new("window", Role::Window, "Chat")
+            .child(Node::new("rich", Role::RichText, "Chat").value("Replaced")),
+    );
+    driver.set_tree(replaced);
+    driver.draw();
+    let reset = driver
+        .view
+        .update(&mut driver.cx, |view, _| view.rich_cache_stats("rich"))
+        .unwrap();
+    assert_eq!(reset.full_parses, 2);
 }

@@ -15,6 +15,7 @@ use trel_core::Node;
 
 use crate::drag::DragState;
 use crate::interaction::EditBuffer;
+use crate::rich::StreamingMarkdownCache;
 use crate::virtual_scroll::VirtualListState;
 
 /// Local preview of a boolean control state with the semantic-tree baseline it
@@ -92,6 +93,14 @@ pub(crate) struct ViewState {
     pub chat_folds: HashMap<String, bool>,
     /// Files accepted locally for Upload nodes (external drops / picker).
     pub upload_files: HashMap<String, Vec<PathBuf>>,
+    /// Virtualized list ids with an active kinetic-scroll timer task.
+    pub kinetic_lists: HashSet<String>,
+    /// Incremental Markdown caches keyed by `RichText` node id.
+    pub rich_markdown: Rc<RefCell<HashMap<String, StreamingMarkdownCache>>>,
+    /// Typeahead buffer for the active menu/submenu group.
+    pub menu_typeahead: String,
+    /// Active menu group that owns `menu_typeahead`.
+    pub menu_typeahead_group: Option<String>,
 }
 
 impl ViewState {
@@ -126,6 +135,10 @@ impl ViewState {
             submenu_open: None,
             chat_folds: HashMap::new(),
             upload_files: HashMap::new(),
+            kinetic_lists: HashSet::new(),
+            rich_markdown: Rc::new(RefCell::new(HashMap::new())),
+            menu_typeahead: String::new(),
+            menu_typeahead_group: None,
         }
     }
 

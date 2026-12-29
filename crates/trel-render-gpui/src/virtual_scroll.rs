@@ -23,6 +23,10 @@ pub struct VirtualScrollOptions {
     pub default_viewport_height: f32,
     /// Follow new rows at the bottom while the user is already at the bottom.
     pub stick_to_bottom: bool,
+    /// Opt into renderer-owned kinetic/inertial wheel scrolling for virtualized
+    /// lists/tables. Disabled by default so existing wheel behavior and
+    /// platform trackpad momentum remain unchanged.
+    pub kinetic_scroll: bool,
 }
 
 impl Default for VirtualScrollOptions {
@@ -33,6 +37,7 @@ impl Default for VirtualScrollOptions {
             overscan: 4,
             default_viewport_height: 320.0,
             stick_to_bottom: false,
+            kinetic_scroll: false,
         }
     }
 }
@@ -50,12 +55,164 @@ pub struct VirtualNodeConfig {
     pub stick_to_bottom: bool,
     /// Minimum row count before windowing kicks in.
     pub threshold: usize,
+    /// Whether renderer-owned kinetic wheel scrolling is enabled.
+    pub kinetic_scroll: bool,
 }
 
 impl VirtualNodeConfig {
     /// Whether `item_count` rows should use windowed rendering.
     pub fn should_virtualize(&self, item_count: usize) -> bool {
         item_count >= self.threshold.max(1) && self.viewport_height > 0.0
+    }
+}
+
+/// Pure kinetic scroll model for inertial wheel/momentum scrolling.
+///
+/// Velocity is expressed in scroll-offset pixels per second (positive scrolls
+/// toward larger offsets, matching [`VirtualListModel::apply_scroll_delta`]).
+/// Each step applies exponential friction: `v(t) = v0 * exp(-friction * dt)`
+/// and integrates the exact distance `v0 * (1 - exp(-f * dt)) / f`, clamping
+/// into `[0, max_offset]` and stopping at bounds. When `|v|` drops below
+/// `min_velocity` the animation settles to zero. Defaults are deterministic
+/// and require no real clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KineticScroll {
+    velocity: f32,
+    /// Exponential decay rate in 1/s (`larger = stops sooner`).
+    friction: f32,
+    /// Speed threshold below which the model settles.
+    min_velocity: f32,
+    /// Maximum absolute velocity (px/s) accepted from an impulse.
+    max_velocity: f32,
+    /// Multiplier turning a wheel offset delta (px) into an initial velocity.
+    impulse_scale: f32,
+}
+
+impl Default for KineticScroll {
+    fn default() -> Self {
+        Self {
+            velocity: 0.0,
+            friction: 6.0,
+            min_velocity: 8.0,
+            max_velocity: 12_000.0,
+            impulse_scale: 12.0,
+        }
+    }
+}
+
+impl KineticScroll {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_friction(mut self, friction: f32) -> Self {
+        if friction.is_finite() && friction > 0.0 {
+            self.friction = friction.clamp(0.1, 60.0);
+        }
+        self
+    }
+
+    pub fn with_min_velocity(mut self, min_velocity: f32) -> Self {
+        if min_velocity.is_finite() && min_velocity > 0.0 {
+            self.min_velocity = min_velocity.clamp(0.1, 1_000.0);
+        }
+        self
+    }
+
+    pub fn velocity(&self) -> f32 {
+        self.velocity
+    }
+
+    /// Whether the model still has enough velocity to keep scrolling.
+    pub fn is_active(&self) -> bool {
+        self.velocity.abs() >= self.min_velocity
+    }
+
+    /// Stops kinetic motion immediately.
+    pub fn stop(&mut self) {
+        self.velocity = 0.0;
+    }
+
+    /// Sets the offset velocity directly, clamped to `±max_velocity`.
+    pub fn set_velocity(&mut self, velocity: f32) {
+        if !velocity.is_finite() {
+            self.velocity = 0.0;
+            return;
+        }
+        let clamped = velocity.clamp(-self.max_velocity, self.max_velocity);
+        self.velocity = if clamped.abs() < self.min_velocity {
+            0.0
+        } else {
+            clamped
+        };
+    }
+
+    /// Applies a wheel delta in GPUI convention (negative `delta_y` scrolls
+    /// toward larger offsets) as an impulse. The impulse is blended with the
+    /// current velocity so rapid wheel ticks build smooth momentum without
+    /// exploding; opposite-direction impulses cancel first.
+    pub fn impulse_wheel(&mut self, delta_y: f32) {
+        if !delta_y.is_finite() {
+            return;
+        }
+        self.impulse_offset(-delta_y);
+    }
+
+    /// Applies a desired scroll-offset delta (positive scrolls toward larger
+    /// offsets) as an impulse.
+    pub fn impulse_offset(&mut self, delta_offset: f32) {
+        if !delta_offset.is_finite() {
+            return;
+        }
+        let target = delta_offset * self.impulse_scale;
+        let blended = if self.velocity * target < 0.0 {
+            // Reversal: cancel prior momentum instead of adding.
+            target
+        } else {
+            (self.velocity + target) * 0.5
+        };
+        self.set_velocity(blended);
+    }
+
+    /// Advances by `dt`, returning the new clamped offset.
+    ///
+    /// A non-finite/zero `dt` or inactive model returns `offset` unchanged.
+    /// Hitting either bound stops the remaining velocity.
+    pub fn step(&mut self, dt: std::time::Duration, offset: f32, max_offset: f32) -> f32 {
+        let max_offset = if max_offset.is_finite() {
+            max_offset.max(0.0)
+        } else {
+            0.0
+        };
+        let offset = if offset.is_finite() {
+            offset.clamp(0.0, max_offset)
+        } else {
+            0.0
+        };
+        let dt = dt.as_secs_f32();
+        if !dt.is_finite() || dt <= 0.0 || !self.is_active() {
+            if !self.is_active() {
+                self.velocity = 0.0;
+            }
+            return offset;
+        }
+        let decay = (-self.friction * dt).exp();
+        let distance = if self.friction > 0.0 {
+            self.velocity * (1.0 - decay) / self.friction
+        } else {
+            self.velocity * dt
+        };
+        self.velocity *= decay;
+        if self.velocity.abs() < self.min_velocity {
+            self.velocity = 0.0;
+        }
+        let desired = offset + distance;
+        let clamped = desired.clamp(0.0, max_offset);
+        if (clamped - desired).abs() > 0.001 {
+            // Reached a boundary: absorb the rest of the velocity.
+            self.velocity = 0.0;
+        }
+        clamped
     }
 }
 
@@ -68,7 +225,7 @@ pub fn node_virtual_config(
     options: VirtualScrollOptions,
     default_viewport: f32,
 ) -> VirtualNodeConfig {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let estimated_row_height = tokens
         .u32("item-h")
         .map(|value| value.clamp(16, 512) as f32)
@@ -87,12 +244,14 @@ pub fn node_virtual_config(
         options.threshold
     };
     let stick_to_bottom = options.stick_to_bottom || tokens.has_flag("stick-bottom");
+    let kinetic_scroll = options.kinetic_scroll || tokens.has_flag("kinetic-scroll");
     VirtualNodeConfig {
         estimated_row_height,
         overscan,
         viewport_height,
         stick_to_bottom,
         threshold,
+        kinetic_scroll,
     }
 }
 
@@ -339,6 +498,10 @@ pub struct VirtualListState {
     pub stick_to_bottom: bool,
     pub viewport_height: f32,
     pub last_stats: Option<VirtualRenderStats>,
+    /// Renderer-owned kinetic scroll model (opt-in).
+    pub kinetic: KineticScroll,
+    /// Whether wheel input starts kinetic decay for this list.
+    pub kinetic_enabled: bool,
 }
 
 impl VirtualListState {
@@ -351,20 +514,52 @@ impl VirtualListState {
             stick_to_bottom: config.stick_to_bottom,
             viewport_height: config.viewport_height,
             last_stats: None,
+            kinetic: KineticScroll::new(),
+            kinetic_enabled: config.kinetic_scroll,
         }
     }
 
-    /// Applies a wheel delta and records the new anchor.
+    /// Applies a wheel delta and records the new anchor. When kinetic scrolling
+    /// is enabled the delta also sets up a decaying velocity tail (advanced by
+    /// [`Self::tick_kinetic`]); otherwise behavior is the clamped jump only.
     pub fn scroll_by(&mut self, delta_y: f32) -> f32 {
         let next = self
             .model
             .apply_scroll_delta(self.offset, delta_y, self.viewport_height);
-        self.set_offset(next);
+        if self.kinetic_enabled {
+            self.kinetic.impulse_wheel(delta_y);
+            // At a boundary the impulse cannot move further in that direction.
+            let max = self.model.max_offset(self.viewport_height);
+            let moving_past_bottom = next >= max && self.kinetic.velocity() > 0.0;
+            let moving_past_top = next <= 0.0 && self.kinetic.velocity() < 0.0;
+            if moving_past_bottom || moving_past_top {
+                self.kinetic.stop();
+            }
+        }
+        self.set_offset_preserving_kinetic(next);
         next
     }
 
-    /// Jumps to an absolute offset and records the anchor.
+    /// Advances kinetic motion by `dt` and returns the new offset.
+    pub fn tick_kinetic(&mut self, dt: std::time::Duration) -> f32 {
+        if !self.kinetic_enabled {
+            self.kinetic.stop();
+            return self.offset;
+        }
+        let max = self.model.max_offset(self.viewport_height);
+        let next = self.kinetic.step(dt, self.offset, max);
+        self.set_offset_preserving_kinetic(next);
+        self.offset
+    }
+
+    /// Jumps to an absolute offset and records the anchor; stops any kinetic
+    /// tail (programmatic scrolling should not inherit wheel momentum).
     pub fn set_offset(&mut self, offset: f32) {
+        self.kinetic.stop();
+        self.set_offset_preserving_kinetic(offset);
+    }
+
+    fn set_offset_preserving_kinetic(&mut self, offset: f32) {
         self.offset = self.model.clamp_offset(offset, self.viewport_height);
         self.anchor = Some(self.model.anchor_at(self.offset, self.viewport_height));
         self.was_at_bottom = self
@@ -381,6 +576,10 @@ impl VirtualListState {
         self.model.set_estimated_height(config.estimated_row_height);
         self.stick_to_bottom = config.stick_to_bottom;
         self.viewport_height = config.viewport_height;
+        self.kinetic_enabled = config.kinetic_scroll;
+        if !self.kinetic_enabled {
+            self.kinetic.stop();
+        }
         self.offset = self.model.resolve_offset(
             previous_offset,
             self.viewport_height,
@@ -500,6 +699,7 @@ mod tests {
             viewport_height: 300.0,
             stick_to_bottom: false,
             threshold: 1,
+            kinetic_scroll: false,
         });
         state.sync(
             1000,
@@ -509,6 +709,7 @@ mod tests {
                 viewport_height: 300.0,
                 stick_to_bottom: false,
                 threshold: 1,
+                kinetic_scroll: false,
             },
         );
         // Scroll to row 20 (offset 600) and grow rows above it.
@@ -526,6 +727,7 @@ mod tests {
             viewport_height: 100.0,
             stick_to_bottom: true,
             threshold: 1,
+            kinetic_scroll: false,
         });
         let config = VirtualNodeConfig {
             estimated_row_height: 20.0,
@@ -533,6 +735,7 @@ mod tests {
             viewport_height: 100.0,
             stick_to_bottom: true,
             threshold: 1,
+            kinetic_scroll: false,
         };
         tail.sync(10, config);
         approx(tail.offset, 100.0);
@@ -574,5 +777,115 @@ mod tests {
         assert_eq!(cfg.estimated_row_height, 512.0);
         assert_eq!(cfg.overscan, 64);
         assert_eq!(cfg.viewport_height, 32.0);
+        assert!(!cfg.kinetic_scroll);
+        let kinetic_node = Node::new("list", Role::List, "L").description("virtual kinetic-scroll");
+        assert!(node_virtual_config(&kinetic_node, options, 320.0).kinetic_scroll);
+        let kinetic_options = VirtualScrollOptions {
+            kinetic_scroll: true,
+            ..options
+        };
+        assert!(node_virtual_config(&plain, kinetic_options, 320.0).kinetic_scroll);
+    }
+
+    #[test]
+    fn kinetic_scroll_decays_settles_and_clamps_deterministically() {
+        let mut kinetic = KineticScroll::new();
+        assert!(!kinetic.is_active());
+        kinetic.impulse_wheel(-56.0);
+        assert!(kinetic.is_active());
+        assert!(kinetic.velocity() > 0.0);
+        let mut offset = 0.0f32;
+        let step = std::time::Duration::from_millis(16);
+        let mut samples = Vec::new();
+        for _ in 0..200 {
+            let next = kinetic.step(step, offset, 10_000.0);
+            assert!(next >= offset - 1e-4, "monotonic decay while moving down");
+            samples.push(next);
+            offset = next;
+            if !kinetic.is_active() {
+                break;
+            }
+        }
+        assert!(!kinetic.is_active(), "friction must settle the motion");
+        assert_eq!(kinetic.velocity(), 0.0);
+        let total = *samples.last().unwrap();
+        assert!(
+            total > 30.0,
+            "kinetic tail advances a meaningful distance: {total}"
+        );
+        assert!(total < 400.0, "velocity decays to a bounded tail: {total}");
+        // Settled model leaves the offset alone.
+        assert_eq!(kinetic.step(step, offset, 10_000.0), offset);
+        // Lower friction travels farther; higher friction settles sooner.
+        let run = |friction: f32| {
+            let mut k = KineticScroll::new().with_friction(friction);
+            k.impulse_offset(80.0);
+            let mut pos = 0.0;
+            for _ in 0..500 {
+                pos = k.step(step, pos, 1_000_000.0);
+                if !k.is_active() {
+                    break;
+                }
+            }
+            pos
+        };
+        assert!(run(2.0) > run(12.0));
+
+        // Boundary clamping absorbs remaining velocity.
+        let mut bounded = KineticScroll::new();
+        bounded.impulse_offset(500.0);
+        let clamped = bounded.step(step, 0.0, 20.0);
+        assert_eq!(clamped, 20.0);
+        assert_eq!(bounded.velocity(), 0.0);
+
+        // Reversal cancels old momentum; invalid input is ignored safely.
+        bounded.impulse_offset(100.0);
+        let before = bounded.velocity();
+        assert!(before > 0.0);
+        bounded.impulse_wheel(50.0); // negative offset impulse
+        assert!(bounded.velocity() < 0.0);
+        bounded.impulse_wheel(f32::NAN);
+        assert!(bounded.velocity().is_finite());
+        bounded.stop();
+        assert!(!bounded.is_active());
+        assert_eq!(bounded.step(step, 5.0, 100.0), 5.0);
+    }
+
+    #[test]
+    fn virtual_state_tick_kinetic_respects_opt_in_and_anchor() {
+        let config = |kinetic_scroll| VirtualNodeConfig {
+            estimated_row_height: 20.0,
+            overscan: 1,
+            viewport_height: 100.0,
+            stick_to_bottom: false,
+            threshold: 1,
+            kinetic_scroll,
+        };
+        // Disabled by default: no inertial tail.
+        let mut plain = VirtualListState::new(config(false));
+        plain.sync(100, config(false));
+        let after_wheel = plain.scroll_by(-40.0);
+        assert_eq!(after_wheel, 40.0);
+        assert!(!plain.kinetic.is_active());
+        assert_eq!(
+            plain.tick_kinetic(std::time::Duration::from_millis(16)),
+            40.0
+        );
+
+        // Opt-in: wheel delta scrolls immediately and kinetic tail continues.
+        let mut inertial = VirtualListState::new(config(true));
+        inertial.sync(100, config(true));
+        let immediate = inertial.scroll_by(-40.0);
+        assert_eq!(immediate, 40.0);
+        assert!(inertial.kinetic.is_active());
+        let after = inertial.tick_kinetic(std::time::Duration::from_millis(16));
+        assert!(after > immediate, "kinetic tail advances offset: {after}");
+        assert_eq!(
+            inertial.anchor.unwrap().index,
+            inertial.model.index_at(after)
+        );
+        // Programmatic set_offset stops momentum.
+        inertial.set_offset(after);
+        assert!(!inertial.kinetic.is_active());
     }
 }

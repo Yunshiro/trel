@@ -110,7 +110,7 @@ pub fn heatmap_levels(raw: Option<&str>, cols: Option<u32>) -> (usize, Vec<u8>) 
 }
 
 pub(crate) fn heatmap_spec(node: &Node) -> (usize, Vec<u8>) {
-    let cols = node.parse_props().u32("cols");
+    let cols = node.compile_props().u32("cols");
     heatmap_levels(node.value.as_deref(), cols)
 }
 
@@ -130,7 +130,7 @@ pub(crate) fn color_picker_swatch(node: &Node) -> (String, Color) {
 
 /// OTP input length (`length=4..=10`, default 6).
 pub fn otp_length(node: &Node) -> usize {
-    node.parse_props().u32("length").unwrap_or(6).clamp(4, 10) as usize
+    node.compile_props().u32("length").unwrap_or(6).clamp(4, 10) as usize
 }
 
 /// Mask/placeholder text for MaskedInput (`description`, default `XXXX-XXXX`).
@@ -156,7 +156,7 @@ pub fn masked_capacity(mask: &str) -> u32 {
 
 /// Maximum number of rating stars (`max=1..=10`, default 5).
 pub fn rating_max(node: &Node) -> usize {
-    node.parse_props().u32("max").unwrap_or(5).clamp(1, 10) as usize
+    node.compile_props().u32("max").unwrap_or(5).clamp(1, 10) as usize
 }
 
 /// Parses a rating value clamped to `0..=max`.
@@ -295,7 +295,7 @@ pub(crate) fn combobox_options(node: &Node) -> Vec<String> {
 
 /// Parses the Upload `accept=...` token list (empty accepts everything).
 pub(crate) fn upload_accept(node: &Node) -> String {
-    node.parse_props().get("accept").unwrap_or("").to_string()
+    node.compile_props().get("accept").unwrap_or("").to_string()
 }
 
 /// Renders `Positioned` alignment/offset wrapper around children.
@@ -559,7 +559,7 @@ pub(crate) fn stepper_with(
                 .map(|index| index.saturating_sub(1))
         })
         .unwrap_or(0);
-    let vertical = node.parse_props().has_flag("vertical");
+    let vertical = node.compile_props().has_flag("vertical");
     let mut container = div().flex().gap(px(theme.spacing.md));
     container = if vertical {
         container.flex_col().items_start()
@@ -692,7 +692,7 @@ pub(crate) fn timeline_with(
 
 /// Renders the shared Chip/Tag-like pill content (without click wiring).
 pub(crate) fn chip_content(node: &Node, theme: &ResolvedTheme, children: Vec<AnyElement>) -> Div {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let selected = node.state.selected;
     let dismissible =
         node.role == Role::Chip && (tokens.has_flag("input") || tokens.has_flag("dismissible"));
@@ -984,7 +984,7 @@ pub(crate) fn statistic_element(node: &Node, theme: &ResolvedTheme) -> AnyElemen
 
 pub(crate) fn chart_element(node: &Node, theme: &ResolvedTheme) -> AnyElement {
     let values = chart_values(node);
-    let line = node.parse_props().has_flag("line");
+    let line = node.compile_props().has_flag("line");
     let width = 320.0f32;
     let height = 120.0f32;
     let mut column = div()
@@ -1394,7 +1394,7 @@ fn attach_static_click(
 
 pub(crate) fn render_scrollbar(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let horizontal = node.parse_props().has_flag("horizontal");
+    let horizontal = node.compile_props().has_flag("horizontal");
     let ratio = layout::scrollbar_ratio(node);
     let thumb = if horizontal {
         div()

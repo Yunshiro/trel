@@ -244,7 +244,7 @@ fn scrollbar_ratio_at(
 
 pub(crate) fn render_scrollbar_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let horizontal = node.parse_props().has_flag("horizontal");
+    let horizontal = node.compile_props().has_flag("horizontal");
     let ratio = ctx
         .state
         .value_previews
@@ -643,6 +643,7 @@ pub(crate) fn render_tag_input_stateful(node: &Node, ctx: &mut RenderCtx<'_>) ->
         let static_ctx = RenderContext {
             theme: ctx.theme,
             on_action: ctx.on_action,
+            scale_factor: ctx.scale_factor,
         };
         let inner = more::render_tag_input(node, &static_ctx);
         return wrap_probe(node, ctx, inner);

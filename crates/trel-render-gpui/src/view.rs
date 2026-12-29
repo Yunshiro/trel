@@ -11,8 +11,8 @@ use trel_core::SemanticTree;
 use trel_theme::Theme;
 
 use crate::components::{
-    stateful, ActionCallback, ActionEvent, DragCallback, FilesDroppedCallback, TextChangeCallback,
-    TextChangeEvent, ToastDismissCallback, ValueChangeCallback,
+    stateful, ActionCallback, ActionEvent, DragCallback, FilesDroppedCallback, HostEventCallback,
+    TextChangeCallback, TextChangeEvent, ToastDismissCallback, ValueChangeCallback,
 };
 use crate::drag::DEFAULT_DRAG_THRESHOLD;
 use crate::state::ViewState;
@@ -40,6 +40,9 @@ pub struct RenderOptions {
     pub on_value_change: Option<ValueChangeCallback>,
     /// Optional callback receiving structured drag-drop events.
     pub on_drag_drop: Option<DragCallback>,
+    /// Optional callback receiving structured core `HostEvent`s forwarded by
+    /// the renderer (completed drags as `HostEvent::Drag { phase: Drop }`).
+    pub on_host_event: Option<HostEventCallback>,
     /// Optional callback when a locally auto-dismissed toast expires.
     pub on_toast_dismiss: Option<ToastDismissCallback>,
     /// Optional callback when OS files are dropped onto the window.
@@ -76,6 +79,7 @@ impl Default for RenderOptions {
             on_text_change: None,
             on_value_change: None,
             on_drag_drop: None,
+            on_host_event: None,
             on_toast_dismiss: None,
             on_files_dropped: None,
             allow_local_images: false,
@@ -142,6 +146,23 @@ impl RenderOptions {
         self
     }
 
+    /// Registers a callback receiving core `HostEvent`s forwarded by the
+    /// renderer (completed drags are delivered as `HostEvent::Drag` with
+    /// `phase: Drop` and a populated `DragPayload`, including optional
+    /// multi-selection ids).
+    pub fn on_host_event(mut self, callback: impl Fn(trel_core::HostEvent) + 'static) -> Self {
+        self.on_host_event = Some(Rc::new(callback));
+        self
+    }
+
+    /// Alias for [`Self::on_host_event`] focused on drag/drop bridging.
+    pub fn forward_drag_drop_to_host_event(
+        self,
+        callback: impl Fn(trel_core::HostEvent) + 'static,
+    ) -> Self {
+        self.on_host_event(callback)
+    }
+
     /// Registers the callback invoked when a timed toast auto-dismisses.
     pub fn on_toast_dismiss(
         mut self,
@@ -176,6 +197,13 @@ impl RenderOptions {
     /// Configures virtualized list/table windowing.
     pub fn virtual_scroll(mut self, options: VirtualScrollOptions) -> Self {
         self.virtual_scroll = options;
+        self
+    }
+
+    /// Opt into renderer-owned kinetic inertial scrolling for virtualized
+    /// list/table wheel input (disabled by default).
+    pub fn kinetic_scroll(mut self, enabled: bool) -> Self {
+        self.virtual_scroll.kinetic_scroll = enabled;
         self
     }
 
@@ -221,6 +249,7 @@ pub struct TrelView {
     pub(crate) on_text_change: Option<TextChangeCallback>,
     pub(crate) on_value_change: Option<ValueChangeCallback>,
     pub(crate) on_drag_drop: Option<DragCallback>,
+    pub(crate) on_host_event: Option<HostEventCallback>,
     pub(crate) on_toast_dismiss: Option<ToastDismissCallback>,
     pub(crate) on_files_dropped: Option<FilesDroppedCallback>,
     pub(crate) allow_local_images: bool,
@@ -248,6 +277,7 @@ impl TrelView {
         );
         view.on_value_change = options.on_value_change.clone();
         view.on_drag_drop = options.on_drag_drop.clone();
+        view.on_host_event = options.on_host_event.clone();
         view.on_toast_dismiss = options.on_toast_dismiss.clone();
         view.on_files_dropped = options.on_files_dropped.clone();
         view
@@ -267,6 +297,7 @@ impl TrelView {
             on_text_change,
             on_value_change: options.on_value_change.clone(),
             on_drag_drop: options.on_drag_drop.clone(),
+            on_host_event: options.on_host_event.clone(),
             on_toast_dismiss: options.on_toast_dismiss.clone(),
             on_files_dropped: options.on_files_dropped.clone(),
             allow_local_images: options.allow_local_images,
@@ -299,6 +330,7 @@ impl TrelView {
             on_text_change: None,
             on_value_change: None,
             on_drag_drop: None,
+            on_host_event: None,
             on_toast_dismiss: None,
             on_files_dropped: None,
             allow_local_images: false,
@@ -369,6 +401,16 @@ impl TrelView {
     /// Files accepted locally for an Upload node via picker or external drop.
     pub fn uploaded_files(&self, node_id: &str) -> Option<&[std::path::PathBuf]> {
         self.state.upload_files.get(node_id).map(Vec::as_slice)
+    }
+
+    /// Incremental Markdown cache diagnostics for a `RichText` node (parse/feed
+    /// counts and last block delta), after it has rendered at least once.
+    pub fn rich_cache_stats(&self, node_id: &str) -> Option<crate::rich::MarkdownCacheStats> {
+        self.state
+            .rich_markdown
+            .borrow()
+            .get(node_id)
+            .map(|cache| cache.stats())
     }
 
     /// Whether a chat fold key (`<node_id>::chat::<index>`) is currently open.
@@ -465,6 +507,17 @@ impl TrelView {
         }
     }
 
+    /// Routes external file paths (for example drained from a Windows OLE
+    /// [`crate::OleFileDropTarget`]) through the same Upload filtering and
+    /// `on_files_dropped` host callback used by GPUI external drops.
+    pub fn handle_external_files(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_files_dropped(paths, cx);
+    }
+
     /// Replaces the semantic tree and schedules a redraw.
     pub fn set_tree(&mut self, tree: SemanticTree, cx: &mut Context<Self>) {
         self.tree = tree;
@@ -490,6 +543,16 @@ impl TrelView {
     /// Replaces the drag-drop callback.
     pub fn set_on_drag_drop(&mut self, callback: Option<DragCallback>, cx: &mut Context<Self>) {
         self.on_drag_drop = callback;
+        cx.notify();
+    }
+
+    /// Replaces the structured host-event forwarding callback.
+    pub fn set_on_host_event(
+        &mut self,
+        callback: Option<HostEventCallback>,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_host_event = callback;
         cx.notify();
     }
 

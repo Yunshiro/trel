@@ -49,6 +49,7 @@ pub mod focus;
 pub mod icons;
 pub mod interaction;
 pub mod layout;
+pub mod ole;
 pub mod overlay;
 pub mod rich;
 pub mod shortcuts;
@@ -63,23 +64,24 @@ pub mod windows;
 
 pub use animation::{
     ease, ease_cubic_bezier, gpui_animation, gpui_looping_animation, interaction_graph, lerp,
-    linear_progress, spring_settled, spring_value, transition_progress, InteractionColors,
-    InteractionGraph, InteractionKind, InteractionState, InteractionTarget, MotionSpec,
-    MotionSpeed,
+    linear_progress, spring_settled, spring_value, transition_progress, AnimationController,
+    InteractionColors, InteractionGraph, InteractionKind, InteractionState, InteractionTarget,
+    InteractionTransition, MotionSpec, MotionSpeed,
 };
 pub use components::{
     fallback_roles, is_local_image_path, is_supported, render_node, supported_roles,
     ActionCallback, ActionEvent, DragCallback, DragDropEvent, FilesDroppedCallback,
-    FilesDroppedEvent, RenderContext, RenderKind, TextChangeCallback, TextChangeEvent,
-    ToastDismissCallback, ToastDismissEvent, ValueChangeCallback, ValueChangeEvent,
-    SUPPORTED_ROLES,
+    FilesDroppedEvent, HostEventCallback, RenderContext, RenderKind, TextChangeCallback,
+    TextChangeEvent, ToastDismissCallback, ToastDismissEvent, ValueChangeCallback,
+    ValueChangeEvent, SUPPORTED_ROLES,
 };
 pub use drag::{
-    hit_test_drop_target, is_drag_source, is_drop_target_role, parent_and_index, DragState,
-    DragStatus, DEFAULT_DRAG_THRESHOLD,
+    hit_test_drop_target, is_drag_source, is_drop_target_role, parent_and_index, selected_drag_ids,
+    DragState, DragStatus, DEFAULT_DRAG_THRESHOLD,
 };
 pub use files::{pick_files, pick_files_with_app, FileDialogOptions, FileDialogResult};
-pub use rich::chat_fold_key;
+pub use ole::{dropped_paths, event_paths, event_position, OleDropQueue, OleFileDropTarget};
+pub use rich::{chat_fold_key, MarkdownCacheStats, StreamingMarkdownCache};
 pub use shortcuts::{KeyBinding, Shortcut, ShortcutEvent, ShortcutModifiers, ShortcutRegistry};
 pub use text::{ellipsize, FontKind, FontStack, Fonts, TypeScale, TypeSpec, Typography};
 pub use theme::{
@@ -88,8 +90,8 @@ pub use theme::{
 };
 pub use view::{open_window, run, RenderOptions, TrelView};
 pub use virtual_scroll::{
-    node_virtual_config, ListAnchor, VirtualListModel, VirtualListState, VirtualNodeConfig,
-    VirtualRenderStats, VirtualScrollOptions,
+    node_virtual_config, KineticScroll, ListAnchor, VirtualListModel, VirtualListState,
+    VirtualNodeConfig, VirtualRenderStats, VirtualScrollOptions,
 };
 pub use windows::{
     open_window_configured, open_window_with_config, validate_state_path, ManagedWindow,

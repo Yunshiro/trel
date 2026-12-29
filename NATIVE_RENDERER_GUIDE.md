@@ -68,8 +68,11 @@ run(tree, options);
   最小尺寸、位置、可缩放/移动/聚焦/显示、激活与关闭）；`WindowManager::save_state(cx, path)` /
   `load_state(path)` 支持版本化 JSON 窗口状态持久化（≤64 窗口、≤256 KiB、安全路径校验
   拒绝 `..`/目录/符号链接、同目录原子写入），`SavedWindowState::to_window_config` 可恢复
-  几何/标题。GPUI 0.3 `WindowOptions` 仍不支持置顶、跳过任务栏或失焦隐藏，对应配置字段
-  仅记录而不生效，也不提供 OS 级 z-order 管理。
+  几何/标题；`WindowManager::install_close_autosave(cx, path)` 通过 GPUI
+  `Window::on_window_should_close` 在受管窗口关闭前自动保存实时几何/标题（并为之后打开的窗口
+  保留路径，`auto_save_path()`/`clear_close_autosave()` 可查询/关闭），不会阻止关闭。GPUI 0.3
+  `WindowOptions` 仍不支持置顶、跳过任务栏或失焦隐藏，对应配置字段仅记录而不生效，也不提供 OS
+  级 z-order 管理（平台/宿主边界）；窗口位置在显示器外时仍需宿主自行 clamp。
 - **语义树更新**：渲染器从不修改语义树。`on_action` 收到的 `ActionEvent { node_id, role, action }`
   应交给宿主状态机/运行时处理；宿主生成新的 `SemanticTree` 后调用 `TrelView::set_tree(tree, cx)`；
   需要替换回调时用 `TrelView::set_on_action` / `set_on_text_change` / `set_on_drag_drop` /
@@ -83,8 +86,15 @@ run(tree, options);
     读取本地预览值，`control_checked` / `control_expanded` 读取勾选/展开本地预览；宿主更新
     语义树会覆盖并丢弃相应预览（渲染器从不写回树）。
   - `on_drag_drop(DragDropEvent { source_id, source_role, source_parent_id, source_index,
-    target_id, target_role, target_parent_id, target_index, payload })`：指针拖拽完成后的
-    结构化载荷；宿主负责重排/跨列移动并更新树；`trel-core` 的 `Action::Drag` 仍为单字符串。
+    target_id, target_role, target_parent_id, target_index, payload, selected_ids })`：指针拖拽
+    完成后的结构化载荷（源节点处于选中态时 `selected_ids` 携带同组已选可拖拽兄弟，支持可选多选
+    拖拽）；宿主负责重排/跨列移动并更新树；`trel-core` 的 `Action::Drag` 仍为单字符串。
+    `DragDropEvent::to_payload()` / `to_payload_with_coordinates()` / `to_host_event(phase)` /
+    `action_arg()` 可直接转换为 `trel_core::DragPayload`、`HostEvent::Drag` 与兼容动作参数；
+    `RenderOptions::on_host_event`（别名 `forward_drag_drop_to_host_event`）把完成的拖放作为
+    `HostEvent::Drag { phase: Drop, .. }` 转发给宿主（可直接接入 `Session::act_drag`/`host_event`）。
+  - `on_host_event(trel_core::HostEvent)`：接收渲染器转发的核心结构化宿主事件（当前为完成拖放
+    的 `HostEvent::Drag`，含多选 `selected_ids`）。
   - `on_toast_dismiss(ToastDismissEvent { node_id })`：`timeout=N` / `auto-dismiss=N`（毫秒）
     或 `RenderOptions::toast_auto_dismiss` 触发本地隐藏；队列仍由宿主维护。
   - `on_files_dropped(FilesDroppedEvent { paths })`：外部文件拖入；`files::pick_files` 封装
@@ -92,6 +102,18 @@ run(tree, options);
     `&mut App` 传给回调以便更新视图。`Upload` 节点按 `accept=...` 过滤外部落入/选择文件，
     本地记录可通过 `TrelView::uploaded_files(node_id)` 读取；"Choose files…" 通过
     `pick_files_with_app` 接线，外部落入仍触发 `on_files_dropped`。
+  - `ole` 模块（可选 Windows OLE 桥）：`OleFileDropTarget::register(hwnd)` 在宿主提供的窗口
+    HWND 上注册 `trel-platform-windows::FileDropTarget`，OLE 回调只把落下的文件路径推入线程安全
+    的 `OleDropQueue`；宿主在消息循环中 `drain_paths()` 后调用
+    `TrelView::handle_external_files(paths, cx)`，复用相同的 `accept=...` Upload 路由与
+    `on_files_dropped` 回调。纯转换辅助（`event_paths`/`dropped_paths`/`event_position`）跨平台
+    可测；GPUI 0.3 `Window` 未直接暴露 HWND，宿主需自行从窗口句柄平台接口取得 `HWND` 并推动
+    消息循环。
+  - `TrelView::rich_cache_stats(node_id)`：返回 `RichText` 节点增量 Markdown 缓存统计
+    （`full_parses`/`incremental_feeds`/`appended_bytes`/`last_delta`）。原生 `RichText` 以
+    `StreamingMarkdownCache` 持有共享 `MarkdownStream`：`value` 仅追加时只喂增量尾部，已定稿块
+    不重解析，相同值 no-op，非追加修改才整段重解析一次；最终渲染块与一次性解析一致。宿主也可
+    直接使用公开的 `StreamingMarkdownCache`。
   - `RenderOptions::hover_card_leave_delay(Duration)` / 节点 `leave-delay=N`：HoverCard
     离开宽限期（默认 0 保持历史立即隐藏行为）；鼠标进入 HoverCard 本身会保持可见。
     Toast 悬停暂停自动消失倒计时。`TrelView::chat_fold_open(key)` 读取原生 `RichText`
@@ -114,24 +136,37 @@ run(tree, options);
   自定义 `.ttf`/`.otf` 资源需宿主在创建窗口前注册到 GPUI 文本系统/资产源
   （`text::font_resource_policy()`）。
 - **虚拟滚动**：`RenderOptions::virtual_scroll(VirtualScrollOptions)` 配置阈值/估算行高/
-  overscan/默认视口/粘底；`List`/`Table` 节点可用 `virtual`、`max-h=N`、`item-h=N`、
-  `overscan=N`、`stick-bottom` 覆盖。`TrelView::virtual_stats(node_id)` 暴露最近一帧的
-  可见/渲染范围，`scroll_node_to` 可编程滚动。变量行高先按估算渲染，再由 GPUI 布局探测
-  回填实测高度并保持顶部锚点。
+  overscan/默认视口/粘底/`kinetic_scroll`；`List`/`Table` 节点可用 `virtual`、`max-h=N`、
+  `item-h=N`、`overscan=N`、`stick-bottom`、`kinetic-scroll` 覆盖。
+  `RenderOptions::kinetic_scroll(true)` 启用渲染器自有的可选动能惯性滚动（默认关闭，保持原有
+  直接夹紧滚轮行为并交给 GPUI/平台触控板惯性）：纯模型 `KineticScroll` 实现速度/指数摩擦/
+  最小速度沉降/边界吸收，虚拟列表用确定性 16ms 定时器推进直到沉降；`VirtualListState`/
+  `VirtualListModel` 的锚定与粘底仍生效。`TrelView::virtual_stats(node_id)` 暴露最近一帧的
+  可见/渲染范围，`scroll_node_to` 可编程滚动（会停止残余惯性）。变量行高先按估算渲染，再由
+  GPUI 布局探测回填实测高度并保持顶部锚点；仍无预测量通道。
 - **动画与交互过渡**：`animation` 模块提供纯函数缓动/弹簧/减少动态工具（`ease_cubic_bezier`、
-  `transition_progress`、`spring_value`、`MotionSpec` 等）以及可复用交互过渡图
+  `transition_progress`、`spring_value`、`MotionSpec` 等）、可取消/可重定向的纯动画控制器
+  `AnimationController`（eased/spring、`advance`/`retarget` 从当前值续接/`cancel` 冻结当前值/
+  `reduced_motion` 直接跳目标）以及可复用交互过渡图
   （`InteractionState`/`InteractionTarget`/`InteractionGraph`/`InteractionKind`、
-  `interaction_graph(theme, kind)`）：按 disabled > pressed > hover > focus > normal
-  优先级解析目标并可用主题 fast 动效插值颜色/透明度，遵守减少动态。渲染器把主题动效 token
-  接入模态/浮层/Toast 入场、按钮 `NodeState.pressed` 反馈、Spinner/RefreshIndicator 与
+  `interaction_graph(theme, kind)`、`InteractionTransition`）：按 disabled > pressed > hover >
+  focus > normal 优先级解析目标，可用主题 fast 动效插值颜色/透明度并遵守减少动态；
+  `InteractionTransition` 在运行中重定向时以当前显示色作为新起点，无跳变。渲染器把主题动效
+  token 接入模态/浮层/Toast 入场、按钮 `NodeState.pressed` 反馈、Spinner/RefreshIndicator 与
   不确定/圆形 Progress，并把过渡图目标色接入按钮/图标按钮/卡片/输入悬停、聚焦与按压状态。
-  GPUI 0.3 也提供 `AnimationExt::with_spring` 与 `App::reduce_motion()`；仍没有逐属性可打断
-  的 CSS 式全量动画框架或自定义滚动惯性。
+  逐元素持久动画接线（全角色动效覆盖）仍为增量工作；宿主可用 `AnimationController`/
+  `InteractionTransition` 驱动自定义可打断过渡。
 - **布局约束与文本**：`Positioned` 支持对齐标志与 `left/right/top/bottom`（或 `x`/`y`）
   像素/百分比偏移；容器、卡片与 `Positioned` 支持 `w/h/min-w/min-h/max-w/max-h` 像素或
-  `%` 约束（显式宽高不参与 flex 收缩）。`Scroll` 使用 GPUI 溢出滚动并绘制轻量滚动条占位
-  （`no-scrollbar`/`hide-scrollbar` 可关闭）。`Text` 支持 `truncate`/`ellipsis`/`ellipsis=N`/
-  `max-chars=N`（字素簇感知省略）以及 `link`/`href`/`url` 的强调色下划线视觉样式（不打开 URL）。
+  `%` 约束（显式宽高不参与 flex 收缩）。渲染器布局与组件热路径统一从
+  `node.parse_props()` 迁移到 `trel_core::CompiledProps`（typed `grid_props`/`wrap_props`/
+  `padding`/`scroll_props`/`table_props`/`column_header_props`/`text_input_props`/`slider_props`
+  等访问器 + 兼容 raw 访问器），行为保持不变。`layout::hairline_px(scale)` 与
+  `layout::snap_device_pixel(value, scale)` 提供 HiDPI 1 物理像素发丝线与设备像素对齐，
+  `Separator` 使用窗口缩放因子保持真实发丝线；`Scroll` 使用 GPUI 溢出滚动并绘制轻量滚动条
+  占位（`no-scrollbar`/`hide-scrollbar` 可关闭）。`Text` 支持 `truncate`/`ellipsis`/
+  `ellipsis=N`/`max-chars=N`（字素簇感知省略）以及 `link`/`href`/`url` 的强调色下划线视觉样式
+  （不打开 URL）。
 - **无障碍**：`accessibility::build_tree(&SemanticTree)` / `build_tree_with_bounds` 复用
   `trel-platform-windows` 的纯语义树→AccessKit 映射（全部 94 角色、状态、动作与可选边界），
   可跨平台测试；GPUI 0.3 窗口没有 AccessKit 挂载点，Windows 上由宿主通过
@@ -151,10 +186,12 @@ run(tree, options);
 | 阴影 | `--shadow-whisper/dialog/toast/tooltip/float/drawer/drawer-left/sheet/knob`、`--focus-halo` |
 | 动效 | `--motion-duration-fast/base`、`--motion-spring-stiffness/damping`、`--ease`（已接入原生动画） |
 
-`[css]` 自定义变量与 `[component.<key>]` 组件覆盖目前仅在 HTML 预览生效；原生端读取上述
-类型化 token，并使用交互过渡图（`animation::InteractionGraph`/`interaction_graph`）驱动
+`[css]` 自定义变量与 `[component.<key>]` 组件覆盖是 HTML 预览/宿主侧边界（原生端不解析任意
+CSS，宿主可在自有 GPUI 元素中应用自定义样式）；原生端读取上述类型化 token，并使用交互过渡图
+（`animation::InteractionGraph`/`interaction_graph`/`InteractionTransition`）驱动
 normal/hover/focus/pressed/disabled 状态色；`Positioned` 对齐/偏移、尺寸 min/max/百分比、
-滚动条占位与文本省略/链接样式已接入原生布局。
+HiDPI 发丝线、滚动条占位与文本省略/链接样式已接入原生布局；远程/打包字体文件同样由宿主向
+GPUI 文本系统注册，渲染器不下载字体。
 
 ## 3. 角色支持矩阵
 
@@ -245,11 +282,18 @@ assert!(is_supported(Role::Button));
 - AccessKit 仅提供跨平台纯语义树构建（`accessibility::build_tree` 与可选 bounds）；GPUI
   0.3 没有窗口无障碍挂载点，Windows UIA 需宿主通过 `trel_platform_windows::UiaBridge`
   接线，macOS/Linux 无障碍桥尚未实现。
-- 变量行高虚拟列表依赖首帧估算 + 后续布局探测回填；无预测量通道、无自定义滚动惯性；
+- 变量行高虚拟列表依赖首帧估算 + 后续布局探测回填，仍无预测量通道；自定义动能惯性滚动为
+  可选（`RenderOptions::kinetic_scroll(true)` 或节点 `kinetic-scroll`，默认关闭以保持原行为）；
   高级 data grid（列拖拽/分组/导出）未实现；`Scroll` 仅绘制轻量滚动条占位。
-- 拖拽与外部文件拖入为渲染器本地边界，未接入原生 OLE `IDropTarget`/OS 拖出；多窗口
-  不支持置顶/跳过任务栏/失焦隐藏（GPUI 0.3 `WindowOptions` 无对应字段/OS z-order）；
-  `WindowManager` 已支持 JSON 状态保存/加载与位置配置，但不会自动在关闭时保存。
+- 拖拽为单窗口指针状态机，支持结构化载荷转换（`DragPayload`/`HostEvent::Drag`）与可选的
+  同组选中项 `selected_ids` 多选拖拽；跨窗口/OS 拖出仍为宿主/平台边界。外部文件拖入可通过
+  GPUI `on_files_dropped` 或可选 `ole::OleFileDropTarget`（宿主提供 HWND 并推动 OLE 消息循环，
+  再把队列路径交给 `TrelView::handle_external_files`）接入；无真实桌面 OLE e2e 测试。
+  多窗口不支持置顶/跳过任务栏/失焦隐藏（GPUI 0.3 `WindowOptions` 无对应字段/OS z-order）；
+  `WindowManager` 支持 JSON 状态保存/加载、位置配置与 `install_close_autosave` 关闭前自动保存
+  （不再保存时需宿主持久化），但 OS z-order 仍为平台边界。
+- 级联菜单最多 3 层；键盘可进入/离开子菜单并进行前缀 typeahead，但超过 3 层的级联不渲染；
+  `[css]`/`[component.<key>]` 原生覆盖与远程/打包字体加载为 HTML/宿主边界。
 - `Map`/`WebView`/`Video`/`Canvas` 是安全占位，不做地图、嵌入网页、媒体播放或网络访问。
 - 无真实 GPU/离屏帧 PNG 截图流水线：GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`；
   现有 `tests/snapshots/` golden 来自独立的确定性 CPU 软件回退光栅化器（`snapshot` 模块 +

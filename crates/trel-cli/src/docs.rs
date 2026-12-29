@@ -320,7 +320,7 @@ pub fn catalog(topic: Option<&str>) -> Result<Value, String> {
             {"name": "compose-text", "arg": true, "used_on": ["text_input", "textarea", "search", "tag_input", "masked_input", "otp_input", "editable cell"]}
         ],
         "host_events": {
-            "drag": "DragPhase start|over|drop|cancel + DragPayload { source_id, source_parent_id?, source_index?, source_column?, target_id?, target_parent_id?, target_index?, target_column?, x?, y?, payload }; Session::act_drag(phase, payload) / Session::drag_drop(payload) / RPC drag { phase, payload } / trel drag",
+            "drag": "DragPhase start|over|drop|cancel + DragPayload { source_id, source_parent_id?, source_index?, source_column?, target_id?, target_parent_id?, target_index?, target_column?, x?, y?, payload, selected_ids? }; Session::act_drag(phase, payload) / Session::drag_drop(payload) / RPC drag { phase, payload } / trel drag",
             "window": "WindowEvent { kind, window_id?, width?, height?, x?, y?, scale_factor?, payload? }; Session::window_event / RPC window_event / trel window-event; kinds include focus, blur, resize, moved, close-request, scale-factor-changed and theme-changed",
             "text_composition": "TextCompositionEvent { node, phase: start|update|commit|cancel, text?, cursor? }; Session::text_composition / RPC text_composition / trel text-composition; cursor counts Unicode scalar values",
             "generic": "Session::host_event(HostEvent) / RPC host_event; Signal delegates to Session::signal (existing log shape), TimerFired is delivered by wait(); Drag/Window/TextComposition are logged as CommandRecord::HostEvent and are non-undoable (redo preserved)",

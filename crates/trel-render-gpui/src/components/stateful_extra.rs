@@ -124,13 +124,13 @@ fn virtual_viewport(
         .w_full()
         .h(px(config.viewport_height))
         .overflow_hidden()
-        .on_scroll(move |event, _, cx| {
+        .on_scroll(move |event, window, cx| {
             let delta_y = match event.delta {
                 ScrollDelta::Pixels(point) => point.y.as_f32(),
                 ScrollDelta::Lines(point) => point.y * 24.0,
             };
             scroll_view.update(cx, |view, cx| {
-                view.scroll_node_by(&scroll_id, delta_y, cx);
+                view.scroll_node_by(&scroll_id, delta_y, window, cx);
             });
             cx.stop_propagation();
         });
@@ -166,7 +166,7 @@ pub(crate) fn render_list_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyE
         let outer = div().relative().flex().flex_col().w_full().child(viewport);
         return probeable(outer, ctx, &node.id).into_any_element();
     }
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let max_height = tokens
         .u32("max-h")
         .map(|value| value.clamp(32, 4096) as f32);
@@ -191,12 +191,12 @@ pub(crate) fn render_table_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> Any
     let theme = ctx.theme;
     let (headers, rows) = table_parts(node);
     let rows = slice_table_rows(node, rows);
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let config = node_virtual_config(node, ctx.virtual_scroll, 360.0);
     let header_children: Vec<&Node> = headers;
     let mut header_nodes: Vec<AnyElement> = Vec::new();
     for header in header_children {
-        if !header.parse_props().has_flag("hidden") {
+        if !header.compile_props().has_flag("hidden") {
             header_nodes.push(render_node_stateful(header, ctx));
         }
     }
@@ -526,7 +526,7 @@ pub(crate) fn render_pagination_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -
 
 pub(crate) fn render_date_picker_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let preview_date = ctx
         .state
         .value_previews
@@ -741,6 +741,7 @@ pub(crate) fn render_segmented_button_stateful(node: &Node, ctx: &mut RenderCtx<
             &crate::components::render::RenderContext {
                 theme: ctx.theme,
                 on_action: ctx.on_action,
+                scale_factor: ctx.scale_factor,
             },
         );
     }
@@ -766,11 +767,11 @@ pub(crate) fn render_segmented_button_stateful(node: &Node, ctx: &mut RenderCtx<
 
 pub(crate) fn render_column_header_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
-    if tokens.has_flag("hidden") {
+    let column = node.compile_props().column_header_props();
+    if column.hidden {
         return div().into_any_element();
     }
-    let width = crate::layout::extent(node, "w", 32.0, 960.0);
+    let width = column.width.map(|width| width as f32);
     let enabled = node.state.enabled;
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
     let handle = ctx.state.focus_handle(&node.id, ctx.cx);
@@ -906,7 +907,7 @@ pub(crate) fn render_progress_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> 
         .and_then(|raw| raw.trim().trim_end_matches('%').trim().parse::<f32>().ok())
         .filter(|value| value.is_finite())
         .map(|value| value.clamp(0.0, 100.0));
-    let circular = node.parse_props().has_flag("circular");
+    let circular = node.compile_props().has_flag("circular");
     let reduced = ctx.cx.reduce_motion();
     if circular {
         let size = 52.0;
@@ -1056,7 +1057,7 @@ pub(crate) fn render_progress_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> 
 
 pub(crate) fn render_spinner_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let size = if tokens.has_flag("sm") {
         12.0
     } else if tokens.has_flag("lg") {
@@ -1097,7 +1098,7 @@ pub(crate) fn render_banner_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> An
     // while reusing the static layout by cloning with pre-rendered children is
     // not possible, so build the same layout with stateful children.
     let theme = ctx.theme;
-    let inverse = node.parse_props().has_flag("inverse");
+    let inverse = node.compile_props().has_flag("inverse");
     let (bg, fg, border) = if inverse {
         (
             theme.colors.btn_bg,
@@ -1231,19 +1232,32 @@ pub(crate) fn render_empty_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> Any
 
 pub(crate) fn render_rich_text_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let source = node.value.clone().unwrap_or_else(|| node.label.clone());
+    let cache_map = ctx.state.rich_markdown.clone();
+    {
+        let mut caches = cache_map.borrow_mut();
+        let cache = caches.entry(node.id.clone()).or_default();
+        cache.update(&source);
+    }
     let controller = crate::rich::FoldController {
         node_id: &node.id,
         view: ctx.view.clone(),
         folds: &ctx.state.chat_folds,
         anchor_bounds: ctx.state.anchor_bounds.clone(),
     };
-    let rendered = crate::rich::render_markdown_blocks_interactive(&source, ctx.theme, &controller);
+    let rendered = {
+        let caches = cache_map.borrow();
+        let doc = caches
+            .get(&node.id)
+            .map(|cache| cache.document())
+            .expect("RichText cache inserted above");
+        crate::rich::render_markdown_blocks_interactive(doc, ctx.theme, &controller)
+    };
     probeable(div().relative().w_full().child(rendered), ctx, &node.id).into_any_element()
 }
 
 pub(crate) fn render_code_viewer_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let diff = tokens.has_flag("diff");
     let language = tokens.get("lang").map(str::to_string).unwrap_or_default();
     let code = node.value.clone().unwrap_or_else(|| node.label.clone());
@@ -1273,7 +1287,7 @@ pub(crate) fn render_code_viewer_stateful(node: &Node, ctx: &mut RenderCtx<'_>) 
 
 pub(crate) fn render_time_picker_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     let value = node.value.clone().unwrap_or_default();
     let mut column = div()
         .relative()

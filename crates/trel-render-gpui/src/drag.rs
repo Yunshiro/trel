@@ -7,7 +7,7 @@
 //! cross-column moves and call `set_tree`.
 
 use gpui::Point;
-use trel_core::{Action, Node, Role};
+use trel_core::{Action, DragPayload, DragPhase, HostEvent, Node, Role};
 
 use crate::overlay::Rect;
 
@@ -59,6 +59,9 @@ pub struct DragDropEvent {
     /// Single-string drag payload (source `value`, falling back to `label`).
     /// This is the transport value compatible with `Action::Drag`.
     pub payload: String,
+    /// Optional multi-selection drag ids (includes source and selected drag
+    /// source siblings when the source is selected). Empty for single drags.
+    pub selected_ids: Vec<String>,
 }
 
 impl DragDropEvent {
@@ -73,6 +76,7 @@ impl DragDropEvent {
             .clone()
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| source.label.clone());
+        let selected_ids = selected_drag_ids(root, source_id);
         Some(Self {
             source_id: source.id.clone(),
             source_role: source.role,
@@ -83,6 +87,7 @@ impl DragDropEvent {
             target_parent_id,
             target_index: Some(target_index),
             payload,
+            selected_ids,
         })
     }
 
@@ -90,6 +95,88 @@ impl DragDropEvent {
     pub fn same_parent(&self) -> bool {
         self.source_parent_id.is_some() && self.source_parent_id == self.target_parent_id
     }
+
+    /// Converts this renderer event to the core structured drag payload
+    /// (`trel_core::DragPayload`). Columns and coordinates are left unset
+    /// because the pointer state machine only tracks node relationships; use
+    /// [`Self::to_payload_with_coordinates`] when the host has pointer data.
+    pub fn to_payload(&self) -> DragPayload {
+        let mut payload = DragPayload::new(self.source_id.clone(), self.payload.clone())
+            .with_target(self.target_id.clone());
+        if let Some(parent) = &self.source_parent_id {
+            payload = payload.with_source_parent(parent.clone());
+        }
+        if let Some(index) = self.source_index {
+            payload = payload.with_source_index(index);
+        }
+        if let Some(parent) = &self.target_parent_id {
+            payload = payload.with_target_parent(parent.clone());
+        }
+        if let Some(index) = self.target_index {
+            payload = payload.with_target_index(index);
+        }
+        if !self.selected_ids.is_empty() {
+            payload = payload.with_selected_ids(self.selected_ids.clone());
+        }
+        payload
+    }
+
+    /// Converts to a core payload including logical pointer coordinates.
+    pub fn to_payload_with_coordinates(&self, x: f64, y: f64) -> DragPayload {
+        let payload = self.to_payload();
+        if x.is_finite() && y.is_finite() {
+            payload.with_coordinates(x, y)
+        } else {
+            payload
+        }
+    }
+
+    /// Converts this event to a core `HostEvent::Drag` ready for
+    /// `Session::act_drag`/`Session::host_event` or a host event callback.
+    pub fn to_host_event(&self, phase: DragPhase) -> HostEvent {
+        HostEvent::Drag {
+            phase,
+            payload: self.to_payload(),
+        }
+    }
+
+    /// Structured drag event plus its single-string `Action::Drag` transport
+    /// encoding (`DragPayload::as_action_arg`).
+    pub fn action_arg(&self) -> String {
+        self.to_payload().as_action_arg()
+    }
+}
+
+/// Collects enabled drag-source siblings selected together with `source_id`.
+///
+/// Returns empty for unselected singles or when only one item is selected, so
+/// single-item drag payloads keep their existing shape.
+pub fn selected_drag_ids(root: &Node, source_id: &str) -> Vec<String> {
+    let Some(source) = root.find(source_id) else {
+        return Vec::new();
+    };
+    if !source.state.selected || !is_drag_source(source) {
+        return Vec::new();
+    }
+    let Some((Some(parent_id), _)) = parent_and_index(root, source_id) else {
+        return Vec::new();
+    };
+    let Some(parent) = root.find(&parent_id) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = parent
+        .children
+        .iter()
+        .filter(|child| child.state.selected && is_drag_source(child))
+        .map(|child| child.id.clone())
+        .collect();
+    if ids.len() <= 1 {
+        return Vec::new();
+    }
+    if !ids.iter().any(|id| id == source_id) {
+        ids.insert(0, source_id.to_string());
+    }
+    ids
 }
 
 /// Finds a node's parent id and its index among the parent's children.
@@ -378,5 +465,65 @@ mod tests {
         );
         assert_eq!(parent_and_index(&root, "window"), Some((None, 0)));
         assert_eq!(parent_and_index(&root, "missing"), None);
+    }
+
+    #[test]
+    fn drop_event_converts_to_core_payload_and_host_event() {
+        let root = Node::new("window", Role::Window, "Board").child(
+            Node::new("board", Role::Grid, "Board")
+                .child(
+                    Node::new("a", Role::Card, "Card A")
+                        .value("payload-a")
+                        .selected(true)
+                        .action(Action::Drag),
+                )
+                .child(
+                    Node::new("b", Role::Card, "Card B")
+                        .selected(true)
+                        .action(Action::Drag),
+                )
+                .child(
+                    Node::new("c", Role::Card, "Card C")
+                        .value("payload-c")
+                        .action(Action::Drag),
+                ),
+        );
+        let event = DragDropEvent::from_tree(&root, "a", "c").expect("event");
+        assert_eq!(event.selected_ids, vec!["a", "b"]);
+        let payload = event.to_payload();
+        assert_eq!(payload.source_id, "a");
+        assert_eq!(payload.source_parent_id.as_deref(), Some("board"));
+        assert_eq!(payload.source_index, Some(0));
+        assert_eq!(payload.target_id.as_deref(), Some("c"));
+        assert_eq!(payload.target_index, Some(2));
+        assert_eq!(payload.payload, "payload-a");
+        assert_eq!(payload.selected_ids, vec!["a", "b"]);
+        assert!(payload.is_multi_select());
+        assert!(payload.validate().is_ok());
+        assert_eq!(
+            DragPayload::from_action_arg(&event.action_arg()),
+            Some(payload.clone())
+        );
+        let host = event.to_host_event(DragPhase::Drop);
+        match &host {
+            HostEvent::Drag {
+                phase,
+                payload: inner,
+            } => {
+                assert_eq!(*phase, DragPhase::Drop);
+                assert_eq!(inner, &payload);
+            }
+            other => panic!("expected drag host event, got {other:?}"),
+        }
+        let with_xy = event.to_payload_with_coordinates(12.0, 34.0);
+        assert_eq!((with_xy.x, with_xy.y), (Some(12.0), Some(34.0)));
+
+        // Unselected source drags only itself (legacy payload unchanged).
+        let single = DragDropEvent::from_tree(&root, "c", "a").expect("single");
+        assert!(single.selected_ids.is_empty());
+        let single_payload = single.to_payload();
+        assert!(single_payload.selected_ids.is_empty());
+        assert!(!single_payload.is_multi_select());
+        assert!(single_payload.validate().is_ok());
     }
 }

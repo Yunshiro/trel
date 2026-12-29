@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{App, AppContext, Bounds, Size, Task, WindowBounds, WindowHandle, WindowOptions};
@@ -485,6 +485,9 @@ pub fn validate_state_path(path: &Path) -> io::Result<()> {
 pub struct WindowManager {
     windows: Rc<RefCell<Vec<ManagedWindow>>>,
     configs: Rc<RefCell<HashMap<String, WindowConfig>>>,
+    /// Optional state file written automatically when a managed window requests
+    /// close (via GPUI `Window::on_window_should_close`).
+    auto_save: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl WindowManager {
@@ -530,8 +533,9 @@ impl WindowManager {
         let windows = self.windows.clone();
         let configs = self.configs.clone();
         let config_for_task = config.clone();
+        let manager = self.clone();
         let task = open_window_with_config(cx, tree, options, &config);
-        cx.spawn(async move |_| {
+        cx.spawn(async move |cx| {
             let handle = task.await?;
             {
                 let mut list = windows.borrow_mut();
@@ -545,8 +549,55 @@ impl WindowManager {
                 }
             }
             configs.borrow_mut().insert(label.clone(), config_for_task);
+            // Windows opened after `install_close_autosave` still persist on close.
+            if let Some(path) = manager.auto_save.borrow().clone() {
+                let close_manager = manager.clone();
+                let _ = handle.update(cx, |_, window, cx| {
+                    install_close_autosave_handler(window, cx, close_manager, path);
+                });
+            }
             Ok(handle)
         })
+    }
+
+    /// Registers a close-time state save on every window currently tracked by
+    /// this manager and stores `path` for windows opened later.
+    ///
+    /// Uses GPUI 0.3's `Window::on_window_should_close` hook: when the user or
+    /// platform requests closing a managed window, the live bounds/titles are
+    /// captured with [`Self::save_state`] before the close proceeds (the close
+    /// is never cancelled). Returns the number of live windows where the hook
+    /// was installed. Path validation matches [`WindowManagerState::save_to_path`].
+    pub fn install_close_autosave(
+        &self,
+        cx: &mut App,
+        path: impl AsRef<Path>,
+    ) -> io::Result<usize> {
+        let path = path.as_ref().to_path_buf();
+        validate_state_path(&path)?;
+        *self.auto_save.borrow_mut() = Some(path.clone());
+        let mut installed = 0usize;
+        for managed in self.windows() {
+            let manager = self.clone();
+            let path = path.clone();
+            let result = managed.handle.update(cx, |_, window, cx| {
+                install_close_autosave_handler(window, cx, manager, path);
+            });
+            if result.is_ok() {
+                installed += 1;
+            }
+        }
+        Ok(installed)
+    }
+
+    /// The configured close-time autosave path, if any.
+    pub fn auto_save_path(&self) -> Option<PathBuf> {
+        self.auto_save.borrow().clone()
+    }
+
+    /// Disables automatic close-time saving for current and future windows.
+    pub fn clear_close_autosave(&self) {
+        *self.auto_save.borrow_mut() = None;
     }
 
     /// Closes a registered window and removes it from the manager.
@@ -670,6 +721,19 @@ impl WindowManager {
     pub fn load_state(path: impl AsRef<Path>) -> io::Result<WindowManagerState> {
         WindowManagerState::load_from_path(path)
     }
+}
+
+fn install_close_autosave_handler(
+    window: &gpui::Window,
+    cx: &mut gpui::Context<TrelView>,
+    manager: WindowManager,
+    path: PathBuf,
+) {
+    window.on_window_should_close(cx, move |_window, cx| {
+        // Best-effort save before closing; never block the close.
+        let _ = manager.save_state(cx, &path);
+        true
+    });
 }
 
 /// Convenience wrapper matching [`crate::open_window`] with a [`WindowConfig`].
@@ -810,6 +874,44 @@ mod tests {
             loaded.windows[0].to_window_config().title.as_deref(),
             Some("Tools")
         );
+
+        // Close-time autosave hook installs on live windows and rejects unsafe
+        // state paths; the mock platform accepts the close hook registration.
+        let auto_path = dir.join("windows-auto.json");
+        assert!(cx
+            .update(|cx| manager.install_close_autosave(cx, &auto_path))
+            .is_ok());
+        assert_eq!(
+            manager.auto_save_path().as_deref(),
+            Some(auto_path.as_path())
+        );
+        assert!(cx
+            .update(|cx| manager.install_close_autosave(cx, dir.join("../escape.json")))
+            .is_err());
+        manager.clear_close_autosave();
+        assert_eq!(manager.auto_save_path(), None);
+        // Windows opened after installing the hook still open/close cleanly.
+        let auto_path = dir.join("windows-auto-2.json");
+        cx.update(|cx| {
+            manager
+                .install_close_autosave(cx, &auto_path)
+                .expect("install close autosave");
+            manager
+                .open(
+                    cx,
+                    "later",
+                    SemanticTree::new(Node::new("win2", Role::Window, "Later")),
+                    RenderOptions::default(),
+                    WindowConfig::default().title("Later"),
+                )
+                .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(manager.len(), 2);
+        // Host can still save explicitly at any time.
+        cx.update(|cx| manager.save_state(cx, &auto_path))
+            .expect("save");
+        assert!(auto_path.is_file());
 
         // Symlink/traversal and malformed/oversized documents are rejected.
         assert!(validate_state_path(Path::new("")).is_err());

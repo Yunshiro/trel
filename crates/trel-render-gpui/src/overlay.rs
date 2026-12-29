@@ -71,7 +71,7 @@ pub struct OverlayPlacement {
 
 /// Parses tooltip placement flags (`top` default, `bottom`, `left`, `right`).
 pub fn tooltip_side(node: &Node) -> OverlaySide {
-    let tokens = node.parse_props();
+    let tokens = node.compile_props();
     if tokens.has_flag("bottom") {
         OverlaySide::Bottom
     } else if tokens.has_flag("left") {
@@ -85,7 +85,7 @@ pub fn tooltip_side(node: &Node) -> OverlaySide {
 
 /// Drawer side: `description = "left"` anchors left, otherwise right.
 pub fn drawer_side(node: &Node) -> OverlaySide {
-    if node.parse_props().has_flag("left") {
+    if node.compile_props().has_flag("left") {
         OverlaySide::Left
     } else {
         OverlaySide::Right
