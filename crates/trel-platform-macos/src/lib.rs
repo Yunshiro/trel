@@ -3,6 +3,9 @@
 //! This crate mirrors the portable design of `trel-platform-windows` for
 //! macOS while compiling on every target:
 //!
+//! - **Bundle paths** ([`bundle_resources_dir`], [`bundle_fonts_dir`],
+//!   [`resources_dir_from_exe`]): derive `Contents/Resources[/Fonts]` from an
+//!   executable path in a `.app` bundle for host font registration.
 //! - **Structured errors** ([`PlatformError`], [`ErrorKind`]): portable error
 //!   kinds with [`ErrorKind::Unsupported`] returned on non-macOS targets.
 //! - **Window style** ([`WindowHandle`], [`WindowStyleState`],
@@ -45,6 +48,7 @@
 //!   and unlocked; environment failures surface as
 //!   [`ErrorKind::Unavailable`].
 
+pub mod bundle;
 pub mod dock;
 pub mod error;
 pub mod hotkey;
@@ -54,6 +58,7 @@ pub mod single_instance;
 pub mod window;
 pub mod window_style;
 
+pub use bundle::{bundle_fonts_dir, bundle_resources_dir, resources_dir_from_exe};
 pub use dock::{
     cancel_user_attention, dock_badge, request_user_attention, set_dock_badge, validate_dock_badge,
     MAX_DOCK_BADGE_LEN,
@@ -73,6 +78,8 @@ pub use single_instance::{
     ACTIVATION_TIMEOUT_MS, MAX_ACTIVATION_FRAME_LEN, MAX_ACTIVATION_PAYLOAD, MAX_INSTANCE_NAME_LEN,
     MAX_QUEUED_ACTIVATIONS,
 };
+#[cfg(target_os = "macos")]
+pub use window::window_handle_from_ns_view;
 pub use window::{validate_window, WindowHandle};
 pub use window_style::{
     hides_on_deactivate, is_always_on_top, is_skip_taskbar, is_window_visible, query_window_style,

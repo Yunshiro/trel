@@ -14,6 +14,7 @@ validating caller input.
 
 | Area | API | What it does |
 |---|---|---|
+| Bundle paths | `resources_dir_from_exe`, `bundle_resources_dir`, `bundle_fonts_dir` | Derives `Contents/Resources` / `Contents/Resources/Fonts` from the running executable path (for `RenderOptions::font_dir`); returns `None` outside a bundle. |
 | Errors | `PlatformError`, `ErrorKind` | Structured kinds (`Unsupported`, `InvalidInput`, `Unavailable`, `NotFound`, `AlreadyRunning`, `OsError(i32)`), operation/message accessors, `Display`/`Error`. |
 | Window style | `WindowHandle`, `WindowStyleState`, `set_always_on_top`, `is_always_on_top`, `set_skip_taskbar`, `is_skip_taskbar`, `set_window_visible`, `is_window_visible`, `set_hides_on_deactivate`, `hides_on_deactivate`, `query_window_style`, `validate_window` | Wraps an `NSWindow *` pointer as a portable handle. Always-on-top toggles `NSFloatingWindowLevel`/`NSNormalWindowLevel`; visibility uses `orderFrontRegardless`/`orderOut:`; hide-on-deactivate maps to `NSWindow.hidesOnDeactivate`. Off the main thread AppKit calls return `Unavailable`. `set_skip_taskbar` returns `Unsupported` (no per-window taskbar on macOS) and `is_skip_taskbar` reports `false`. |
 | Dock | `set_dock_badge`, `dock_badge`, `request_user_attention`, `cancel_user_attention`, `validate_dock_badge` | `NSDockTile` badge label/clear + `display`, and `NSApplication.requestUserAttention:` (`CriticalRequest`/`InformationalRequest`) returning the request id for `cancelUserAttentionRequest:`. Badge labels are validated (non-empty, ≤64 chars, no control characters). |

@@ -59,8 +59,12 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
   32 MiB, directory scans over 32 files or 128 MiB and invalid TTF/OTF/TTC container
   signatures with `FontError`; skipped directory entries are reported as `FontWarning`.
   No font files are bundled or downloaded over the network.
-- `RenderOptions::on_action` receives `ActionEvent { node_id, role, action }` for
+- `RenderOptions::on_action` receives `ActionEvent { node_id, role, action, arg }` for
   declared, enabled actions triggered by clicks or keyboard activation.
+- `RenderOptions::submit_on_enter(true)` (or `TrelView::set_submit_on_enter`) enables Enter
+  submit: single-line editable inputs emit `Action::Press` (fallback `Action::Click`) and keep
+  focus; `Textarea` submits on Enter / Cmd/Ctrl+Enter and inserts a newline on Shift+Enter;
+  Enter while an IME marked range is active is swallowed (no submit/blur/newline).
 - `RenderOptions::on_text_change` receives `TextChangeEvent { node_id, text, composing }`
   whenever an editable input's local draft changes (`composing = true` while an IME
   preedit is active). The renderer never mutates the semantic tree: apply the draft to
@@ -389,28 +393,33 @@ windows opened later, saving live bounds/titles with `save_state` before close (
 blocking the close); `auto_save_path()` / `clear_close_autosave()` inspect/disable it.
 `validate_state_path` rejects empty paths, `..`, directories and symlinks. GPUI 0.3
 `WindowOptions` has no always-on-top, skip-taskbar or hide-on-blur fields, so the
-renderer applies them on Windows after creation through the GPUI window HWND
-(`raw-window-handle` `HasWindowHandle` → `native`): `SetWindowPos(HWND_TOPMOST/HWND_NOTOPMOST)`,
-`SetWindowLongPtrW(GWL_EXSTYLE, WS_EX_TOOLWINDOW/WS_EX_APPWINDOW)` and `ShowWindow`
-via `trel-platform-windows::window_style`. `WindowConfig::hide_on_blur`/`flags()` and
+renderer applies them after creation through the native window handle
+(`raw-window-handle` `HasWindowHandle` → `native`): on Windows via the GPUI HWND with
+`SetWindowPos`/`SetWindowLongPtrW`/`ShowWindow` (`trel-platform-windows::window_style`),
+and on macOS via the containing AppKit `NSWindow` (`trel-platform-macos::window_style`:
+`setLevel:` / `orderFrontRegardless` / `orderOut:` / `hidesOnDeactivate`; per-window
+skip-taskbar is `Unsupported` on macOS). `WindowConfig::hide_on_blur`/`flags()` and
 `WindowFlags` record the request; `TrelView::set_window_flags`/`set_always_on_top`/
 `set_skip_taskbar`/`set_hide_on_blur`/`set_window_visible`/`window_style` and the
 matching `WindowManager` methods manage it at runtime. A GPUI activation observer hides
 the window when it loses activation (and re-applies topmost/taskbar flags on
-activation); hosts re-show a hidden window with `set_window_visible(true)`. Non-Windows
-targets return `Unsupported`; the GPUI mock platform has no HWND and returns
-`Unavailable`. Real GPUI-window flag behavior still needs desktop verification; Win32
-flag helpers are tested on a real hidden window in `trel-platform-windows`.
+activation); hosts re-show a hidden window with `set_window_visible(true)`. Other
+targets return `Unsupported`; the GPUI mock platform exposes no native handle and
+returns `Unavailable`. Real GPUI-window flag behavior still needs desktop verification;
+Win32 helpers are tested on a real hidden window in `trel-platform-windows` and the
+macOS platform helpers have unit tests in `trel-platform-macos`.
 
 ## Accessibility and keyboard shortcuts
 
-`accessibility::build_tree(&SemanticTree)` / `build_tree_with_bounds` reuse the
-cross-platform pure semantic-tree → AccessKit mapping from
-`trel_platform_windows::accessibility` (all 94 roles, states, actions, optional bounds).
-GPUI 0.3 has no window AccessKit hook, so hosts wire Windows UIA themselves with
-`trel_platform_windows::UiaBridge::new(window, focused, tree, handler)`,
-`update(tree)`, `update_focus(bool)` and `handle_wm_getobject(...)`; macOS/Linux
-accessibility is not bridged yet.
+`TrelView` integrates with GPUI 0.3's built-in AccessKit support: when
+`window.is_a11y_active()` it publishes every semantic node as a synthetic child of the
+root container (`a11y_synthetic_children`, stable hashed `NodeId`, mapped role,
+label/value/description/state, previous-frame physical-pixel bounds) and registers
+`Window::on_a11y_action` listeners converting AccessKit Click/Focus/SetValue into
+`ActionEvent`s (see `tests/a11y_integration.rs`). GPUI's platform adapters handle
+macOS/Windows/Linux system bridging. `accessibility::build_tree` /
+`build_tree_with_bounds` remain pure mapping helpers for non-GPUI hosts (and
+`trel_platform_windows::UiaBridge` for Windows hosts not using GPUI's adapter).
 
 `shortcuts` provides a pure optional shortcut registry (`Shortcut`/`ShortcutModifiers`
 parsing, deterministic first-match dispatch, conflict/duplicate helpers) installed on
@@ -541,6 +550,11 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
 `TrelView::set_tree`) and verifies button clicks, text edits and undo/redo on the mock
 platform. `examples/session_counter.rs` is the runnable native version of the same
 pattern.
+`examples/async_host.rs` adds a background producer thread/channel feeding batched
+`Session::signal_batch` updates; `examples/board_drag.rs` demonstrates the 3-column
+kanban drag recipe; `examples/chat_stream.rs` streams tokens into a 1000-message
+virtualized `List` + `RichText` chat. Matching tests live in `tests/input_contracts.rs`,
+`tests/a11y_integration.rs`, `tests/board_drag.rs`, and `tests/chat_stream.rs`.
 
 ## Known limits
 
@@ -591,10 +605,11 @@ pattern.
 - `Map`, `WebView`, `Video` and `Canvas` are honest safe placeholders: `WebView` and
   `Video` validate/display allowlisted URLs without loading frames/media/network, and
   `Map`/`Canvas` draw static frames. They are not real embedded/map/video backends.
-- Accessibility is available as a cross-platform pure AccessKit tree builder
-  (`accessibility::build_tree`), but GPUI 0.3 exposes no window accessibility hook;
-  hosts wire Windows UIA (`trel_platform_windows::UiaBridge`), and macOS/Linux
-  accessibility is not bridged.
+- Accessibility uses GPUI's built-in AccessKit tree (`a11y_synthetic_children`) with
+  flat synthetic children under the root container and Click/Focus/SetValue action
+  forwarding; the pure `accessibility::build_tree` mapper and Windows `UiaBridge` remain
+  for hosts not using GPUI's adapter. Real screen-reader verification per OS is still a
+  desktop QA item.
 - HoverCard delay/leave grace and toast auto-dismiss use GPUI background timers; the
   leave grace default is zero unless `RenderOptions::hover_card_leave_delay` or
   `leave-delay=N` is set. Focus-driven HoverCard triggers remain limited to the

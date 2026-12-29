@@ -5464,6 +5464,7 @@ dependencies = [
  "serde",
  "serde_json",
  "trel-core",
+ "trel-platform-macos",
  "trel-platform-windows",
  "trel-render-html",
  "trel-runtime",
@@ -5489,6 +5490,7 @@ dependencies = [
  "sha2 0.10.9",
  "trel-core",
  "trel-store",
+ "trel-store-sqlite",
 ]
 
 [[package]]

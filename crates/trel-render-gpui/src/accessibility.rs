@@ -241,4 +241,50 @@ mod tests {
         assert_eq!(bounds.x0, 10.0);
         assert_eq!(bounds.y1, 44.0);
     }
+
+    #[test]
+    fn synthetic_children_and_actions_cover_gpui_bridge() {
+        let tree = SemanticTree::new(
+            Node::new("app", Role::Window, "Demo")
+                .child(Node::new("save", Role::Button, "Save").action(Action::Click))
+                .child(
+                    Node::new("name", Role::TextInput, "Name")
+                        .value("Ada")
+                        .action(Action::SetText),
+                ),
+        );
+        let children =
+            synthetic_children(&tree, |id| (id == "save").then_some((1.0, 2.0, 30.0, 40.0)));
+        // The root Window node is represented by the rendered container; the
+        // button and input are published as synthetic leaves with stable ids.
+        assert_eq!(children.len(), 2);
+        let (button_id, button_node) = children
+            .iter()
+            .find(|(id, _)| *id == synthetic_node_id("save"))
+            .expect("save synthetic node");
+        assert!(*button_id == synthetic_node_id("save"));
+        assert_eq!(button_node.role(), accesskit::Role::Button);
+        assert_eq!(button_node.label(), Some("Save"));
+        assert!(button_node.supports_action(accesskit::Action::Click));
+
+        let specs = synthetic_actions(&tree);
+        let click = specs
+            .iter()
+            .find(|spec| spec.node_id == "save" && spec.a11y_action == accesskit::Action::Click)
+            .expect("click action listener");
+        assert_eq!(click.action, Action::Click);
+        let event = action_event_for(click, None);
+        assert_eq!(event.action, Action::Click);
+        assert_eq!(event.arg, None);
+
+        let set_text = specs
+            .iter()
+            .find(|spec| spec.node_id == "name" && spec.a11y_action == accesskit::Action::SetValue)
+            .expect("set value listener");
+        assert_eq!(set_text.action, Action::SetText);
+        let data = accesskit::ActionData::Value("Grace".into());
+        let event = action_event_for(set_text, Some(&data));
+        assert_eq!(event.action, Action::SetText);
+        assert_eq!(event.arg.as_deref(), Some("Grace"));
+    }
 }

@@ -23,7 +23,7 @@ jobs:
           -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui
           -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite
           -p trel-runtime -p trel-test -p trel-proto
-          -p trel-macros -p trel-cli -p trel-platform-windows
+          -p trel-macros -p trel-cli -p trel-platform-windows -p trel-platform-macos
           -p trel-contract-tests -p trel-bench -- --check
 
   clippy:
@@ -118,6 +118,43 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: trel-gpu-snapshots-linux
+          path: crates/trel-render-gpui/tests/gpu_snapshots/
+      - name: Feature-enabled GPU snapshot library tests
+        run: cargo test -p trel-render-gpui --features gpu-snapshot --lib --locked
+
+  native-render-macos:
+    name: native render (macos, platform primitives + gpui headless gpu)
+    runs-on: macos-latest
+    env:
+      RUST_BACKTRACE: "1"
+      UPDATE_GPU_SNAPSHOTS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: macOS platform primitive tests
+        run: |
+          cargo test -p trel-platform-macos --locked
+          cargo test -p trel-render-gpui --locked --lib --test runtime_integration \
+            --test input_contracts --test a11y_integration --test board_drag --test chat_stream
+      - name: Real GPUI headless GPU snapshots (macOS Metal)
+        id: gpu
+        run: |
+          if [ -f crates/trel-render-gpui/tests/gpu_snapshots/manifest.txt ]; then
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked
+            cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked
+          else
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+            echo "No committed GPU goldens yet; generating real macOS Metal headless captures for review."
+            cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked -- --update
+            cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked
+          fi
+      - name: Upload generated macOS GPU snapshot goldens (not yet committed)
+        if: steps.gpu.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: trel-gpu-snapshots-macos
           path: crates/trel-render-gpui/tests/gpu_snapshots/
       - name: Feature-enabled GPU snapshot library tests
         run: cargo test -p trel-render-gpui --features gpu-snapshot --lib --locked

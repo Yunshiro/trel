@@ -40,6 +40,26 @@ impl From<WindowHandle> for *mut core::ffi::c_void {
     }
 }
 
+/// Extracts the containing `NSWindow` handle from an AppKit `NSView` pointer
+/// (for example `raw_window_handle::AppKitWindowHandle::ns_view`).
+///
+/// Must be called on the main thread while the view/window is alive. Returns
+/// `None` for a null view or a view not installed in a window.
+#[cfg(target_os = "macos")]
+pub fn window_handle_from_ns_view(ns_view: *mut core::ffi::c_void) -> Option<WindowHandle> {
+    if ns_view.is_null() {
+        return None;
+    }
+    let main = objc2::MainThreadMarker::new()?;
+    let _ = main;
+    // SAFETY: callers pass a live AppKit NSView pointer from
+    // raw-window-handle on the main thread.
+    let view: &objc2_app_kit::NSView = unsafe { &*(ns_view.cast::<objc2_app_kit::NSView>()) };
+    let window = view.window()?;
+    let raw = (&*window as *const objc2_app_kit::NSWindow) as isize;
+    Some(WindowHandle::from_raw(raw))
+}
+
 /// Rejects null window handles before any platform call is made.
 pub fn validate_window(operation: &'static str, window: WindowHandle) -> Result<(), PlatformError> {
     if window.is_null() {

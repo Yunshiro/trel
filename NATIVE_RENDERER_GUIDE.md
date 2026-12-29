@@ -76,18 +76,27 @@ run(tree, options);
   几何/标题；`WindowManager::install_close_autosave(cx, path)` 通过 GPUI
   `Window::on_window_should_close` 在受管窗口关闭前自动保存实时几何/标题（并为之后打开的窗口
   保留路径，`auto_save_path()`/`clear_close_autosave()` 可查询/关闭），不会阻止关闭。GPUI 0.3
-  `WindowOptions` 仍不支持置顶、跳过任务栏或失焦隐藏；渲染器在 Windows 上通过
-  `raw-window-handle` 取得 GPUI 窗口 `HWND`，用 `trel-platform-windows::window_style`
-  在窗口打开后应用真实 Win32 标志（`SetWindowPos(HWND_TOPMOST/HWND_NOTOPMOST)`、
-  `SetWindowLongPtrW(GWL_EXSTYLE, WS_EX_TOOLWINDOW/WS_EX_APPWINDOW)`、`ShowWindow`），
-  并安装 GPUI 激活观察器：失焦时按 `WindowConfig::hide_on_blur` 隐藏，重新激活时重应用
-  置顶/无任务栏；`TrelView` 与 `WindowManager` 提供 `set_always_on_top`/`set_skip_taskbar`/
+  `WindowOptions` 仍不支持置顶、跳过任务栏或失焦隐藏；渲染器通过 `raw-window-handle`
+  取得平台句柄：Windows 用 `trel-platform-windows::window_style`（`SetWindowPos`/
+  `SetWindowLongPtrW`/`ShowWindow`），macOS 从 AppKit `NSView` 取其 `NSWindow` 并用
+  `trel-platform-macos::window_style`（`NSWindow.setLevel:` / `orderFrontRegardless` /
+  `orderOut:` / `hidesOnDeactivate`；`skip_taskbar` 在 macOS 返回 `Unsupported`，Dock 属于
+  应用级策略）；并安装 GPUI 激活观察器：失焦时按 `WindowConfig::hide_on_blur` 隐藏，重新激活
+  时重应用置顶/无任务栏；`TrelView` 与 `WindowManager` 提供 `set_always_on_top`/`set_skip_taskbar`/
   `set_hide_on_blur`/`set_window_visible`/`window_style`，`WindowConfig::flags()`/`WindowFlags`
-  暴露标志。失焦隐藏后需宿主显式 `set_window_visible(true)` 恢复显示；非 Windows 平台返回
-  `Unsupported`，GPUI mock 平台无 `HWND` 返回 `Unavailable`；Win32 辅助已用隐藏窗口测试，
-  真实 GPUI 窗口的置顶/失焦隐藏效果仍需桌面会话手工验证。窗口位置在显示器外时仍需宿主自行
-  clamp。
-- **语义树更新**：渲染器从不修改语义树。`on_action` 收到的 `ActionEvent { node_id, role, action }`
+  暴露标志。失焦隐藏后需宿主显式 `set_window_visible(true)` 恢复显示；其他平台返回
+  `Unsupported`，GPUI mock 平台无原生句柄返回 `Unavailable`；Win32 辅助与 macOS 平台原语已有
+  测试，真实 GPUI 窗口的置顶/失焦隐藏效果仍需桌面会话手工验证。窗口位置在显示器外时仍需
+  宿主自行 clamp。
+- **macOS 平台原语**：`trel-platform-macos` 提供与 Windows 同构的独立 crate：`window_style`
+  （NSWindow 置顶/可见性/`hidesOnDeactivate`，AppKit 非主线程返回 `Unavailable`，
+  `set_skip_taskbar` 为 `Unsupported`）、Dock badge/attention、`UNUserNotificationCenter`
+  通知校验/展示（bundle guard）、Carbon 全局快捷键解析/注册/事件队列、`flock`+Unix socket
+  单实例/激活转发、钥匙串 `SecItem*`，以及 `bundle_resources_dir`/`bundle_fonts_dir`（从
+  `.app/Contents/MacOS/exe` 推导 `Contents/Resources`，可传给 `RenderOptions::font_dir`）。
+  `trel-render-gpui::native` 在 macOS 从 raw AppKit `NSView` 取其 `NSWindow` 并应用上述窗口
+  标志；非 macOS 目标返回 `Unsupported` 桩。
+- **语义树更新**：渲染器从不修改语义树。`on_action` 收到的 `ActionEvent { node_id, role, action, arg }`（`arg` 可用于带参数动作/AccessKit SetValue，其余为 `None`；可直接传 `Session::act(node_id, action, arg.as_deref())`）
   应交给宿主状态机/运行时处理；宿主生成新的 `SemanticTree` 后调用 `TrelView::set_tree(tree, cx)`；
   需要替换回调时用 `TrelView::set_on_action` / `set_on_text_change` / `set_on_drag_drop` /
   `set_on_value_change`。回调在 GPUI 事件分发中同步执行且不携带 `App` 上下文，因此接
@@ -212,11 +221,13 @@ run(tree, options);
   占位（`no-scrollbar`/`hide-scrollbar` 可关闭）。`Text` 支持 `truncate`/`ellipsis`/
   `ellipsis=N`/`max-chars=N`（字素簇感知省略）以及 `link`/`href`/`url` 的强调色下划线视觉样式
   （不打开 URL）。
-- **无障碍**：`accessibility::build_tree(&SemanticTree)` / `build_tree_with_bounds` 复用
-  `trel-platform-windows` 的纯语义树→AccessKit 映射（全部 94 角色、状态、动作与可选边界），
-  可跨平台测试；GPUI 0.3 窗口没有 AccessKit 挂载点，Windows 上由宿主通过
-  `trel_platform_windows::UiaBridge::new/update/update_focus/handle_wm_getobject` 接线并
-  注册动作回调；macOS/Linux 原生无障碍桥尚未实现。
+- **无障碍**：已接入 GPUI 0.3 内置 AccessKit（macOS/Windows/Linux 平台适配器）。`TrelView`
+  在 `window.is_a11y_active()` 时通过根容器 `a11y_synthetic_children` 发布每个语义节点（稳定
+  hash `NodeId`、`map_role`、label/value/description/state、上一帧物理像素 bounds），并用
+  `window.on_a11y_action` 把 AccessKit Click/Focus/SetValue 映射回 `ActionEvent`
+  （`tests/a11y_integration.rs` 在 mock 平台激活真实 a11y 树验证）。`accessibility::build_tree`
+  / `build_tree_with_bounds` 仍提供纯 `trel-platform-windows` 映射供非 GPUI 宿主/测试；
+  `UiaBridge` 仅保留给不走 GPUI 适配器的 Windows 宿主。
 
 ### 主题桥接覆盖的 token
 
@@ -327,25 +338,35 @@ assert!(is_supported(Role::Button));
    `native-render-linux-gpu` CI 作业在 Mesa lavapipe + DejaVu/Noto CJK 字体环境生成真实 Linux
    截图并上传 artifact 供审阅提交，之后 CI 字节校验；真实 GPU golden 与驱动/字体环境绑定，
    不跨 GPU/OS 移植）。用 `cargo run -p trel-bench --release -- --quick` 检查启动/运行时/HTML/
-   原生 mock 帧基线（见 [BENCHMARKS.md](BENCHMARKS.md)）。Windows CI 的 `native-render-windows`
-   作业在 `UPDATE_SNAPSHOTS=0` 下运行 headless mock-platform/交互驱动测试、软件快照 golden 校验、
-   契约测试与冒烟，不创建 GPU/真实窗口，不产生真实 GPU 帧或真实窗口像素结果；Linux CI 的
-   `native-render-linux-gpu` 作业在无显示服务器的 `ubuntu-latest` 上运行真实
-   `WgpuHeadlessRenderer` 截图/校验。本机验证边界：Linux/macOS 真实 GPU 捕获尚未在实现机或真实
-   GitHub Actions 上执行过，本地仅验证 Windows 测试/编译与 Linux 目标 `cargo check`；macOS
-   Metal 路径需主线程运行且未实测。
+   原生 mock 帧基线（见 [BENCHMARKS.md](BENCHMARKS.md)）；`--quick --only chat` 运行 1000 条
+   虚拟化聊天消息的流式追加基准（报告帧耗时、增量解析统计与渲染项数）。Windows CI 的
+   `native-render-windows` 作业在 `UPDATE_SNAPSHOTS=0` 下运行 headless mock-platform/交互驱动
+   测试、软件快照 golden 校验、契约测试与冒烟，不创建 GPU/真实窗口，不产生真实 GPU 帧或真实
+   窗口像素结果；Linux CI 的 `native-render-linux-gpu` 作业在无显示服务器的 `ubuntu-latest` 上
+   运行真实 `WgpuHeadlessRenderer` 截图/校验；macOS CI 的 `native-render-macos` 作业运行
+   `trel-platform-macos`、新增的 input/a11y/board/chat 集成测试与 macOS Metal
+   `MetalHeadlessRenderer` 快照/校验（无已提交 manifest 时 `--update` 生成 5 个 fixture 并上传
+   artifact）。**本机验证**：在安装 Xcode Metal Toolchain 的 macOS 上以
+   `cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked -- --update`
+   实际生成了 5 张真实 Metal GPU 截图并二次校验通过（未提交环境绑定的 golden）；Linux
+   `WgpuHeadlessRenderer` 路径尚未在本机或真实 GitHub Actions 上实测，仅做 Linux 目标编译检查。
 
 ## 5. 已知限制与后续
 
 - 无完整原生文本整形（换行/双向文本）、多光标或富文本编辑；字素簇导航与删除已按
   UAX #29 实现。IMM/GPUI IME 路径可用，`trel-platform-windows::ime_caret_bounds`/
   `set_ime_caret_from_bounds` 与 `TrelView::bounds_for_range` 的 Windows 适配已把逻辑光标
-  bounds 接到 IMM32 组合/候选窗定位（无 HWND/无 IME 上下文时非致命），但真实 TSF/候选窗
-  渲染与快捷键冲突仍需带输入法的桌面会话验证。
+  bounds 接到 IMM32 组合/候选窗定位（无 HWND/无 IME 上下文时非致命）；macOS 上 GPUI 的
+  `NSTextInputClient::firstRectForCharacterRange` 使用 `TrelView::bounds_for_range` 返回的
+  光标矩形，候选窗可跟随光标（需桌面输入法手工 QA）。真实 TSF/候选窗渲染与快捷键冲突仍需
+  带输入法的桌面会话验证；macOS 手工 QA 清单：Cmd+←/→ 行首尾、Cmd+↑/↓ 文首尾、
+  Cmd+Backspace/Delete 行删、Option+Backspace 删词、Option 死键输入（如 Option+e）、中文输入法
+  组合中 Enter 不提交/不换行、流式 `set_tree` 期间草稿/焦点/候选保持。
 - 无异步 effect/后台任务集成；宿主负责异步状态并重建树。
-- AccessKit 仅提供跨平台纯语义树构建（`accessibility::build_tree` 与可选 bounds）；GPUI
-  0.3 没有窗口无障碍挂载点，Windows UIA 需宿主通过 `trel_platform_windows::UiaBridge`
-  接线，macOS/Linux 无障碍桥尚未实现。
+- 无障碍通过 GPUI 内置 AccessKit（合成子节点 + `on_a11y_action` 动作映射）接入；
+  `accessibility::build_tree`/`build_tree_with_bounds` 与 `UiaBridge` 仅作为非 GPUI 宿主的纯映射备用。
+  合成节点目前以根容器的扁平子节点发布（保留角色/标签/值/状态/bounds，不保留父子嵌套），
+  真实屏幕阅读器交互仍需桌面端手工核对；`tests/a11y_integration.rs` 在 mock 平台激活 a11y 树并校验节点。
 - 变量行高虚拟列表依赖首帧估算 + 后续布局探测回填，仍无预测量通道；自定义动能惯性滚动为
   可选（`RenderOptions::kinetic_scroll(true)` 或节点 `kinetic-scroll`，默认关闭以保持原行为）；
   高级 data grid（列拖拽/分组/导出）未实现；`Scroll` 仅绘制轻量滚动条占位。
@@ -360,8 +381,10 @@ assert!(is_supported(Role::Button));
   `IDropTarget`，自动注册会报告 `AlreadyRegistered` 并由 GPUI `on_drop` 投递；隐藏窗口上的
   注册/撤销与 mock 无 HWND 错误路径已测试，无真实桌面 OLE 落盘 e2e。
   多窗口在 Windows 上通过真实 HWND 应用置顶/跳过任务栏/失焦隐藏（`WindowConfig` +
-  `trel-platform-windows::window_style` + GPUI 激活观察器；mock 平台无 HWND、非 Windows 返回
-  `Unsupported`，隐藏窗口 Win32 辅助有测试，真实 GPUI 窗口效果需桌面会话验证）；
+  `trel-platform-windows::window_style` + GPUI 激活观察器），在 macOS 上通过 AppKit `NSWindow`
+  应用置顶/可见性/`hidesOnDeactivate`（`trel-platform-macos::window_style`，非主线程返回
+  `Unavailable`，`skip_taskbar` 为 `Unsupported`）；mock 平台无原生句柄、其他目标返回
+  `Unsupported`；隐藏窗口 Win32 辅助与 macOS 平台原语有测试，真实 GPUI 窗口效果需桌面会话验证；
   `WindowManager` 支持 JSON 状态保存/加载、位置配置与 `install_close_autosave` 关闭前自动保存
   （不再保存时需宿主持久化）。
 - 级联菜单最多 3 层；键盘可进入/离开子菜单并进行前缀 typeahead，但超过 3 层的级联不渲染；
@@ -372,9 +395,10 @@ assert!(is_supported(Role::Button));
   （`gpu_snapshot` 在 Windows 返回明确错误，不伪造）；Linux（`WgpuHeadlessRenderer`，真实
   `CosmicTextSystem`）与 macOS（`MetalHeadlessRenderer`，需主线程）已提供 feature `gpu-snapshot`
   的真实 GPUI 无头 GPU 快照路径（`gpu_snapshot` 模块、`examples/gpu_snapshots.rs`、
-  `tests/gpu_snapshots.rs`、`tests/gpu_snapshots/`），Linux CI 作业 `native-render-linux-gpu`
-  以 lavapipe 运行，但尚未在实现机或真实 CI 上执行验证，macOS 路径未实测；初始
-  `tests/gpu_snapshots/` 未提交真实 PNG/hash（只有 README），首次 CI 生成 artifact 供审阅。
+  `tests/gpu_snapshots.rs`、`tests/gpu_snapshots/`）。macOS Metal 路径已在安装 Metal Toolchain
+  的本机通过 `--update` 生成并校验 5 个 fixture；Linux CI 作业 `native-render-linux-gpu` 以
+  lavapipe 运行但尚未实测；`tests/gpu_snapshots/` 不提交环境绑定的真实 PNG/hash（只有 README），
+  首次 Linux/macOS CI 各自生成 artifact 供审阅。
   现有 `tests/snapshots/` golden 仍来自独立的确定性 CPU 软件回退光栅化器（`snapshot` 模块 +
   `examples/snapshots.rs`，代表性 Role 子集、固定 5x7 点阵/7x7 CJK 占位块、无阴影/渐变/SVG/
   虚拟滚动/动画），只用于主题 token 与布局/绘制意图的软件回归，不等同于真实窗口或 GPU 像素验证；

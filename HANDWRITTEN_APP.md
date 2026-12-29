@@ -12,7 +12,7 @@
 1. [手写 `impl App`：最小可用应用](#1-手写-impl-app最小可用应用)
 2. [异步宿主：后台事件 → 前台 `Session::signal_batch`](#2-异步宿主后台事件--前台-sessionsignal_batch)
 3. [渲染器事件回调与运行时映射](#3-渲染器事件回调与运行时映射)
-4. [Enter 提交语义（`submit-on-enter`）](#4-enter-提交语义submit-on-enter)
+4. [Enter 提交语义（`RenderOptions::submit_on_enter`）](#4-enter-提交语义renderoptionssubmit_on_enter)
 5. [`RichText` 聊天与 Markdown 契约](#5-richtext-聊天与-markdown-契约)
 6. [手写 SQLite 持久化](#6-手写-sqlite-持久化)
 7. [字体注册](#7-字体注册)
@@ -1009,39 +1009,47 @@ handle.update(cx, |view, _window, cx| {
 
 ---
 
-## 4. Enter 提交语义（`submit-on-enter`）
+## 4. Enter 提交语义（`RenderOptions::submit_on_enter`）
 
-`submit-on-enter` 是 `description` 上的标记 token，适用于 `TextInput`、`Textarea`、`Search`
-（可与其它 description token 以空白分隔共存）：
+Enter 提交由 `RenderOptions::submit_on_enter(true)` 全局开启（默认 `false` 保持旧行为），
+对焦点所在的单行可编辑控件（`TextInput`、`Search`、`NumberInput`、`MaskedInput`、
+`OtpInput`）和 `Textarea` 生效：
 
 ```rust
+let options = RenderOptions::default()
+    .submit_on_enter(true)
+    .on_action(move |event: ActionEvent| {
+        action_queue.borrow_mut().push_back(event);
+    });
+
+// 节点至少声明 Action::Press（或 Click）作为提交动作：
 Node::new("chat/composer", Role::TextInput, "Message")
     .value(self.draft.clone())
-    .description("submit-on-enter")
     .action(Action::SetText)
-    .action(Action::Press) // 若未声明 Press，则回退到 Click
+    .action(Action::Press)
 ```
+
+也可以在窗口创建后通过 `TrelView::set_submit_on_enter(enabled, cx)` 切换，并用
+`TrelView::submit_on_enter()` 查询当前值。
 
 行为契约：
 
-| 角色 / 场景 | 未声明 `submit-on-enter`（保持原行为） | 声明 `submit-on-enter` |
+| 角色 / 场景 | `submit_on_enter(false)`（默认，原行为） | `submit_on_enter(true)` |
 |---|---|---|
-| `TextInput` / `Search` 的 Enter/Return | `blur_focus`（失焦），不触发动作 | 触发提交动作并**保持焦点**；不插入换行 |
-| `Textarea` 的 Enter/Return | 插入换行符 `\n`（Shift+Enter 同样插入换行） | 普通 Enter 或 Cmd/Ctrl+Enter 触发提交动作并保持焦点；**Shift+Enter 插入换行** |
-| IME 组合输入中的 Enter/Return | 由 GPUI/IME 组合处理 | **不被拦截**：不触发提交动作、不换行、不失焦，仍交给 IME 组合/提交 |
+| 单行输入（`TextInput`/`Search`/`NumberInput`/`MaskedInput`/`OtpInput`）的 Enter/Return | `blur_focus`（失焦），不触发动作 | 触发提交动作并**保持焦点**；不插入换行（Shift/Cmd/Ctrl 修饰不改变提交结果） |
+| `Textarea` 的 Enter/Return | 插入换行符 `\n`（Shift+Enter 同样插入换行） | 普通 Enter、Cmd/Ctrl+Enter 触发提交动作并保持焦点；**Shift+Enter 插入换行** |
+| IME 组合输入中的 Enter/Return（`edit.marked.is_some()`） | 不提交、不失焦（吞掉该按键，由 IME/后续 unmark 流程提交组合串） | 同左：**绝不触发提交、不换行、不失焦** |
 | 提交动作选择 | 无 | 节点声明 `Action::Press` 时发 `Action::Press`；否则若声明 `Action::Click` 则回退发 `Action::Click`；两者都未声明则不产生动作事件 |
 | `ActionEvent` | — | `arg` 为 `None`；`node_id` 为输入节点 id，`role` 为节点角色，`action` 为 `Press`/`Click` |
 
 补充：
 
-- `CommandPalette` 的 Enter 仍由其自身的搜索/命令选择逻辑处理，不受该 token 影响。
-- `description` 里的该 token 只影响 Enter/Return 按键语义，不改变文本草稿、`Action::SetText`
-  的普通编辑回调，也不改变 `blur`/焦点遍历的其余规则。
+- `CommandPalette` 的 Enter 仍由其自身的搜索/命令选择逻辑处理，不受 `submit_on_enter` 影响。
 - 如果节点同时声明 `Press` 和 `Click`，`Press` 优先；若只需要 `Click`，不要声明 `Press`。
-- 提交动作的 `arg` 为 `None`：应用应从自身状态读取当前文本（`on_text_change` 已经把
-  非组合草稿通过 `Action::SetText` 提交进 `App`），不要把提交文本塞进 `arg`。校验失败时
-  在 `App::act` 返回 `UserError::field(...)` / `invalid(...)`，宿主显示错误并保持输入框
-  焦点与草稿。
+- 提交动作的 `arg` 为 `None`：应用从自身状态读取当前文本（`on_text_change` 已经把
+  非组合草稿通过 `Action::SetText` 提交进 `App`）；校验失败时在 `App::act` 返回
+  `UserError::field(...)` / `invalid(...)`，宿主显示错误并保持输入框焦点与草稿。
+- 如果节点未声明 `Action::Press`/`Click`，Enter 会被消费但不会产生动作事件；记得至少声明其一。
 
 接入 `on_action` → `Session::act`（用 `arg` 字段）：
 
@@ -1049,9 +1057,11 @@ Node::new("chat/composer", Role::TextInput, "Message")
 let action_queue: Rc<RefCell<VecDeque<ActionEvent>>> = Rc::new(RefCell::new(VecDeque::new()));
 let options = {
     let action_queue = Rc::clone(&action_queue);
-    RenderOptions::default().on_action(move |event: ActionEvent| {
-        action_queue.borrow_mut().push_back(event);
-    })
+    RenderOptions::default()
+        .submit_on_enter(true)
+        .on_action(move |event: ActionEvent| {
+            action_queue.borrow_mut().push_back(event);
+        })
 };
 
 // 前台任务中
@@ -1102,9 +1112,8 @@ fn act(
 
 注意：`on_text_change` 仍然用于草稿更新——`composing == true` 跳过，提交完成后的
 `composing == false` 调 `Session::act(..., SetText, Some(text))`；Enter 提交动作在同一
-前台队列中按顺序应用，因此提交时 `self.draft` 已是最新文本。如果节点未声明
-`Action::Press`/`Click`，Enter 提交不会产生动作事件，`submit-on-enter` 也就没有可观察
-效果，记得至少声明其一。
+前台队列中按顺序应用，因此提交时 `self.draft` 已是最新文本。相关测试见
+`crates/trel-render-gpui/tests/input_contracts.rs`（Enter/Shift+Enter/Cmd+Enter/IME 组合守卫）。
 
 ---
 
@@ -1563,8 +1572,9 @@ let options = options.register_font_asset(asset);
 
 ### 7.2 macOS `.app` 包路径辅助函数
 
-打包后的 `.app` 通常把字体放进 `MyApp.app/Contents/Resources/Fonts/`；从可执行文件
-`Contents/MacOS/MyApp` 向上两级得到 `Contents`，再拼 `Resources/Fonts`：
+打包后的 `.app` 通常把字体放进 `MyApp.app/Contents/Resources/Fonts/`；`trel-platform-macos` 的
+`bundle_fonts_dir()` / `bundle_resources_dir()` / `resources_dir_from_exe()` 已提供同一推导
+（无 bundle 时返回 `None`），可直接用于 `RenderOptions::font_dir`。也可以手写等价逻辑：
 
 ```rust
 use std::path::PathBuf;
@@ -1622,15 +1632,20 @@ if let Some(fonts) = macos_bundle_font_dir() {
   `Window::on_a11y_action(node_id, action, listener)` 注册（监听器收到
   `Option<&accesskit::ActionData>`、`&mut Window`、`&mut App`）；GPUI 会在平台无障碍
   请求到达时按节点 id 分派。
-- 平台适配器在 macOS（`gpui_platform_macos` 使用 `accesskit_macos`）和 Windows 平台后端
-  （`accesskit_windows`）已接入。
+- 平台适配器在 macOS（`gpui_platform_macos` 使用 `accesskit_macos`）、Windows
+  （`accesskit_windows`）与 Linux 平台后端已接入。
 
 此前 `crates/trel-render-gpui/src/accessibility.rs` 的模块注释与
 `NATIVE_RENDERER_GUIDE.md` 中“GPUI 0.3 没有窗口无障碍挂载点、Windows UIA 必须由宿主自建
-`UiaBridge`、macOS 尚未桥接”的描述是**错误**的；Trel 主线正在/将把语义树直接接入 GPUI
-内置 AccessKit（用语义节点角色/标签/状态/动作经 `a11y_synthetic_children` 构建合成子节点，
-并把 `Window::on_a11y_action` 映射回 `ActionEvent`/`on_action`），同时修正相关文档。
-不要基于旧说法另建一套 `UiaBridge` 无障碍层。
+`UiaBridge`、macOS 尚未桥接”的描述是**错误**的；相关文档已修正，Trel 现已接入 GPUI 内置
+AccessKit：`TrelView` 在 `window.is_a11y_active()` 时通过根容器的 `a11y_synthetic_children`
+把语义节点作为合成子节点发布（稳定 hash `NodeId`、角色/标签/值/说明/状态、上一帧物理像素
+bounds），并用 `Window::on_a11y_action` 把 Click/Focus/SetValue 映射回
+`ActionEvent`/`on_action`（SetValue 从 `ActionData::Value`/`NumericValue` 填充 `arg`）。
+`crates/trel-render-gpui/tests/a11y_integration.rs` 在 mock 平台激活真实 GPUI a11y 树并校验
+节点；真实屏幕阅读器交互仍需各平台桌面手工核对。当前合成子节点以根容器下的扁平列表发布
+（保留每个节点的角色/标签/值/状态/几何，不保留父子嵌套），`UiaBridge` 仅保留给不走 GPUI
+适配器的非 Windows/自建窗口宿主。
 
 当前仍可用的纯映射辅助（跨平台、无需窗口，便于测试/自定义适配）：
 
@@ -1648,9 +1663,7 @@ let with_bounds = build_tree_with_bounds(&tree, |node_id| {
 
 它们复用 `trel_platform_windows::accessibility::{map_role, map_action, AccessibilityTree}`
 的纯语义树→AccessKit 映射（全部角色/状态/动作/可选边界；`Hover` 等无 AccessKit 对应
-动作返回 `None`）。宿主在 Trel 的 GPUI 接入落地前如需测试语义投影可用这些函数；正常的
-GPUI 无障碍建议直接依赖 GPUI 内置 AccessKit 路径，不要再以“GPUI 没有 AccessKit”为前提
-设计。
+动作返回 `None`），供非 GPUI 宿主、自建窗口或测试继续使用。
 
 ---
 
@@ -1663,6 +1676,11 @@ GPUI 无障碍建议直接依赖 GPUI 内置 AccessKit 路径，不要再以“G
 | [`crates/trel-render-gpui/examples/session_counter.rs`](crates/trel-render-gpui/examples/session_counter.rs) | 最小 `CounterApp` + `Session::launch` + `RenderOptions::on_action`/`on_text_change` 队列 + 前台循环 + `TrelView::set_tree`。 |
 | [`crates/trel-render-gpui/examples/async_host.rs`](crates/trel-render-gpui/examples/async_host.rs) | 后台 producer 线程通过 `std::sync::mpsc` 发送 `SignalEvent`，前台 16ms tick 合并成批调用 `Session::signal_batch`，失败回滚并重发 `session.tree()`；含 Stop 按钮与 `StreamApp`。 |
 | [`crates/trel-render-gpui/tests/runtime_integration.rs`](crates/trel-render-gpui/tests/runtime_integration.rs) | mock-platform 端到端：`on_action`、`on_text_change`（跳过 composing）、`set_tree`、undo/redo 与 Session 树一致。 |
+| [`crates/trel-render-gpui/tests/input_contracts.rs`](crates/trel-render-gpui/tests/input_contracts.rs) | Enter 提交/Shift+Enter/IME 组合守卫、macOS 行/文档编辑键、流式 `set_tree` 保持草稿/焦点/IME 的 mock 测试。 |
+| [`crates/trel-render-gpui/tests/a11y_integration.rs`](crates/trel-render-gpui/tests/a11y_integration.rs) | 激活 GPUI 内置 AccessKit 并校验 Trel 语义节点发布到 `debug_a11y_tree_json`。 |
+| [`crates/trel-runtime/tests/handwritten_store_guide.rs`](crates/trel-runtime/tests/handwritten_store_guide.rs) | 手写 `DomainApp` + `SqliteStore`：`projects`/`tasks` 集合行映射、`Session::launch_with_store` 启动加载与提交后持久化、失败不落盘、undo 持久化与跨会话重启断言。 |
+| [`crates/trel-render-gpui/tests/board_drag.rs`](crates/trel-render-gpui/tests/board_drag.rs) / [`examples/board_drag.rs`](crates/trel-render-gpui/examples/board_drag.rs) | 3 列看板拖拽（同列重排、跨列、空列）与 `on_host_event → Session::act_drag` recipe。 |
+| [`crates/trel-render-gpui/tests/chat_stream.rs`](crates/trel-render-gpui/tests/chat_stream.rs) / [`examples/chat_stream.rs`](crates/trel-render-gpui/examples/chat_stream.rs) | 1000 条虚拟化消息 + RichText 流式追加/粘底与增量缓存统计；基准 `trel-bench -- --quick --only chat`。 |
 | `crates/trel-runtime/tests/runtime_*.rs` | 运行时契约：批处理与回滚、宿主事件、存储钩子、检查点、补丁、策略等。 |
 | `examples/tasks-sqlite/` | 生成式 SQLite 应用（`store = "sqlite"` 的 `src/generated/store.rs` 与跨重启测试）。 |
 | [`NATIVE_RENDERER_GUIDE.md`](NATIVE_RENDERER_GUIDE.md) | 原生渲染器主题/布局/角色/限制/迁移总览（无障碍段以主分支修正为准）。 |

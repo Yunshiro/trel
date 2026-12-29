@@ -6,8 +6,9 @@
 //! placeholders for Map/WebView/Video/Canvas), native text editing/IME/focus/
 //! overlays, virtualized lists/tables, drag-and-drop state transitions, motion
 //! and interaction transition helpers, multi-window helpers with JSON state
-//! persistence, structured Markdown/code rendering, a pure AccessKit tree
-//! builder and an optional keyboard shortcut registry.
+//! persistence, structured Markdown/code rendering, GPUI built-in AccessKit
+//! synthetic-tree/action integration plus a pure AccessKit mapping helper, and
+//! an optional keyboard shortcut registry.
 //!
 //! ```no_run
 //! use trel_core::{Node, Role, SemanticTree};
@@ -39,9 +40,10 @@
 //! * All 94 roles have dedicated renderers, but `Map`, `WebView`, `Video` and
 //!   `Canvas` are safe static/sandbox placeholders that perform no network or
 //!   media playback; `RenderKind::Fallback` remains for future roles only.
-//! * Accessibility is exposed as a pure AccessKit tree builder
-//!   ([`accessibility::build_tree`]); GPUI 0.3 has no window accessibility hook,
-//!   so UIA wiring is host-owned.
+//! * Accessibility integrates with GPUI 0.3's built-in AccessKit adapters:
+//!   [`TrelView`] publishes semantic nodes as synthetic children and forwards
+//!   Click/Focus/SetValue actions through `Window::on_a11y_action`; the pure
+//!   [`accessibility::build_tree`] mapper remains available for non-GPUI hosts.
 //! * GPUI 0.3.0 tracks the latest stable Rust (its dependency graph currently
 //!   needs Rust 1.100), newer than the rest of the workspace's 1.85 MSRV.
 

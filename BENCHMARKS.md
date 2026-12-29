@@ -24,7 +24,8 @@ cargo run -p trel-bench --release -- --only native
 
 # 自定义规模
 cargo run -p trel-bench --release -- --rows 2000 --iterations 300 \
-  --large-rows 5000 --html-rows 1500 --native-items 800 --native-frames 30
+  --large-rows 5000 --html-rows 1500 --native-items 800 --native-frames 30 \
+  --chat-messages 1000 --chat-updates 50
 ```
 
 `--only` 匹配的场景名：
@@ -38,11 +39,13 @@ cargo run -p trel-bench --release -- --rows 2000 --iterations 300 \
 - `html.render` / `html.render.dark`：语义树 → 完整 HTML 文档（默认/暗色主题）吞吐
 - `html.render.gallery`：全角色画廊树的 HTML 渲染
 - `native.mock_frame`：GPUI mock-platform 上大列表树的布局+绘制帧时间
+- `native.chat_stream`：1000 条虚拟化聊天消息（每项含 `RichText` 聊天 Markdown 块）持续追加 token 流的帧时间、增量解析统计（`full_parses`/`incremental_feeds`/`appended_bytes`）与虚拟化渲染项数/粘底偏移；`--only chat` 只跑该场景，`--chat-messages`/`--chat-updates` 控制规模
 
 `cargo run -p trel-bench -- --help` 打印完整参数说明。`--quick` / `--large` 与显式参数可
 组合（后面的显式参数覆盖 profile）；默认配置为：`rows=1200`、`runtime_iterations=200`、
 `streaming_batches=10`、`batch_tokens=32`、`large_rows=3000`、`html_rows=800`、
-`html_iterations=8`、`native_items=400`、`native_frames=15`。
+`html_iterations=8`、`native_items=400`、`native_frames=15`、`chat_messages=1000`、
+`chat_updates=50`。
 
 ## 测量口径与注意
 
@@ -54,6 +57,7 @@ cargo run -p trel-bench --release -- --rows 2000 --iterations 300 \
   测试作为正确性/规模补充。
 - `large_list.diff_observe` 的 `tree_diff` 重复 5 次取均值/最小/最大；`observe` 对同一会话
   只读重复观测。
+- `native.chat_stream` 同样使用 mock 平台（不测 GPU 帧时间/真实像素），但驱动真实 `TrelView` 虚拟列表 + `RichText` 增量解析缓存；`mock_fps` 是 update 循环吞吐倒数。
 - `native.mock_frame` 使用 `gpui::TestAppContext` 的 mock 平台执行真实元素树布局与绘制记录，
   **不创建 GPU 设备/窗口、不测量真实 GPU 帧时间，也不产生 PNG 像素**（GPUI 0.3.0 在 Windows
   不提供 `PlatformHeadlessRenderer`）。`mock_fps` 只是 mock 平台布局+绘制吞吐的倒数，不能
@@ -83,6 +87,16 @@ html.render.gallery iterations=8 bytes=156208 avg_ms=3.330 min_ms=3.057 max_ms=4
 startup.gpui_context items=400 setup_and_first_draw_ms=85.816
 native.mock_frame items=400 frames=15 setup_first_draw_ms=85.816 frame_avg_ms=19.029 frame_min_ms=11.401 frame_max_ms=44.101 mock_fps=52.6
 ```
+
+
+补充基线（2026-12-29，macOS 开发机，Rust 1.101，release，quick）：
+`cargo run -p trel-bench --release --locked -- --quick --only chat`
+
+```text
+native.chat_stream messages=1000 updates=15 setup_first_draw_ms=29.477 total_ms=84.53 frame_avg_ms=5.635 frame_min_ms=4.363 frame_max_ms=10.146 mock_fps=177.5 full_parses=1 incremental_feeds=15 appended_bytes=110 total_items=1000 rendered_items=9 scroll_offset=71841.0 max_offset=71841.0
+```
+
+（`full_parses=1` 表示 1000 条消息首次解析后 15 次追加只做增量尾部解析；`rendered_items=9` 说明虚拟列表只渲染可见项。）
 
 - 解读：`runtime.transition` / `runtime.streaming_batch` 每次 `Session::invoke` 都重建 1200 行
   `ScaleApp` 的完整语义树并走快照/diff/日志/undo 路径，因此单次耗时约数十毫秒，反映当前运行时

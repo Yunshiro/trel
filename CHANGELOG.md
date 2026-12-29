@@ -5,6 +5,38 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- eros-facing native contracts and recipes:
+  - `HANDWRITTEN_APP.md` documents hand-written `impl App` (required/optional methods,
+    snapshot/restore/state/describe contracts, `HostEvent::Signal` shape,
+    capabilities/invoke/act semantics), async host ingestion (background thread/tokio
+    channel → foreground `Session::signal_batch` → coalescing/throttling and atomic
+    rollback) with a runnable `examples/async_host.rs`, the full event callback table,
+    `set_tree` draft/focus/IME preservation rules (plus `tests/input_contracts.rs`),
+    RichText chat blocks/`StreamingMarkdownCache`/virtualized List `stick-bottom`,
+    hand-written SQLite persistence guidance, and font bundle resources guidance.
+  - `ActionEvent` gains `arg: Option<String>` (currently populated by AccessKit
+    SetValue value data; `None` for pointer/keyboard events).
+  - `RenderOptions::submit_on_enter(true)` (and `TrelView::set_submit_on_enter`)
+    implements Enter-to-submit: single-line inputs emit `Action::Press` (fallback
+    `Action::Click`) and keep focus; `Textarea` submits on Enter / Cmd/Ctrl+Enter and
+    inserts a newline on Shift+Enter; Enter while an IME marked range is active is
+    swallowed (no submit/blur/newline). Tests include IME composition and modifiers.
+  - macOS-style editing keys on the shared text editor: `Cmd+←/→` line start/end,
+    `Cmd+↑/↓` document start/end, `Cmd+Backspace/Delete` delete to line boundary,
+    `Option+Backspace/Delete` (and Ctrl variants) delete a word.
+  - GPUI built-in accessibility integration: `TrelView` publishes every semantic node
+    as synthetic AccessKit children of the root container while a11y is active and
+    forwards Click/Focus/SetValue actions through `Window::on_a11y_action` into
+    `ActionEvent`; `tests/a11y_integration.rs` activates a real GPUI a11y tree in mock
+    platform. Corrects the earlier claim that GPUI 0.3 had no accessibility hook;
+    `accessibility::build_tree` and `UiaBridge` remain for non-GPUI hosts.
+  - Board drag-and-drop recipe: `examples/board_drag.rs` and `tests/board_drag.rs`
+    (3-column kanban via `Row`/`Scroll`/`Card`/`ListItem`, same-column reorder,
+    cross-column move, empty-column drop, `on_host_event → Session::act_drag`).
+  - Streaming chat test/example/benchmark: 1000 virtualized messages with
+    `RichText` blocks and `stick-bottom`; `tests/chat_stream.rs`, `examples/chat_stream.rs`,
+    and `trel-bench --quick --only chat` measure append-only incremental parse
+    (`full_parses == 1`) and frame timing.
 - End-to-end native runtime integration: `trel-render-gpui` adds
   `examples/session_counter.rs` (queue `on_action` events, call `Session::act`, publish
   `Session::tree()` through `TrelView::set_tree`) and `tests/runtime_integration.rs`,
