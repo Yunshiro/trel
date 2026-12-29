@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use trel_core::*;
 use trel_runtime::*;
 
@@ -700,6 +701,242 @@ fn view_patch_drives_incremental_views_without_calling_full_view() {
     // The full view still matches exactly what the runtime committed.
     let full = s.app().build_tree();
     assert_eq!(&full, s.tree());
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct CachedPatchApp {
+    count: i64,
+    broken: bool,
+    #[serde(skip)]
+    cache: ViewCache<(i64, bool)>,
+    #[serde(skip)]
+    view_calls: Rc<Cell<u64>>,
+}
+
+impl CachedPatchApp {
+    fn new(count: i64) -> Self {
+        Self {
+            count,
+            broken: false,
+            cache: ViewCache::new(),
+            view_calls: Rc::new(Cell::new(0)),
+        }
+    }
+
+    fn view_state(&self) -> (i64, bool) {
+        (self.count, self.broken)
+    }
+
+    fn build_full(&self) -> SemanticTree {
+        self.view_calls.set(self.view_calls.get() + 1);
+        SemanticTree::new(Node::new("app", Role::Window, "Cached").children(vec![
+            Node::new("count", Role::Text, "Count").value(self.count.to_string()),
+            Node::new("state", Role::Text, "State").value(if self.broken {
+                "broken"
+            } else {
+                "ok"
+            }),
+        ]))
+    }
+}
+
+impl AppInit for CachedPatchApp {
+    fn init(_cx: &mut Ctx) -> Self {
+        Self::new(0)
+    }
+}
+
+impl App for CachedPatchApp {
+    fn name(&self) -> &'static str {
+        "CachedPatch"
+    }
+
+    fn view(&self) -> SemanticTree {
+        self.build_full()
+    }
+
+    fn view_shared(&self) -> Option<Arc<SemanticTree>> {
+        Some(
+            self.cache
+                .shared_or_build(self.view_state(), || self.build_full()),
+        )
+    }
+
+    fn view_patch(&self, previous: &SemanticTree) -> Option<TreePatch> {
+        let state = self.view_state();
+        self.cache.patch_state(previous, &state, |_old| {
+            if self.broken {
+                return Some(TreePatch {
+                    root: previous.root.id.clone(),
+                    ops: vec![NodePatch::UpdateState {
+                        target: NodeLocation::new(vec![99], "count"),
+                        state: NodeState::default(),
+                    }],
+                });
+            }
+            let count_node = previous.find("count")?;
+            let state_node = previous.find("state")?;
+            let mut count_fields = NodeFields::from_node(count_node);
+            count_fields.value = Some(self.count.to_string());
+            let mut state_fields = NodeFields::from_node(state_node);
+            state_fields.value = Some("ok".into());
+            Some(TreePatch {
+                root: previous.root.id.clone(),
+                ops: vec![
+                    NodePatch::UpdateFields {
+                        target: NodeLocation::new(vec![0], count_node.id.clone()),
+                        fields: count_fields,
+                    },
+                    NodePatch::UpdateFields {
+                        target: NodeLocation::new(vec![1], state_node.id.clone()),
+                        fields: state_fields,
+                    },
+                ],
+            })
+        })
+    }
+
+    fn describe(&self) -> Value {
+        json!({ "screen": "CachedPatch", "state": { "count": self.count, "broken": self.broken } })
+    }
+
+    fn state(&self) -> Value {
+        json!({ "count": self.count, "broken": self.broken })
+    }
+
+    fn snapshot(&self) -> Value {
+        json!({ "count": self.count, "broken": self.broken })
+    }
+
+    fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
+        let calls = Rc::clone(&self.view_calls);
+        let stats = self.cache.stats();
+        let parsed: (i64, bool) = (
+            snapshot["count"].as_i64().unwrap_or(0),
+            snapshot["broken"].as_bool().unwrap_or(false),
+        );
+        *self = Self::new(parsed.0);
+        self.broken = parsed.1;
+        self.view_calls = calls;
+        self.cache.set_stats(stats);
+        Ok(())
+    }
+
+    fn capabilities(&self) -> Vec<IntentSpec> {
+        vec![
+            IntentSpec::new("inc", "Increment", "Increment.")
+                .schema(json!({ "type": "object", "additionalProperties": false }))
+                .undoable(true),
+            IntentSpec::new("noop", "Noop", "No-op.")
+                .schema(json!({ "type": "object", "additionalProperties": false }))
+                .undoable(false),
+            IntentSpec::new("break", "Break", "Break the next patch.")
+                .schema(json!({ "type": "object", "additionalProperties": false }))
+                .undoable(true),
+            IntentSpec::new("heal", "Heal", "Repair the view.")
+                .schema(json!({ "type": "object", "additionalProperties": false }))
+                .undoable(true),
+        ]
+    }
+
+    fn invoke(
+        &mut self,
+        intent: &str,
+        _input: Value,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        match intent {
+            "inc" => {
+                self.count += 1;
+                Ok(TransitionOutcome::ok(json!({ "count": self.count })).undoable(true))
+            }
+            "noop" => Ok(TransitionOutcome::unit()),
+            "break" => {
+                self.count += 1;
+                self.broken = true;
+                Ok(TransitionOutcome::ok(json!({ "count": self.count })).undoable(true))
+            }
+            "heal" => {
+                self.count += 1;
+                self.broken = false;
+                Ok(TransitionOutcome::ok(json!({ "count": self.count })).undoable(true))
+            }
+            other => Err(UserError::unknown_intent(other)),
+        }
+    }
+
+    fn act(
+        &mut self,
+        node: &str,
+        action: Action,
+        _arg: Option<&str>,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        Err(UserError::action_not_allowed(node, action, &[]))
+    }
+
+    fn on_event(
+        &mut self,
+        _event: HostEvent,
+        _cx: &mut Ctx,
+    ) -> Result<TransitionOutcome, UserError> {
+        Ok(TransitionOutcome::unit())
+    }
+}
+
+#[test]
+fn view_cache_patches_shares_and_recovers_from_rejected_patch_and_restore() {
+    let mut s = Session::launch_with_principal(7, Actor::test(), Principal::admin(), |_| {
+        CachedPatchApp::new(0)
+    });
+    let calls = Rc::clone(&s.app().view_calls);
+    assert_eq!(calls.get(), 1);
+    assert_eq!(s.app().cache.stats().full_builds, 1);
+
+    s.invoke("inc", json!({})).unwrap();
+    assert_eq!(calls.get(), 1, "valid view_patch must not call view()");
+    assert_eq!(s.tree().find("count").unwrap().value.as_deref(), Some("1"));
+    let stats = s.app().cache.stats();
+    assert_eq!(stats.full_builds, 1);
+    assert_eq!(stats.patch_hits, 1);
+
+    let shared = s.tree_arc();
+    s.invoke("noop", json!({})).unwrap();
+    assert!(
+        Arc::ptr_eq(&shared, &s.tree_arc()),
+        "unchanged state must reuse the previous Arc"
+    );
+    assert_eq!(calls.get(), 1);
+    assert_eq!(s.app().cache.stats().empty_patches, 1);
+
+    // A rejected patch (invalid path) falls back to view_shared(), rebuilds once, and
+    // refreshes the cache so the following transitions patch incrementally again.
+    s.invoke("break", json!({})).unwrap();
+    assert_eq!(calls.get(), 2, "rejected patch must fall back to full view");
+    assert_eq!(s.tree().find("count").unwrap().value.as_deref(), Some("2"));
+    assert_eq!(
+        s.tree().find("state").unwrap().value.as_deref(),
+        Some("broken")
+    );
+    assert_eq!(s.app().cache.stats().full_builds, 2);
+
+    s.invoke("heal", json!({})).unwrap();
+    assert_eq!(calls.get(), 2, "recovered cache patches incrementally");
+    assert_eq!(s.tree().find("count").unwrap().value.as_deref(), Some("3"));
+    assert_eq!(s.tree().find("state").unwrap().value.as_deref(), Some("ok"));
+
+    // Restore invalidates cached state/tree; the fallback full view is correct and the next
+    // transition patches against the restored tree.
+    s.undo().unwrap();
+    assert_eq!(s.app().view(), *s.tree());
+    assert_eq!(
+        s.tree().find("state").unwrap().value.as_deref(),
+        Some("broken")
+    );
+    let calls_before = calls.get();
+    s.invoke("heal", json!({})).unwrap();
+    assert_eq!(calls.get(), calls_before);
+    assert_eq!(s.app().view(), *s.tree());
 }
 
 struct BrokenPatchApp {

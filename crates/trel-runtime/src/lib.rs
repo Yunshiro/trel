@@ -7,6 +7,7 @@ pub mod query;
 pub mod rng;
 pub mod schema;
 pub mod session;
+pub mod view;
 
 pub use app::{App, AppInit};
 pub use rng::{Ctx, Principal, Rng};
@@ -15,6 +16,10 @@ pub use session::{
     NodeCheck, OpReport, Session, SessionCheckpoint, SessionConfig, SignalEvent, TimerEntry,
     TreeQuery, WaitReport, MAX_LOG_ENTRIES, MAX_SIGNAL_BATCH, MAX_SIGNAL_HOPS, MAX_SIGNAL_NAME_LEN,
     MAX_SNAPSHOT_HISTORY, MAX_UNDO_ENTRIES, SESSION_CHECKPOINT_VERSION,
+};
+pub use view::{
+    child_path, children_ids_match, node_at_path, push_enabled_override, push_node_enabled,
+    push_node_updates, push_reconcile_children, push_subtree_enabled, ViewCache, ViewCacheStats,
 };
 
 // Re-export the core types most generated code touches through the runtime prelude.

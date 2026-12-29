@@ -87,6 +87,33 @@ All notable changes to this project are documented in this file.
   logical grapheme order without visual-order bidi caret/multi-cursor/rich-text editing,
   remote/bundled font downloads remain host boundaries). Existing software snapshot
   goldens unchanged.
+- Default incremental/shared views for generated apps (`NATIVE_RENDERER_GAP.md` 3.5/3.6/4.3):
+  `trel-runtime` adds the `view` module with `ViewCache<S>`/`ViewCacheStats`
+  (`shared_or_build` reuses the cached `Arc<SemanticTree>` for an unchanged logical view
+  state, `patch_state` computes a `TreePatch` from the cached previous state and returns an
+  empty patch for unchanged state; cache fields are skipped by serde, ignore equality, and
+  reset on `restore`/checkpoint/rollback while statistics stay cumulative) plus reusable
+  patch helpers (`node_at_path`, `child_path`, `children_ids_match`,
+  `push_node_updates`, `push_subtree_enabled`, `push_node_enabled`,
+  `push_enabled_override`, `push_reconcile_children`). `trel-codegen` now generates
+  `build_row_node`/`build_empty_node`, `TasksState::patch_screen`, `build_full_tree`,
+  `patch_view`, `view_shared` and `view_patch` for generated apps: row inline edits,
+  checkbox toggles, selection, sort/filter (including empty-status insertion/removal),
+  row create/delete, Toast appear/update/dismiss, and form open/close/field edits/validation
+  errors produce targeted `UpdateFields`/`UpdateState` and id-based
+  `Insert`/`Remove`/`Reorder` patches without rebuilding the full tree; unchanged view
+  states share the previous `Arc`; structural mismatch or rejected patches fall back safely
+  to `view_shared`/`view`. `examples/tasks` and `examples/tasks-sqlite` were regenerated
+  (memory default output now intentionally includes incremental views; sqlite adds no
+  incremental-specific code). Added generated default tests plus
+  `examples/tasks`/`examples/tasks-sqlite` tests covering hot paths (asserting
+  `full_builds == 1`, `patch_hits > 0`, small inline-edit patches with only update ops,
+  `tree == app.view()`), shared `Arc` reuse for no-op transitions, rejected-patch fallback,
+  undo/redo, checkpoint and SQLite restart; updated README/TESTING/GAP/CLI embedded docs.
+  Remaining boundaries: `restore` (undo/redo/checkpoint/rollback) clears cache state and
+  rebuilds once before patching again; the runtime still computes a whole-tree `tree_diff`
+  and clones the immutable snapshot to apply a patch; hand-written apps must opt in via
+  `ViewCache`/`view_patch`; renderers do not consume `TreePatch` directly yet.
 - Final GPUI adjacent-gap completion (`NATIVE_RENDERER_GAP.md` 1.2/1.4/1.8/2.4/2.5/2.7/2.8/3.1/3.4):
   `trel-render-gpui` adds `DragDropEvent::to_payload`/`to_payload_with_coordinates`/
   `to_host_event`/`action_arg` bridges to `trel_core::DragPayload`, `HostEvent::Drag` and

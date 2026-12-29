@@ -1,4 +1,5 @@
 use crate::{rs_str, sub, Gen};
+use std::fmt::Write;
 use trel_spec::{FieldDef, FieldType};
 
 fn first_text_field<'a>(g: &'a Gen<'_>) -> Option<&'a FieldDef> {
@@ -457,6 +458,136 @@ fn generated_host_signal_is_logged() {
 "#,
         &[("alias", alias)],
     ));
+
+    // 11b. incremental view correctness and cache sharing (concrete session)
+    if g.create.is_some() {
+        let mut ops = String::new();
+        let _ = write!(
+            ops,
+            "    let created = session.invoke({}, {}).expect(\"create\").result;\n    let id = created[\"id\"].as_str().expect(\"created id\").to_string();\n    assert_eq!(session.app().view(), *session.tree());\n",
+            rs_str(&create_intent),
+            input
+        );
+        if g.complete.is_some() && g.bool_col.is_some() {
+            let _ = write!(
+                ops,
+                "    session.invoke({}, json!({{ \"ids\": [id] }})).expect(\"complete\");\n    assert_eq!(session.app().view(), *session.tree());\n",
+                rs_str(&format!("{snake}_complete"))
+            );
+        }
+        if g.bool_col.is_some() {
+            let _ = write!(
+                ops,
+                "    session.invoke({}, json!({{ \"id\": id }})).expect(\"toggle\");\n    assert_eq!(session.app().view(), *session.tree());\n",
+                rs_str(&format!("{snake}_toggle"))
+            );
+        }
+        if g.edit.is_some() {
+            if let Some(f) = g
+                .editable_fields
+                .iter()
+                .find(|f| matches!(f.ty, FieldType::Text { .. }))
+            {
+                let _ = write!(
+                    ops,
+                    "    session.invoke({}, json!({{ \"id\": id, {}: \"Edited\" }})).expect(\"edit\");\n    assert_eq!(session.app().view(), *session.tree());\n",
+                    rs_str(&format!("{snake}_edit")),
+                    rs_str(&f.name)
+                );
+            }
+        }
+        let _ = write!(
+            ops,
+            "    session.invoke({}, json!({{ \"ids\": [id] }})).expect(\"select\");\n    assert_eq!(session.app().view(), *session.tree());\n",
+            rs_str(&format!("{snake}_select"))
+        );
+        if let Some(f) = g.sort_cols.first() {
+            let _ = write!(
+                ops,
+                "    session.invoke({}, json!({{ \"column\": {} }})).expect(\"sort\");\n    assert_eq!(session.app().view(), *session.tree());\n",
+                rs_str(&format!("{snake}_sort")),
+                rs_str(&f.name)
+            );
+        }
+        if let Some(f) = g.filter_cols.first() {
+            let filter_value = match &f.ty {
+                FieldType::Bool => Some("true".to_string()),
+                FieldType::Enum(en) => g
+                    .enums
+                    .get(en)
+                    .and_then(|e| e.variants.first())
+                    .map(|v| rs_str(v)),
+                _ => None,
+            };
+            if let Some(value) = filter_value {
+                let _ = write!(
+                    ops,
+                    "    session.invoke({}, json!({{ {}: {} }})).expect(\"filter\");\n    assert_eq!(session.app().view(), *session.tree());\n",
+                    rs_str(&format!("{snake}_set_filter")),
+                    rs_str(&f.name),
+                    value
+                );
+            }
+        }
+        if g.delete.is_some() {
+            let _ = write!(
+                ops,
+                "    session.invoke_confirmed({}, json!({{ \"ids\": [id] }}), true).expect(\"delete\");\n    assert_eq!(session.app().view(), *session.tree());\n",
+                rs_str(&delete_intent)
+            );
+        }
+        s.push_str(&sub(
+            r#"
+#[test]
+fn generated_incremental_view_matches_full_tree_and_reuses_cache() {
+    let mut session = Session::launch_with_principal(
+        7,
+        Actor::test(),
+        Principal::admin(),
+        @alias@::init,
+    );
+    assert_eq!(session.app().view(), *session.tree());
+    assert_eq!(session.app().view_cache_stats().full_builds, 1);
+@ops@    let stats = session.app().view_cache_stats();
+    assert_eq!(
+        stats.full_builds, 1,
+        "hot-path transitions must use incremental views instead of rebuilding: {stats:?}"
+    );
+    assert!(stats.patch_hits > 0, "expected view_patch hits: {stats:?}");
+
+    let shared_before = session.tree_arc();
+    session
+        .signal("generated.ping", json!({ "n": 1 }))
+        .expect("no-op host signal");
+    assert!(
+        std::sync::Arc::ptr_eq(&shared_before, &session.tree_arc()),
+        "unchanged state must reuse the previous shared tree Arc"
+    );
+    assert_eq!(session.app().view(), *session.tree());
+
+    if session.undo_depth() > 0 {
+        session.undo().expect("undo");
+        assert_eq!(session.app().view(), *session.tree());
+        session.redo().expect("redo");
+        assert_eq!(session.app().view(), *session.tree());
+    }
+
+    let checkpoint = session.export_checkpoint();
+    let restored = Session::from_checkpoint_with_principal(
+        checkpoint,
+        Actor::test(),
+        Principal::admin(),
+        @alias@::init,
+    )
+    .expect("restore checkpoint");
+    assert_eq!(restored.app().view(), *restored.tree());
+    assert_eq!(restored.tree_json(), session.tree_json());
+    assert_eq!(restored.state_hash(), session.state_hash());
+}
+"#,
+            &[("alias", alias), ("ops", &ops)],
+        ));
+    }
 
     if g.has_persistent_store() && g.create.is_some() {
         s.push_str(&sub(

@@ -250,6 +250,98 @@ fn generated_store_config_and_safe_path_resolution() {
         .exists());
 }
 
+fn launch_incremental_session(path: &std::path::Path) -> Session<TasksTestApp> {
+    Session::launch_with_principal_and_config_and_store(
+        7,
+        Actor::test(),
+        Principal::admin(),
+        SessionConfig::default(),
+        Box::new(SqliteStore::open(path).expect("open sqlite store")),
+        TasksTestApp::init,
+    )
+    .expect("launch incremental store session")
+}
+
+#[test]
+fn incremental_view_matches_full_view_across_sqlite_restart() {
+    let dir = TempDir::new("incremental-view");
+    let db = dir.db();
+
+    let mut first = launch_incremental_session(&db);
+    assert_eq!(first.app().view(), *first.tree());
+    assert_eq!(first.app().view_cache_stats().full_builds, 1);
+
+    let created = first
+        .invoke("tasks_create", json!({ "title": "Persisted incremental" }))
+        .expect("create")
+        .result;
+    let id = created["id"].as_str().expect("created id").to_string();
+    assert_eq!(first.app().view(), *first.tree());
+    first
+        .act(
+            &format!("screens.Tasks/table/row/{id}/title"),
+            Action::SetText,
+            Some("Renamed incremental"),
+        )
+        .expect("inline edit");
+    assert_eq!(first.app().view(), *first.tree());
+    first
+        .invoke("tasks_toggle", json!({ "id": id }))
+        .expect("toggle");
+    assert_eq!(first.app().view(), *first.tree());
+    let stats = first.app().view_cache_stats();
+    assert_eq!(
+        stats.full_builds, 1,
+        "store-backed hot paths must patch incrementally: {stats:?}"
+    );
+    assert!(stats.patch_hits >= 3, "{stats:?}");
+
+    let expected_tree = first.tree_json();
+    let expected_hash = first.state_hash().to_string();
+    drop(first);
+
+    let mut second = launch_incremental_session(&db);
+    assert_eq!(second.tree_json(), expected_tree);
+    assert_eq!(second.state_hash(), expected_hash);
+    assert_eq!(second.app().view(), *second.tree());
+    assert_eq!(second.app().view_cache_stats().full_builds, 1);
+
+    // Incremental patching keeps working after loading persisted rows on restart.
+    second
+        .invoke(
+            "tasks_edit",
+            json!({ "id": id, "title": "After restart" }),
+        )
+        .expect("edit after restart");
+    assert_eq!(second.app().view(), *second.tree());
+    assert_eq!(second.app().view_cache_stats().full_builds, 1);
+
+    // Restores invalidate the cache and recompute safely over persisted rows.
+    second.undo().expect("undo");
+    assert_eq!(second.app().view(), *second.tree());
+    assert!(
+        second
+            .state()["tasks"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == id && item["title"] == "Renamed incremental")
+    );
+    let full_builds_after_undo = second.app().view_cache_stats().full_builds;
+    second
+        .invoke(
+            "tasks_edit",
+            json!({ "id": id, "title": "Patched after undo" }),
+        )
+        .expect("edit after undo");
+    assert_eq!(second.app().view(), *second.tree());
+    assert_eq!(
+        second.app().view_cache_stats().full_builds,
+        full_builds_after_undo,
+        "incremental patching must resume after an undo restore"
+    );
+}
+
 #[test]
 fn malformed_persisted_rows_surface_as_store_corrupt() {
     let dir = TempDir::new("corrupt-row");

@@ -4,6 +4,7 @@
 use super::types::{Priority, Task, TaskDraft};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use trel::prelude::*;
 
 /// Sortable columns of the table.
@@ -462,61 +463,10 @@ impl TasksState {
         table_children.push(header);
         let rows = self.visible();
         for row in &rows {
-            let mut cells = Vec::new();
-            cells.push(
-                Node::new(format!("screens.Tasks/table/row/{}/done", row.id), Role::Checkbox, "Done")
-                    .checked(row.done)
-                    .action(Action::Click)
-                    .enabled(enabled)
-                    .source("/patterns/Tasks/table/columns/0"),
-            );
-            let mut cell = Node::new(format!("screens.Tasks/table/row/{}/title", row.id), Role::Cell, "Title")
-                .value(row.title.clone())
-                .enabled(enabled)
-                .origin(Origin::app_data("store:tasks"))
-                .source("/patterns/Tasks/table/columns/1");
-            cell = cell.action(Action::SetText);
-            cells.push(cell);
-            let mut cell = Node::new(format!("screens.Tasks/table/row/{}/priority", row.id), Role::Combobox, "Priority")
-                .value(row.priority.as_str())
-                .description(format!("Options: {}", Priority::allowed()))
-                .enabled(enabled)
-                .origin(Origin::app_data("store:tasks"))
-                .source("/patterns/Tasks/table/columns/2");
-            cell = cell.action(Action::SetValue);
-            cells.push(cell);
-            let mut cell = Node::new(format!("screens.Tasks/table/row/{}/due", row.id), Role::Cell, "Due")
-                .value(row.due.map(|date| date.to_string()).unwrap_or_default())
-                .enabled(enabled)
-                .origin(Origin::app_data("store:tasks"))
-                .source("/patterns/Tasks/table/columns/3");
-            cell = cell.action(Action::SetText);
-            cells.push(cell);
-            cells.push(
-                Node::new(
-                    format!("screens.Tasks/table/row/{}/edit", row.id),
-                    Role::Button,
-                    "Edit task",
-                )
-                .action(Action::Click)
-                .enabled(enabled),
-            );
-            table_children.push(
-                Node::new(format!("screens.Tasks/table/row/{}", row.id), Role::Row, row.title.clone())
-                    .action(Action::Select)
-                    .selected(self.selected.contains(&row.id))
-                    .enabled(enabled)
-                    .origin(Origin::app_data("store:tasks"))
-                    .children(cells),
-            );
+            table_children.push(self.build_row_node(row, enabled));
         }
         if rows.is_empty() {
-            let empty = if self.items.is_empty() { "No tasks yet." } else { "No tasks match the current filters." };
-            table_children.push(
-                Node::new("screens.Tasks/table/empty", Role::Status, empty)
-                    .enabled(enabled)
-                    .origin(Origin::chrome("framework")),
-            );
+            table_children.push(self.build_empty_node(enabled));
         }
         let table = Node::new("screens.Tasks/table", Role::Table, "Tasks")
             .enabled(enabled)
@@ -534,5 +484,337 @@ impl TasksState {
             .enabled(enabled)
             .source("/screens/Tasks")
             .children(children)
+    }
+
+
+    /// Builds the semantic node for one table row.
+    pub fn build_row_node(&self, row: &Task, enabled: bool) -> Node {
+        let mut cells = Vec::new();
+        cells.push(
+            Node::new(format!("screens.Tasks/table/row/{}/done", row.id), Role::Checkbox, "Done")
+                .checked(row.done)
+                .action(Action::Click)
+                .enabled(enabled)
+                .source("/patterns/Tasks/table/columns/0"),
+        );
+        let mut cell = Node::new(format!("screens.Tasks/table/row/{}/title", row.id), Role::Cell, "Title")
+            .value(row.title.clone())
+            .enabled(enabled)
+            .origin(Origin::app_data("store:tasks"))
+            .source("/patterns/Tasks/table/columns/1");
+        cell = cell.action(Action::SetText);
+        cells.push(cell);
+        let mut cell = Node::new(format!("screens.Tasks/table/row/{}/priority", row.id), Role::Combobox, "Priority")
+            .value(row.priority.as_str())
+            .description(format!("Options: {}", Priority::allowed()))
+            .enabled(enabled)
+            .origin(Origin::app_data("store:tasks"))
+            .source("/patterns/Tasks/table/columns/2");
+        cell = cell.action(Action::SetValue);
+        cells.push(cell);
+        let mut cell = Node::new(format!("screens.Tasks/table/row/{}/due", row.id), Role::Cell, "Due")
+            .value(row.due.map(|date| date.to_string()).unwrap_or_default())
+            .enabled(enabled)
+            .origin(Origin::app_data("store:tasks"))
+            .source("/patterns/Tasks/table/columns/3");
+        cell = cell.action(Action::SetText);
+        cells.push(cell);
+        cells.push(
+            Node::new(
+                format!("screens.Tasks/table/row/{}/edit", row.id),
+                Role::Button,
+                "Edit task",
+            )
+            .action(Action::Click)
+            .enabled(enabled),
+        );
+        Node::new(format!("screens.Tasks/table/row/{}", row.id), Role::Row, row.title.clone())
+            .action(Action::Select)
+            .selected(self.selected.contains(&row.id))
+            .enabled(enabled)
+            .origin(Origin::app_data("store:tasks"))
+            .children(cells)
+    }
+
+    /// Builds the empty-table status row.
+    pub fn build_empty_node(&self, enabled: bool) -> Node {
+        let empty = if self.items.is_empty() { "No tasks yet." } else { "No tasks match the current filters." };
+        Node::new("screens.Tasks/table/empty", Role::Status, empty)
+            .enabled(enabled)
+            .origin(Origin::chrome("framework"))
+    }
+
+    /// Computes incremental screen patch operations from `old` state to `self`.
+    ///
+    /// Returns false when `previous` does not structurally match `old`, so the caller
+    /// falls back to the full shared view.
+    pub(crate) fn patch_screen(
+        &self,
+        old: &TasksState,
+        enabled_old: bool,
+        enabled_new: bool,
+        previous: &SemanticTree,
+        screen_path: &[usize],
+        ops: &mut Vec<NodePatch>,
+    ) -> bool {
+        let Some(screen) = node_at_path(previous, screen_path) else {
+            return false;
+        };
+        if screen.id != "screens.Tasks" {
+            return false;
+        }
+        let old_visible = old.visible();
+        let new_visible = self.visible();
+        let mut old_screen_ids = vec![
+            "screens.Tasks/heading".to_string(),
+            "screens.Tasks/toolbar".to_string(),
+            "screens.Tasks/table".to_string(),
+        ];
+        if old.toast.is_some() {
+            old_screen_ids.push("screens.Tasks/toast".to_string());
+        }
+        if !children_ids_match(&screen.children, &old_screen_ids) {
+            return false;
+        }
+        let Some(table) = screen.children.get(2) else {
+            return false;
+        };
+        let mut old_table_ids: Vec<String> = vec!["screens.Tasks/table/header/done".to_string(), "screens.Tasks/table/header/title".to_string(), "screens.Tasks/table/header/priority".to_string(), "screens.Tasks/table/header/due".to_string()];
+        for row in &old_visible {
+            old_table_ids.push(format!("screens.Tasks/table/row/{}", row.id));
+        }
+        if old_visible.is_empty() {
+            old_table_ids.push("screens.Tasks/table/empty".to_string());
+        }
+        if !children_ids_match(&table.children, &old_table_ids) {
+            return false;
+        }
+        if enabled_old != enabled_new {
+            push_subtree_enabled(ops, screen, screen_path, enabled_new);
+        }
+        if enabled_old != enabled_new || old.selected.is_empty() != self.selected.is_empty() {
+            let path = child_path(screen_path, &[1, 1]);
+            let Some(node) = node_at_path(previous, &path) else {
+                return false;
+            };
+            if node.id != "screens.Tasks/toolbar/complete" {
+                return false;
+            }
+            push_enabled_override(ops, &path, node, enabled_new && !self.selected.is_empty());
+        }
+        if enabled_old != enabled_new || old.selected.is_empty() != self.selected.is_empty() {
+            let path = child_path(screen_path, &[1, 2]);
+            let Some(node) = node_at_path(previous, &path) else {
+                return false;
+            };
+            if node.id != "screens.Tasks/toolbar/delete" {
+                return false;
+            }
+            push_enabled_override(ops, &path, node, enabled_new && !self.selected.is_empty());
+        }
+        let old_filter_value = match old.filter.done { None => "All", Some(false) => "Open", Some(true) => "Done" };
+        let new_filter_value = match self.filter.done { None => "All", Some(false) => "Open", Some(true) => "Done" };
+        if old_filter_value != new_filter_value {
+            let path = child_path(screen_path, &[1, 3]);
+            let Some(node) = node_at_path(previous, &path) else {
+                return false;
+            };
+            if node.id != "screens.Tasks/toolbar/filter/done" {
+                return false;
+            }
+            let mut fields = NodeFields::from_node(node);
+            fields.value = Some(new_filter_value.to_string());
+            ops.push(NodePatch::UpdateFields {
+                target: NodeLocation::new(path, node.id.clone()),
+                fields,
+            });
+        }
+
+        let old_filter_value = match &old.filter.priority { None => "All", Some(value) => value.as_str() };
+        let new_filter_value = match &self.filter.priority { None => "All", Some(value) => value.as_str() };
+        if old_filter_value != new_filter_value {
+            let path = child_path(screen_path, &[1, 4]);
+            let Some(node) = node_at_path(previous, &path) else {
+                return false;
+            };
+            if node.id != "screens.Tasks/toolbar/filter/priority" {
+                return false;
+            }
+            let mut fields = NodeFields::from_node(node);
+            fields.value = Some(new_filter_value.to_string());
+            ops.push(NodePatch::UpdateFields {
+                target: NodeLocation::new(path, node.id.clone()),
+                fields,
+            });
+        }
+
+        let old_header_value = match &old.sort {
+            Some(sort) if sort.column == SortColumn::Title => Some(sort.direction.as_str()),
+            _ => None,
+        };
+        let new_header_value = match &self.sort {
+            Some(sort) if sort.column == SortColumn::Title => Some(sort.direction.as_str()),
+            _ => None,
+        };
+        if old_header_value != new_header_value {
+            let path = child_path(screen_path, &[2, 1]);
+            let Some(node) = node_at_path(previous, &path) else {
+                return false;
+            };
+            if node.id != "screens.Tasks/table/header/title" {
+                return false;
+            }
+            let mut fields = NodeFields::from_node(node);
+            fields.value = new_header_value.map(str::to_string);
+            ops.push(NodePatch::UpdateFields {
+                target: NodeLocation::new(path, node.id.clone()),
+                fields,
+            });
+        }
+
+        let old_header_value = match &old.sort {
+            Some(sort) if sort.column == SortColumn::Priority => Some(sort.direction.as_str()),
+            _ => None,
+        };
+        let new_header_value = match &self.sort {
+            Some(sort) if sort.column == SortColumn::Priority => Some(sort.direction.as_str()),
+            _ => None,
+        };
+        if old_header_value != new_header_value {
+            let path = child_path(screen_path, &[2, 2]);
+            let Some(node) = node_at_path(previous, &path) else {
+                return false;
+            };
+            if node.id != "screens.Tasks/table/header/priority" {
+                return false;
+            }
+            let mut fields = NodeFields::from_node(node);
+            fields.value = new_header_value.map(str::to_string);
+            ops.push(NodePatch::UpdateFields {
+                target: NodeLocation::new(path, node.id.clone()),
+                fields,
+            });
+        }
+
+        let old_header_value = match &old.sort {
+            Some(sort) if sort.column == SortColumn::Due => Some(sort.direction.as_str()),
+            _ => None,
+        };
+        let new_header_value = match &self.sort {
+            Some(sort) if sort.column == SortColumn::Due => Some(sort.direction.as_str()),
+            _ => None,
+        };
+        if old_header_value != new_header_value {
+            let path = child_path(screen_path, &[2, 3]);
+            let Some(node) = node_at_path(previous, &path) else {
+                return false;
+            };
+            if node.id != "screens.Tasks/table/header/due" {
+                return false;
+            }
+            let mut fields = NodeFields::from_node(node);
+            fields.value = new_header_value.map(str::to_string);
+            ops.push(NodePatch::UpdateFields {
+                target: NodeLocation::new(path, node.id.clone()),
+                fields,
+            });
+        }
+
+        let old_row_map: HashMap<Uuid, &Task> = old_visible.iter().map(|row| (row.id, *row)).collect();
+        let new_row_map: HashMap<Uuid, &Task> = new_visible.iter().map(|row| (row.id, *row)).collect();
+        for (old_index, old_row) in old_visible.iter().enumerate() {
+            let old_row = *old_row;
+            let Some(new_row) = new_row_map.get(&old_row.id).copied() else {
+                continue;
+            };
+            let selected_before = old.selected.contains(&old_row.id);
+            let selected_after = self.selected.contains(&old_row.id);
+            if *old_row == *new_row && selected_before == selected_after {
+                continue;
+            }
+            let Some(old_node) = table.children.get(4 + old_index) else {
+                return false;
+            };
+            let new_node = self.build_row_node(new_row, enabled_new);
+            let path = child_path(screen_path, &[2, 4 + old_index]);
+            if !push_node_updates(ops, old_node, &new_node, &path) {
+                return false;
+            }
+        }
+        let mut desired_table_ids: Vec<String> = vec!["screens.Tasks/table/header/done".to_string(), "screens.Tasks/table/header/title".to_string(), "screens.Tasks/table/header/priority".to_string(), "screens.Tasks/table/header/due".to_string()];
+        let mut table_inserts: Vec<(String, Node)> = Vec::new();
+        for row in &new_visible {
+            let row_id = format!("screens.Tasks/table/row/{}", row.id);
+            desired_table_ids.push(row_id.clone());
+            if !old_row_map.contains_key(&row.id) {
+                table_inserts.push((row_id, self.build_row_node(row, enabled_new)));
+            }
+        }
+        if new_visible.is_empty() {
+            let empty_id = "screens.Tasks/table/empty".to_string();
+            desired_table_ids.push(empty_id.clone());
+            if old_visible.is_empty() {
+                let Some(old_empty) = table.children.get(4) else {
+                    return false;
+                };
+                let new_empty = self.build_empty_node(enabled_new);
+                let path = child_path(screen_path, &[2, 4]);
+                if !push_node_updates(ops, old_empty, &new_empty, &path) {
+                    return false;
+                }
+            } else {
+                table_inserts.push((empty_id, self.build_empty_node(enabled_new)));
+            }
+        }
+        let table_path = child_path(screen_path, &[2]);
+        if !push_reconcile_children(
+            ops,
+            &NodeLocation::new(table_path, table.id.clone()),
+            &table.children,
+            &desired_table_ids,
+            &table_inserts,
+        ) {
+            return false;
+        }
+        if let (Some(old_toast), Some(new_toast)) = (&old.toast, &self.toast) {
+            if old_toast.message != new_toast.message {
+                let path = child_path(screen_path, &[3]);
+                let Some(node) = node_at_path(previous, &path) else {
+                    return false;
+                };
+                if node.id != "screens.Tasks/toast" {
+                    return false;
+                }
+                let mut fields = NodeFields::from_node(node);
+                fields.label = new_toast.message.clone();
+                ops.push(NodePatch::UpdateFields {
+                    target: NodeLocation::new(path, node.id.clone()),
+                    fields,
+                });
+            }
+        }
+        let mut desired_screen_ids = old_screen_ids;
+        let mut screen_inserts: Vec<(String, Node)> = Vec::new();
+        if let Some(toast) = &self.toast {
+            if old.toast.is_none() {
+                desired_screen_ids.push("screens.Tasks/toast".to_string());
+                screen_inserts.push((
+                    "screens.Tasks/toast".to_string(),
+                    Node::new("screens.Tasks/toast", Role::Toast, toast.message.clone())
+                        .action(Action::Click)
+                        .enabled(enabled_new),
+                ));
+            }
+        } else {
+            desired_screen_ids.retain(|id| id != "screens.Tasks/toast");
+        }
+        let screen_location = NodeLocation::new(screen_path.to_vec(), screen.id.clone());
+        push_reconcile_children(
+            ops,
+            &screen_location,
+            &screen.children,
+            &desired_screen_ids,
+            &screen_inserts,
+        )
     }
 }

@@ -38,6 +38,7 @@ fn emit_imports(s: &mut String, g: &Gen) {
     let _ = writeln!(s, "use super::types::{{{}}};", sorted_types(g));
     let _ = writeln!(s, "use serde::{{Deserialize, Serialize}};");
     let _ = writeln!(s, "use serde_json::{{json, Value}};");
+    let _ = writeln!(s, "use std::collections::HashMap;");
     let _ = writeln!(s, "use trel::prelude::*;\n");
 }
 
@@ -550,7 +551,6 @@ fn emit_impl(s: &mut String, g: &Gen) {
     let state = state_name(g);
     let record = &g.record.name;
     let intent = intent_name(g);
-    let snake = &g.screen_snake;
     let noun = g.noun();
     let init_stmt = match &g.spec.app.init {
         Some(path) => format!("let items: Vec<{record}> = {}(cx);", Gen::hook_path(path)),
@@ -991,26 +991,26 @@ fn emit_impl(s: &mut String, g: &Gen) {
     );
 
     // ---- build_screen ----------------------------------------------------------------
-    emit_build_screen(s, g, snake, record);
+    emit_build_screen(s, g, record);
 }
 
-fn filter_value_expr(f: &FieldDef) -> String {
+fn filter_value_expr(f: &FieldDef, state: &str) -> String {
     match &f.ty {
         FieldType::Bool => {
             if f.name == "done" {
                 format!(
-                    "match self.filter.{name} {{ None => \"All\", Some(false) => \"Open\", Some(true) => \"Done\" }}",
+                    "match {state}.filter.{name} {{ None => \"All\", Some(false) => \"Open\", Some(true) => \"Done\" }}",
                     name = f.name
                 )
             } else {
                 format!(
-                    "match self.filter.{name} {{ None => \"All\", Some(false) => \"No\", Some(true) => \"Yes\" }}",
+                    "match {state}.filter.{name} {{ None => \"All\", Some(false) => \"No\", Some(true) => \"Yes\" }}",
                     name = f.name
                 )
             }
         }
         FieldType::Enum(_) => format!(
-            "match &self.filter.{name} {{ None => \"All\", Some(value) => value.as_str() }}",
+            "match &{state}.filter.{name} {{ None => \"All\", Some(value) => value.as_str() }}",
             name = f.name
         ),
         _ => "\"All\"".into(),
@@ -1031,7 +1031,7 @@ fn filter_options_desc(f: &FieldDef) -> String {
     }
 }
 
-fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
+fn emit_build_screen(s: &mut String, g: &Gen, record: &str) {
     let screen = &g.screen.name;
     let state = state_name(g);
     let noun = g.noun();
@@ -1089,7 +1089,7 @@ fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
             "        toolbar_children.push(\n            Node::new({id}, Role::Combobox, {label})\n                .value({value})\n                .description({options})\n                .action(Action::SetValue)\n                .enabled(enabled)\n                .source({source}),\n        );",
             id = rs_str(&format!("screens.{screen}/toolbar/filter/{}", f.name)),
             label = rs_str(&label),
-            value = filter_value_expr(f),
+            value = filter_value_expr(f, "self"),
             options = options,
             source = rs_str(&format!("/patterns/{screen}/table/filterable/{i}")),
         );
@@ -1133,127 +1133,14 @@ fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
     }
     let _ = writeln!(s, "        let rows = self.visible();");
     let _ = writeln!(s, "        for row in &rows {{");
-    let _ = writeln!(s, "            let mut cells = Vec::new();");
-    for (i, col) in g.screen.table.columns.iter().enumerate() {
-        let Some(f) = g.record.field(col) else {
-            continue;
-        };
-        let label = to_title(&f.name);
-        let cell_id = format!(
-            "format!({}, row.id)",
-            rs_str(&format!("screens.{screen}/table/row/{{}}/{}", f.name))
-        );
-        let source = rs_str(&format!("/patterns/{screen}/table/columns/{i}"));
-        let name = &f.name;
-        match &f.ty {
-            FieldType::Bool => {
-                let _ = writeln!(
-                    s,
-                    "            cells.push(\n                Node::new({cell_id}, Role::Checkbox, {label})\n                    .checked(row.{name})\n                    .action(Action::Click)\n                    .enabled(enabled)\n                    .source({source}),\n            );",
-                    cell_id = cell_id,
-                    label = rs_str(&label),
-                    name = name,
-                    source = source,
-                );
-            }
-            FieldType::Enum(en) => {
-                let _ = writeln!(
-                    s,
-                    "            let mut cell = Node::new({cell_id}, Role::Combobox, {label})\n                .value(row.{name}.as_str())\n                .description(format!(\"Options: {{}}\", {en}::allowed()))\n                .enabled(enabled)\n                .origin(Origin::app_data({store}))\n                .source({source});",
-                    cell_id = cell_id,
-                    label = rs_str(&label),
-                    name = name,
-                    en = en,
-                    store = rs_str(&format!("store:{snake}")),
-                    source = source,
-                );
-                if g.inline_editable(f) {
-                    let _ = writeln!(s, "            cell = cell.action(Action::SetValue);");
-                }
-                let _ = writeln!(s, "            cells.push(cell);");
-            }
-            FieldType::Text { .. } => {
-                let _ = writeln!(
-                    s,
-                    "            let mut cell = Node::new({cell_id}, Role::Cell, {label})\n                .value(row.{name}.clone())\n                .enabled(enabled)\n                .origin(Origin::app_data({store}))\n                .source({source});",
-                    cell_id = cell_id,
-                    label = rs_str(&label),
-                    name = name,
-                    store = rs_str(&format!("store:{snake}")),
-                    source = source,
-                );
-                if g.inline_editable(f) {
-                    let _ = writeln!(s, "            cell = cell.action(Action::SetText);");
-                }
-                let _ = writeln!(s, "            cells.push(cell);");
-            }
-            FieldType::Date | FieldType::Optional(_) => {
-                let value_expr = if matches!(f.ty, FieldType::Optional(_)) {
-                    format!("row.{name}.map(|date| date.to_string()).unwrap_or_default()")
-                } else {
-                    format!("row.{name}.to_string()")
-                };
-                let _ = writeln!(
-                    s,
-                    "            let mut cell = Node::new({cell_id}, Role::Cell, {label})\n                .value({value_expr})\n                .enabled(enabled)\n                .origin(Origin::app_data({store}))\n                .source({source});",
-                    cell_id = cell_id,
-                    label = rs_str(&label),
-                    value_expr = value_expr,
-                    store = rs_str(&format!("store:{snake}")),
-                    source = source,
-                );
-                let date_like = match &f.ty {
-                    FieldType::Date => true,
-                    FieldType::Optional(inner) => matches!(**inner, FieldType::Date),
-                    _ => false,
-                };
-                if date_like && g.inline_editable(f) {
-                    let _ = writeln!(s, "            cell = cell.action(Action::SetText);");
-                }
-                let _ = writeln!(s, "            cells.push(cell);");
-            }
-            FieldType::Uuid => {
-                let _ = writeln!(
-                    s,
-                    "            cells.push(Node::new({cell_id}, Role::Cell, {label}).value(row.{name}.to_string()).enabled(enabled).origin(Origin::app_data({store})));",
-                    cell_id = cell_id,
-                    label = rs_str(&label),
-                    name = name,
-                    store = rs_str(&format!("store:{snake}")),
-                );
-            }
-        }
-    }
-    if g.open_edit_from_ui {
-        let label = g.edit.map(|d| d.title.clone()).unwrap_or_default();
-        let _ = writeln!(
-            s,
-            "            cells.push(\n                Node::new(\n                    format!({}, row.id),\n                    Role::Button,\n                    {},\n                )\n                .action(Action::Click)\n                .enabled(enabled),\n            );",
-            rs_str(&format!("screens.{screen}/table/row/{{}}/edit")),
-            rs_str(&label)
-        );
-    }
-    let row_label = g
-        .record
-        .fields
-        .iter()
-        .find(|f| matches!(f.ty, FieldType::Text { .. }) && f.name != "id")
-        .map(|f| format!("row.{}.clone()", f.name))
-        .unwrap_or_else(|| format!("\"{}\"", g.record.name));
     let _ = writeln!(
         s,
-        "            table_children.push(\n                Node::new(format!({}, row.id), Role::Row, {row_label})\n                    .action(Action::Select)\n                    .selected(self.selected.contains(&row.id))\n                    .enabled(enabled)\n                    .origin(Origin::app_data({store}))\n                    .children(cells),\n            );",
-        rs_str(&format!("screens.{screen}/table/row/{{}}")),
-        row_label = row_label,
-        store = rs_str(&format!("store:{snake}")),
+        "            table_children.push(self.build_row_node(row, enabled));"
     );
     let _ = writeln!(s, "        }}");
     let _ = writeln!(
         s,
-        "        if rows.is_empty() {{\n            let empty = if self.items.is_empty() {{ {} }} else {{ {} }};\n            table_children.push(\n                Node::new({}, Role::Status, empty)\n                    .enabled(enabled)\n                    .origin(Origin::chrome(\"framework\")),\n            );\n        }}",
-        rs_str(&format!("No {plural} yet.")),
-        rs_str(&format!("No {plural} match the current filters.")),
-        rs_str(&format!("screens.{screen}/table/empty")),
+        "        if rows.is_empty() {{\n            table_children.push(self.build_empty_node(enabled));\n        }}"
     );
     let _ = writeln!(
         s,
@@ -1275,7 +1162,7 @@ fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
     }
     let _ = writeln!(
         s,
-        "        Node::new({}, Role::Screen, {})\n            .enabled(enabled)\n            .source({})\n            .children(children)\n    }}\n}}",
+        "        Node::new({}, Role::Screen, {})\n            .enabled(enabled)\n            .source({})\n            .children(children)\n    }}\n",
         rs_str(&format!("screens.{screen}")),
         rs_str(screen),
         rs_str(&format!("/screens/{screen}")),
@@ -1283,4 +1170,398 @@ fn emit_build_screen(s: &mut String, g: &Gen, snake: &str, record: &str) {
     let _ = state;
     let _ = record;
     let _ = noun;
+    let _ = plural;
+
+    emit_row_helpers(s, g);
+    emit_patch_screen(s, g);
+}
+
+fn emit_row_helpers(s: &mut String, g: &Gen) {
+    let screen = &g.screen.name;
+    let record = &g.record.name;
+    let snake = &g.screen_snake;
+    let store = rs_str(&format!("store:{snake}"));
+    let _ = writeln!(
+        s,
+        "\n    /// Builds the semantic node for one table row.\n    pub fn build_row_node(&self, row: &{record}, enabled: bool) -> Node {{\n        let mut cells = Vec::new();"
+    );
+    for (i, col) in g.screen.table.columns.iter().enumerate() {
+        let Some(f) = g.record.field(col) else {
+            continue;
+        };
+        let label = to_title(&f.name);
+        let cell_id = format!(
+            "format!({}, row.id)",
+            rs_str(&format!("screens.{screen}/table/row/{{}}/{}", f.name))
+        );
+        let source = rs_str(&format!("/patterns/{screen}/table/columns/{i}"));
+        let name = &f.name;
+        match &f.ty {
+            FieldType::Bool => {
+                let _ = writeln!(
+                    s,
+                    "        cells.push(\n            Node::new({cell_id}, Role::Checkbox, {label})\n                .checked(row.{name})\n                .action(Action::Click)\n                .enabled(enabled)\n                .source({source}),\n        );",
+                    cell_id = cell_id,
+                    label = rs_str(&label),
+                    name = name,
+                    source = source,
+                );
+            }
+            FieldType::Enum(en) => {
+                let _ = writeln!(
+                    s,
+                    "        let mut cell = Node::new({cell_id}, Role::Combobox, {label})\n            .value(row.{name}.as_str())\n            .description(format!(\"Options: {{}}\", {en}::allowed()))\n            .enabled(enabled)\n            .origin(Origin::app_data({store}))\n            .source({source});",
+                    cell_id = cell_id,
+                    label = rs_str(&label),
+                    name = name,
+                    en = en,
+                    store = store,
+                    source = source,
+                );
+                if g.inline_editable(f) {
+                    let _ = writeln!(s, "        cell = cell.action(Action::SetValue);");
+                }
+                let _ = writeln!(s, "        cells.push(cell);");
+            }
+            FieldType::Text { .. } => {
+                let _ = writeln!(
+                    s,
+                    "        let mut cell = Node::new({cell_id}, Role::Cell, {label})\n            .value(row.{name}.clone())\n            .enabled(enabled)\n            .origin(Origin::app_data({store}))\n            .source({source});",
+                    cell_id = cell_id,
+                    label = rs_str(&label),
+                    name = name,
+                    store = store,
+                    source = source,
+                );
+                if g.inline_editable(f) {
+                    let _ = writeln!(s, "        cell = cell.action(Action::SetText);");
+                }
+                let _ = writeln!(s, "        cells.push(cell);");
+            }
+            FieldType::Date | FieldType::Optional(_) => {
+                let value_expr = if matches!(f.ty, FieldType::Optional(_)) {
+                    format!("row.{name}.map(|date| date.to_string()).unwrap_or_default()")
+                } else {
+                    format!("row.{name}.to_string()")
+                };
+                let _ = writeln!(
+                    s,
+                    "        let mut cell = Node::new({cell_id}, Role::Cell, {label})\n            .value({value_expr})\n            .enabled(enabled)\n            .origin(Origin::app_data({store}))\n            .source({source});",
+                    cell_id = cell_id,
+                    label = rs_str(&label),
+                    value_expr = value_expr,
+                    store = store,
+                    source = source,
+                );
+                let date_like = match &f.ty {
+                    FieldType::Date => true,
+                    FieldType::Optional(inner) => matches!(**inner, FieldType::Date),
+                    _ => false,
+                };
+                if date_like && g.inline_editable(f) {
+                    let _ = writeln!(s, "        cell = cell.action(Action::SetText);");
+                }
+                let _ = writeln!(s, "        cells.push(cell);");
+            }
+            FieldType::Uuid => {
+                let _ = writeln!(
+                    s,
+                    "        cells.push(Node::new({cell_id}, Role::Cell, {label}).value(row.{name}.to_string()).enabled(enabled).origin(Origin::app_data({store})));",
+                    cell_id = cell_id,
+                    label = rs_str(&label),
+                    name = name,
+                    store = store,
+                );
+            }
+        }
+    }
+    if g.open_edit_from_ui {
+        let label = g.edit.map(|d| d.title.clone()).unwrap_or_default();
+        let _ = writeln!(
+            s,
+            "        cells.push(\n            Node::new(\n                format!({}, row.id),\n                Role::Button,\n                {},\n            )\n            .action(Action::Click)\n            .enabled(enabled),\n        );",
+            rs_str(&format!("screens.{screen}/table/row/{{}}/edit")),
+            rs_str(&label)
+        );
+    }
+    let row_label = g
+        .record
+        .fields
+        .iter()
+        .find(|f| matches!(f.ty, FieldType::Text { .. }) && f.name != "id")
+        .map(|f| format!("row.{}.clone()", f.name))
+        .unwrap_or_else(|| format!("\"{}\"", g.record.name));
+    let _ = writeln!(
+        s,
+        "        Node::new(format!({}, row.id), Role::Row, {row_label})\n            .action(Action::Select)\n            .selected(self.selected.contains(&row.id))\n            .enabled(enabled)\n            .origin(Origin::app_data({store}))\n            .children(cells)\n    }}",
+        rs_str(&format!("screens.{screen}/table/row/{{}}")),
+        row_label = row_label,
+        store = store,
+    );
+    let _ = writeln!(
+        s,
+        "\n    /// Builds the empty-table status row.\n    pub fn build_empty_node(&self, enabled: bool) -> Node {{\n        let empty = if self.items.is_empty() {{ {} }} else {{ {} }};\n        Node::new({}, Role::Status, empty)\n            .enabled(enabled)\n            .origin(Origin::chrome(\"framework\"))\n    }}",
+        rs_str(&format!("No {} yet.", g.plural())),
+        rs_str(&format!("No {} match the current filters.", g.plural())),
+        rs_str(&format!("screens.{screen}/table/empty")),
+    );
+}
+
+fn toolbar_indices<'a>(g: &Gen<'a>) -> (Option<usize>, Option<usize>, Vec<(usize, &'a FieldDef)>) {
+    let mut next = 0usize;
+    if g.open_create_from_ui {
+        next += 1;
+    }
+    let complete = if g.complete.is_some() && g.screen.table.bulk.iter().any(|b| b == "complete") {
+        let index = next;
+        next += 1;
+        Some(index)
+    } else {
+        None
+    };
+    let delete = if g.delete.is_some() && g.screen.table.bulk.iter().any(|b| b == "delete") {
+        let index = next;
+        next += 1;
+        Some(index)
+    } else {
+        None
+    };
+    let filters = g
+        .filter_cols
+        .iter()
+        .map(|f| {
+            let index = next;
+            next += 1;
+            (index, *f)
+        })
+        .collect();
+    (complete, delete, filters)
+}
+
+fn emit_patch_screen(s: &mut String, g: &Gen) {
+    let screen = &g.screen.name;
+    let state = state_name(g);
+    let record = &g.record.name;
+    let screen_id = rs_str(&format!("screens.{screen}"));
+    let heading_id = rs_str(&format!("screens.{screen}/heading"));
+    let toolbar_id = rs_str(&format!("screens.{screen}/toolbar"));
+    let table_id = rs_str(&format!("screens.{screen}/table"));
+    let empty_id = rs_str(&format!("screens.{screen}/table/empty"));
+    let row_fmt = rs_str(&format!("screens.{screen}/table/row/{{}}"));
+    let toast_id = rs_str(&format!("screens.{screen}/toast"));
+    let header_count = g.screen.table.columns.len();
+
+    let mut header_ids: Vec<String> = Vec::new();
+    for col in &g.screen.table.columns {
+        let Some(f) = g.record.field(col) else {
+            continue;
+        };
+        header_ids.push(rs_str(&format!("screens.{screen}/table/header/{}", f.name)));
+    }
+    let header_ids_vec = if header_ids.is_empty() {
+        "Vec::new()".to_string()
+    } else {
+        format!(
+            "vec![{}]",
+            header_ids
+                .iter()
+                .map(|id| format!("{id}.to_string()"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+
+    let old_screen_toast = if g.delete.is_some() {
+        format!(
+            "        if old.toast.is_some() {{\n            old_screen_ids.push({toast_id}.to_string());\n        }}\n"
+        )
+    } else {
+        String::new()
+    };
+    let old_screen_mut = if g.delete.is_some() { "mut " } else { "" };
+
+    let (complete_idx, delete_idx, filters) = toolbar_indices(g);
+    let mut button_updates = String::new();
+    for (maybe_idx, intent, id) in [
+        (complete_idx, g.complete, "complete"),
+        (delete_idx, g.delete, "delete"),
+    ] {
+        let (Some(idx), Some(_)) = (maybe_idx, intent) else {
+            continue;
+        };
+        let button_id = format!("screens.{screen}/toolbar/{id}");
+        let _ = writeln!(
+            button_updates,
+            "        if enabled_old != enabled_new || old.selected.is_empty() != self.selected.is_empty() {{\n            let path = child_path(screen_path, &[1, {idx}]);\n            let Some(node) = node_at_path(previous, &path) else {{\n                return false;\n            }};\n            if node.id != {} {{\n                return false;\n            }}\n            push_enabled_override(ops, &path, node, enabled_new && !self.selected.is_empty());\n        }}",
+            rs_str(&button_id)
+        );
+    }
+
+    let mut filter_updates = String::new();
+    for (idx, f) in filters {
+        let filter_id = format!("screens.{screen}/toolbar/filter/{}", f.name);
+        let old_expr = filter_value_expr(f, "old");
+        let new_expr = filter_value_expr(f, "self");
+        let _ = writeln!(
+            filter_updates,
+            "        let old_filter_value = {old_expr};\n        let new_filter_value = {new_expr};\n        if old_filter_value != new_filter_value {{\n            let path = child_path(screen_path, &[1, {idx}]);\n            let Some(node) = node_at_path(previous, &path) else {{\n                return false;\n            }};\n            if node.id != {} {{\n                return false;\n            }}\n            let mut fields = NodeFields::from_node(node);\n            fields.value = Some(new_filter_value.to_string());\n            ops.push(NodePatch::UpdateFields {{\n                target: NodeLocation::new(path, node.id.clone()),\n                fields,\n            }});\n        }}\n",
+            rs_str(&filter_id)
+        );
+    }
+
+    let mut header_updates = String::new();
+    for f in &g.sort_cols {
+        let Some(idx) = g.screen.table.columns.iter().position(|c| c == &f.name) else {
+            continue;
+        };
+        let header_id = format!("screens.{screen}/table/header/{}", f.name);
+        let variant = format!("SortColumn::{}", to_camel(&f.name));
+        let _ = writeln!(
+            header_updates,
+            "        let old_header_value = match &old.sort {{\n            Some(sort) if sort.column == {variant} => Some(sort.direction.as_str()),\n            _ => None,\n        }};\n        let new_header_value = match &self.sort {{\n            Some(sort) if sort.column == {variant} => Some(sort.direction.as_str()),\n            _ => None,\n        }};\n        if old_header_value != new_header_value {{\n            let path = child_path(screen_path, &[2, {idx}]);\n            let Some(node) = node_at_path(previous, &path) else {{\n                return false;\n            }};\n            if node.id != {} {{\n                return false;\n            }}\n            let mut fields = NodeFields::from_node(node);\n            fields.value = new_header_value.map(str::to_string);\n            ops.push(NodePatch::UpdateFields {{\n                target: NodeLocation::new(path, node.id.clone()),\n                fields,\n            }});\n        }}\n",
+            rs_str(&header_id)
+        );
+    }
+
+    let ending = if g.delete.is_some() {
+        String::new()
+    } else {
+        "        true\n".to_string()
+    };
+    let toast_patch = if g.delete.is_some() {
+        format!(
+            "        if let (Some(old_toast), Some(new_toast)) = (&old.toast, &self.toast) {{\n            if old_toast.message != new_toast.message {{\n                let path = child_path(screen_path, &[3]);\n                let Some(node) = node_at_path(previous, &path) else {{\n                    return false;\n                }};\n                if node.id != {toast_id} {{\n                    return false;\n                }}\n                let mut fields = NodeFields::from_node(node);\n                fields.label = new_toast.message.clone();\n                ops.push(NodePatch::UpdateFields {{\n                    target: NodeLocation::new(path, node.id.clone()),\n                    fields,\n                }});\n            }}\n        }}\n        let mut desired_screen_ids = old_screen_ids;\n        let mut screen_inserts: Vec<(String, Node)> = Vec::new();\n        if let Some(toast) = &self.toast {{\n            if old.toast.is_none() {{\n                desired_screen_ids.push({toast_id}.to_string());\n                screen_inserts.push((\n                    {toast_id}.to_string(),\n                    Node::new({toast_id}, Role::Toast, toast.message.clone())\n                        .action(Action::Click)\n                        .enabled(enabled_new),\n                ));\n            }}\n        }} else {{\n            desired_screen_ids.retain(|id| id != {toast_id});\n        }}\n        let screen_location = NodeLocation::new(screen_path.to_vec(), screen.id.clone());\n        push_reconcile_children(\n            ops,\n            &screen_location,\n            &screen.children,\n            &desired_screen_ids,\n            &screen_inserts,\n        )\n"
+        )
+    } else {
+        String::new()
+    };
+
+    let template = r#"
+    /// Computes incremental screen patch operations from `old` state to `self`.
+    ///
+    /// Returns false when `previous` does not structurally match `old`, so the caller
+    /// falls back to the full shared view.
+    pub(crate) fn patch_screen(
+        &self,
+        old: &@state@,
+        enabled_old: bool,
+        enabled_new: bool,
+        previous: &SemanticTree,
+        screen_path: &[usize],
+        ops: &mut Vec<NodePatch>,
+    ) -> bool {
+        let Some(screen) = node_at_path(previous, screen_path) else {
+            return false;
+        };
+        if screen.id != @screen_id@ {
+            return false;
+        }
+        let old_visible = old.visible();
+        let new_visible = self.visible();
+        let @old_screen_mut@old_screen_ids = vec![
+            @heading_id@.to_string(),
+            @toolbar_id@.to_string(),
+            @table_id@.to_string(),
+        ];
+@old_screen_toast@        if !children_ids_match(&screen.children, &old_screen_ids) {
+            return false;
+        }
+        let Some(table) = screen.children.get(2) else {
+            return false;
+        };
+        let mut old_table_ids: Vec<String> = @header_ids_vec@;
+        for row in &old_visible {
+            old_table_ids.push(format!(@row_fmt@, row.id));
+        }
+        if old_visible.is_empty() {
+            old_table_ids.push(@empty_id@.to_string());
+        }
+        if !children_ids_match(&table.children, &old_table_ids) {
+            return false;
+        }
+        if enabled_old != enabled_new {
+            push_subtree_enabled(ops, screen, screen_path, enabled_new);
+        }
+@button_updates@@filter_updates@@header_updates@        let old_row_map: HashMap<Uuid, &@record@> = old_visible.iter().map(|row| (row.id, *row)).collect();
+        let new_row_map: HashMap<Uuid, &@record@> = new_visible.iter().map(|row| (row.id, *row)).collect();
+        for (old_index, old_row) in old_visible.iter().enumerate() {
+            let old_row = *old_row;
+            let Some(new_row) = new_row_map.get(&old_row.id).copied() else {
+                continue;
+            };
+            let selected_before = old.selected.contains(&old_row.id);
+            let selected_after = self.selected.contains(&old_row.id);
+            if *old_row == *new_row && selected_before == selected_after {
+                continue;
+            }
+            let Some(old_node) = table.children.get(@header_count@ + old_index) else {
+                return false;
+            };
+            let new_node = self.build_row_node(new_row, enabled_new);
+            let path = child_path(screen_path, &[2, @header_count@ + old_index]);
+            if !push_node_updates(ops, old_node, &new_node, &path) {
+                return false;
+            }
+        }
+        let mut desired_table_ids: Vec<String> = @header_ids_vec@;
+        let mut table_inserts: Vec<(String, Node)> = Vec::new();
+        for row in &new_visible {
+            let row_id = format!(@row_fmt@, row.id);
+            desired_table_ids.push(row_id.clone());
+            if !old_row_map.contains_key(&row.id) {
+                table_inserts.push((row_id, self.build_row_node(row, enabled_new)));
+            }
+        }
+        if new_visible.is_empty() {
+            let empty_id = @empty_id@.to_string();
+            desired_table_ids.push(empty_id.clone());
+            if old_visible.is_empty() {
+                let Some(old_empty) = table.children.get(@header_count@) else {
+                    return false;
+                };
+                let new_empty = self.build_empty_node(enabled_new);
+                let path = child_path(screen_path, &[2, @header_count@]);
+                if !push_node_updates(ops, old_empty, &new_empty, &path) {
+                    return false;
+                }
+            } else {
+                table_inserts.push((empty_id, self.build_empty_node(enabled_new)));
+            }
+        }
+        let table_path = child_path(screen_path, &[2]);
+        if !push_reconcile_children(
+            ops,
+            &NodeLocation::new(table_path, table.id.clone()),
+            &table.children,
+            &desired_table_ids,
+            &table_inserts,
+        ) {
+            return false;
+        }
+@toast_patch@@ending@    }
+"#;
+    let rendered = sub(
+        template,
+        &[
+            ("state", &state),
+            ("screen_id", &screen_id),
+            ("heading_id", &heading_id),
+            ("toolbar_id", &toolbar_id),
+            ("table_id", &table_id),
+            ("empty_id", &empty_id),
+            ("row_fmt", &row_fmt),
+            ("header_ids_vec", &header_ids_vec),
+            ("header_count", &header_count.to_string()),
+            ("old_screen_mut", old_screen_mut),
+            ("old_screen_toast", &old_screen_toast),
+            ("button_updates", &button_updates),
+            ("filter_updates", &filter_updates),
+            ("header_updates", &header_updates),
+            ("record", record),
+            ("toast_patch", &toast_patch),
+            ("ending", &ending),
+        ],
+    );
+    s.push_str(&rendered);
+    s.push_str("}\n");
 }

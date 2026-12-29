@@ -140,3 +140,67 @@ fn generated_host_signal_is_logged() {
     let last = app.trace(Some(1)).remove(0);
     assert_eq!(last.command.label(), "signal:generated.ping");
 }
+
+#[test]
+fn generated_incremental_view_matches_full_tree_and_reuses_cache() {
+    let mut session = Session::launch_with_principal(
+        7,
+        Actor::test(),
+        Principal::admin(),
+        TasksTestApp::init,
+    );
+    assert_eq!(session.app().view(), *session.tree());
+    assert_eq!(session.app().view_cache_stats().full_builds, 1);
+    let created = session.invoke("tasks_create", json!({ "title": "Generated sample" })).expect("create").result;
+    let id = created["id"].as_str().expect("created id").to_string();
+    assert_eq!(session.app().view(), *session.tree());
+    session.invoke("tasks_complete", json!({ "ids": [id] })).expect("complete");
+    assert_eq!(session.app().view(), *session.tree());
+    session.invoke("tasks_toggle", json!({ "id": id })).expect("toggle");
+    assert_eq!(session.app().view(), *session.tree());
+    session.invoke("tasks_edit", json!({ "id": id, "title": "Edited" })).expect("edit");
+    assert_eq!(session.app().view(), *session.tree());
+    session.invoke("tasks_select", json!({ "ids": [id] })).expect("select");
+    assert_eq!(session.app().view(), *session.tree());
+    session.invoke("tasks_sort", json!({ "column": "title" })).expect("sort");
+    assert_eq!(session.app().view(), *session.tree());
+    session.invoke("tasks_set_filter", json!({ "done": true })).expect("filter");
+    assert_eq!(session.app().view(), *session.tree());
+    session.invoke_confirmed("tasks_delete", json!({ "ids": [id] }), true).expect("delete");
+    assert_eq!(session.app().view(), *session.tree());
+    let stats = session.app().view_cache_stats();
+    assert_eq!(
+        stats.full_builds, 1,
+        "hot-path transitions must use incremental views instead of rebuilding: {stats:?}"
+    );
+    assert!(stats.patch_hits > 0, "expected view_patch hits: {stats:?}");
+
+    let shared_before = session.tree_arc();
+    session
+        .signal("generated.ping", json!({ "n": 1 }))
+        .expect("no-op host signal");
+    assert!(
+        std::sync::Arc::ptr_eq(&shared_before, &session.tree_arc()),
+        "unchanged state must reuse the previous shared tree Arc"
+    );
+    assert_eq!(session.app().view(), *session.tree());
+
+    if session.undo_depth() > 0 {
+        session.undo().expect("undo");
+        assert_eq!(session.app().view(), *session.tree());
+        session.redo().expect("redo");
+        assert_eq!(session.app().view(), *session.tree());
+    }
+
+    let checkpoint = session.export_checkpoint();
+    let restored = Session::from_checkpoint_with_principal(
+        checkpoint,
+        Actor::test(),
+        Principal::admin(),
+        TasksTestApp::init,
+    )
+    .expect("restore checkpoint");
+    assert_eq!(restored.app().view(), *restored.tree());
+    assert_eq!(restored.tree_json(), session.tree_json());
+    assert_eq!(restored.state_hash(), session.state_hash());
+}

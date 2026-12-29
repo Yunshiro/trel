@@ -1,7 +1,8 @@
 use serde_json::json;
-use trel::test::TestApp;
-use trel::prelude::NodeCheck;
+use tasks_app::generated::app::TasksApp;
 use tasks_app::TasksTestApp;
+use trel::prelude::{Action, Actor, App, AppInit, NodeCheck, NodePatch, Principal, Session};
+use trel::test::TestApp;
 
 const TASK_1: &str = "00000000-0000-0000-0000-000000000001";
 const TASK_2: &str = "00000000-0000-0000-0000-000000000002";
@@ -337,6 +338,286 @@ fn tree_filters_and_budget_truncation_work(app: &mut TestApp) {
         })
         .unwrap();
     assert_ne!(partial["nodes"], next["nodes"]);
+}
+
+fn tasks_session() -> Session<TasksApp> {
+    Session::launch_with_principal(7, Actor::test(), Principal::admin(), TasksApp::init)
+}
+
+fn assert_tree_matches_full_view(session: &Session<TasksApp>) {
+    assert_eq!(session.app().view(), *session.tree());
+}
+
+#[test]
+fn generated_incremental_views_cover_hot_paths_and_fallbacks() {
+    let mut session = tasks_session();
+    assert_tree_matches_full_view(&session);
+    assert_eq!(session.app().view_cache_stats().full_builds, 1);
+
+    // Inline edit: a targeted update patch without structural operations.
+    session
+        .act(
+            &format!("screens.Tasks/table/row/{TASK_2}/title"),
+            Action::SetText,
+            Some("Inline incremental"),
+        )
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    let inline_patch = session.last_patch().unwrap();
+    assert!(
+        inline_patch
+            .ops
+            .iter()
+            .all(|op| matches!(
+                op,
+                NodePatch::UpdateFields { .. } | NodePatch::UpdateState { .. }
+            )),
+        "inline edit should only update changed nodes: {inline_patch:?}"
+    );
+    assert!(
+        inline_patch.ops.len() <= 4,
+        "inline edit patch should stay small: {inline_patch:?}"
+    );
+
+    // Checkbox toggle and selection.
+    session
+        .act(
+            &format!("screens.Tasks/table/row/{TASK_1}/done"),
+            Action::Click,
+            None,
+        )
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    session
+        .act(
+            &format!("screens.Tasks/table/row/{TASK_1}"),
+            Action::Select,
+            None,
+        )
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+
+    // Form open, field edits, validation error, cancel.
+    session
+        .act("screens.Tasks/toolbar/new", Action::Click, None)
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    session
+        .act(
+            "dialog.TaskForm/title",
+            Action::SetText,
+            Some("Form title"),
+        )
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    session
+        .act(
+            "dialog.TaskForm/priority",
+            Action::SetValue,
+            Some("High"),
+        )
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    session
+        .act(
+            "dialog.TaskForm/due",
+            Action::SetText,
+            Some("2026-02-30"),
+        )
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    let invalid = session
+        .act("dialog.TaskForm/primary", Action::Click, None)
+        .unwrap();
+    assert_eq!(invalid.result["saved"], false);
+    assert_tree_matches_full_view(&session);
+    session
+        .act("dialog.TaskForm/cancel", Action::Click, None)
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+
+    // Form create submit adds a row and closes the dialog.
+    session
+        .act("screens.Tasks/toolbar/new", Action::Click, None)
+        .unwrap();
+    session
+        .act(
+            "dialog.TaskForm/title",
+            Action::SetText,
+            Some("Added via form"),
+        )
+        .unwrap();
+    session
+        .act("dialog.TaskForm/primary", Action::Click, None)
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    let created_id = session.state()["tasks"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["title"] == "Added via form")
+        .and_then(|item| item["id"].as_str())
+        .expect("created task id")
+        .to_string();
+
+    // Dialog edit mode updates the row and label when saved.
+    session
+        .act(
+            &format!("screens.Tasks/table/row/{TASK_2}/edit"),
+            Action::Click,
+            None,
+        )
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert_eq!(
+        session.tree().find("dialog.TaskForm").unwrap().label,
+        "Edit task"
+    );
+    session
+        .act(
+            "dialog.TaskForm/title",
+            Action::SetText,
+            Some("Inline incremental"),
+        )
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    session
+        .act("dialog.TaskForm/primary", Action::Click, None)
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert!(session.tree().find("dialog.TaskForm").is_none());
+
+    // Complete removes a row from a filtered view and clearing the filter restores it.
+    session
+        .invoke("tasks_set_filter", json!({ "done": false }))
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert!(session
+        .tree()
+        .find(&format!("screens.Tasks/table/row/{TASK_2}"))
+        .is_some());
+    session
+        .invoke("tasks_complete", json!({ "ids": [TASK_2] }))
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert!(session
+        .tree()
+        .find(&format!("screens.Tasks/table/row/{TASK_2}"))
+        .is_none());
+    session
+        .invoke("tasks_set_filter", json!({ "done": null }))
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert!(session
+        .tree()
+        .find(&format!("screens.Tasks/table/row/{TASK_2}"))
+        .is_some());
+
+    // Sort, filter to an empty table, and clear filters.
+    session
+        .invoke("tasks_sort", json!({ "column": "title" }))
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    session
+        .invoke("tasks_set_filter", json!({ "priority": "Low" }))
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    session
+        .invoke(
+            "tasks_set_filter",
+            json!({ "done": false, "priority": "Low" }),
+        )
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert!(session.tree().find("screens.Tasks/table/empty").is_some());
+    session
+        .invoke("tasks_set_filter", json!({ "done": null, "priority": null }))
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert!(session.tree().find("screens.Tasks/table/empty").is_none());
+
+    // A view-state-noop transition reuses the shared tree Arc.
+    let before_noop = session.tree_arc();
+    let stats_before_noop = session.app().view_cache_stats();
+    session
+        .invoke("tasks_set_filter", json!({}))
+        .unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &before_noop,
+        &session.tree_arc()
+    ));
+    assert_eq!(
+        session.app().view_cache_stats().empty_patches,
+        stats_before_noop.empty_patches + 1
+    );
+    assert_tree_matches_full_view(&session);
+
+    // Delete shows the toast; dismissing it removes the toast via structured patches.
+    session
+        .invoke_confirmed("tasks_delete", json!({ "ids": [created_id] }), true)
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert!(session.tree().find("screens.Tasks/toast").is_some());
+    session
+        .act("screens.Tasks/toast", Action::Click, None)
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert!(session.tree().find("screens.Tasks/toast").is_none());
+
+    let stats = session.app().view_cache_stats();
+    assert_eq!(
+        stats.full_builds, 1,
+        "hot paths must not rebuild the full tree: {stats:?}"
+    );
+    assert!(stats.patch_hits >= 12, "expected targeted patches: {stats:?}");
+
+    // Undo/redo invalidate the cache on restore and still match the full view.
+    let before_undo = session.tree().clone();
+    session.undo().unwrap();
+    assert_tree_matches_full_view(&session);
+    session.redo().unwrap();
+    assert_tree_matches_full_view(&session);
+    assert_eq!(session.tree(), &before_undo);
+
+    // Checkpoint restore validates the full view and supports later patches.
+    let checkpoint = session.export_checkpoint();
+    let mut restored = Session::from_checkpoint_with_principal(
+        checkpoint,
+        Actor::test(),
+        Principal::admin(),
+        TasksApp::init,
+    )
+    .unwrap();
+    assert_tree_matches_full_view(&restored);
+    assert_eq!(restored.tree_json(), session.tree_json());
+    let restored_builds_before_edit = restored.app().view_cache_stats().full_builds;
+    assert_eq!(
+        restored_builds_before_edit, 2,
+        "initial launch build plus one validated restore rebuild: {:?}",
+        restored.app().view_cache_stats()
+    );
+    restored
+        .invoke("tasks_create", json!({ "title": "After checkpoint" }))
+        .unwrap();
+    assert_tree_matches_full_view(&restored);
+    let restored_stats = restored.app().view_cache_stats();
+    assert_eq!(
+        restored_stats.full_builds, restored_builds_before_edit,
+        "later edits must patch the validated restored view: {restored_stats:?}"
+    );
+    assert!(restored_stats.patch_hits > 0);
+
+    // After undo/redo the cache was reset once, but later edits patch incrementally again.
+    let after_redo_full_builds = session.app().view_cache_stats().full_builds;
+    session
+        .invoke("tasks_toggle", json!({ "id": TASK_1 }))
+        .unwrap();
+    assert_tree_matches_full_view(&session);
+    assert_eq!(
+        session.app().view_cache_stats().full_builds,
+        after_redo_full_builds,
+        "incremental patching must resume once the restored tree is cached"
+    );
 }
 
 #[trel::test(screen = "Tasks", seed = 7)]

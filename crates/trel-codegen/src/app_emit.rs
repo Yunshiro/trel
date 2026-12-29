@@ -44,10 +44,17 @@ pub fn emit(g: &Gen) -> String {
     }
     let _ = writeln!(s, "use serde::{{Deserialize, Serialize}};");
     let _ = writeln!(s, "use serde_json::{{json, Value}};");
+    let _ = writeln!(s, "use std::sync::Arc;");
     if g.has_persistent_store() {
         let _ = writeln!(s, "use super::store as persistent_store;");
     }
     let _ = writeln!(s, "use trel::prelude::*;\n");
+
+    let view_state = format!("{}ViewState", g.screen.name);
+    let view_state_struct = view_state_struct(g);
+    let view_state_expr = view_state_expr(g);
+    let full_tree_body = full_tree_body(g);
+    let patch_view_body = patch_view_body(g);
 
     // struct
     let dialog_field = if g.has_dialog() {
@@ -58,6 +65,7 @@ pub fn emit(g: &Gen) -> String {
     } else {
         String::new()
     };
+    let _ = writeln!(s, "{view_state_struct}");
     let _ = writeln!(
         s,
         "{}",
@@ -66,7 +74,35 @@ pub fn emit(g: &Gen) -> String {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct @app@ {
     pub @screen_snake@: @state@,
-@dialog_field@}
+@dialog_field@    #[serde(skip)]
+    view_cache: ViewCache<@view_state@>,
+}
+
+impl @app@ {
+    fn view_state(&self) -> @view_state@ {
+        @view_state_expr@
+    }
+
+    /// Builds the complete semantic tree used by `view` and cache rebuilds.
+    fn build_full_tree(&self) -> SemanticTree {
+@full_tree_body@
+    }
+
+    /// Computes an incremental view patch from the cached previous view state.
+    fn patch_view(
+        &self,
+        previous: &SemanticTree,
+        old: &@view_state@,
+        new: &@view_state@,
+    ) -> Option<TreePatch> {
+@patch_view_body@
+    }
+
+    /// View-cache counters for incremental-view tests and benchmarks.
+    pub fn view_cache_stats(&self) -> ViewCacheStats {
+        self.view_cache.stats()
+    }
+}
 
 "#,
             &[
@@ -74,15 +110,19 @@ pub struct @app@ {
                 ("screen_snake", &g.screen_snake),
                 ("state", &state),
                 ("dialog_field", &dialog_field),
+                ("view_state", &view_state),
+                ("view_state_expr", &view_state_expr),
+                ("full_tree_body", &full_tree_body),
+                ("patch_view_body", &patch_view_body),
             ]
         )
     );
 
     // AppInit
     let init_dialog = if g.has_dialog() {
-        "\n            dialog: None,"
+        "\n            dialog: None,\n            view_cache: ViewCache::new(),"
     } else {
-        ""
+        "\n            view_cache: ViewCache::new(),"
     };
     let _ = writeln!(
         s,
@@ -102,9 +142,19 @@ impl App for @app@ {
     }
 
     fn view(&self) -> SemanticTree {
-        let screen = self.@screen_snake@.build_screen(@screen_enabled@);
-        let children = @view_children@;
-        SemanticTree::new(Node::new("app", Role::Window, @window_label@).children(children))
+        self.build_full_tree()
+    }
+
+    fn view_shared(&self) -> Option<Arc<SemanticTree>> {
+        Some(self.view_cache.shared_or_build(self.view_state(), || {
+            self.build_full_tree()
+        }))
+    }
+
+    fn view_patch(&self, previous: &SemanticTree) -> Option<TreePatch> {
+        let state = self.view_state();
+        self.view_cache
+            .patch_state(previous, &state, |old| self.patch_view(previous, old, &state))
     }
 
     fn describe(&self) -> Value {
@@ -126,7 +176,9 @@ impl App for @app@ {
     fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
         match serde_json::from_value::<@app@>(snapshot) {
             Ok(restored) => {
+                let stats = self.view_cache.stats();
                 *self = restored;
+                self.view_cache.set_stats(stats);
                 Ok(())
             }
             Err(error) => Err(UserError::internal(format!("failed to restore snapshot: {error}"))),
@@ -214,6 +266,117 @@ impl App for @app@ {
     );
 
     s
+}
+
+fn view_state_struct(g: &Gen) -> String {
+    let name = format!("{}ViewState", g.screen.name);
+    let snake = &g.screen_snake;
+    let state = format!("{}State", g.screen.name);
+    match g.dialog {
+        Some(dialog) => format!(
+            "#[derive(Clone, Debug, PartialEq)]\nstruct {name} {{\n    {snake}: {state},\n    dialog: Option<{}State>,\n}}\n",
+            dialog.name
+        ),
+        None => format!(
+            "#[derive(Clone, Debug, PartialEq)]\nstruct {name} {{\n    {snake}: {state},\n}}\n"
+        ),
+    }
+}
+
+fn view_state_expr(g: &Gen) -> String {
+    let name = format!("{}ViewState", g.screen.name);
+    let snake = &g.screen_snake;
+    match g.dialog {
+        Some(_) => format!(
+            "{name} {{\n            {snake}: self.{snake}.clone(),\n            dialog: self.dialog.clone(),\n        }}"
+        ),
+        None => format!("{name} {{\n            {snake}: self.{snake}.clone(),\n        }}"),
+    }
+}
+
+fn full_tree_body(g: &Gen) -> String {
+    let snake = &g.screen_snake;
+    let label = rs_str(&g.spec.app.name);
+    match g.dialog {
+        Some(_) => format!(
+            "        let screen = self.{snake}.build_screen(self.dialog.is_none());\n        let children = match &self.dialog {{\n            Some(form) => vec![screen, form.build_view()],\n            None => vec![screen],\n        }};\n        SemanticTree::new(Node::new(\"app\", Role::Window, {label}).children(children))"
+        ),
+        None => format!(
+            "        let screen = self.{snake}.build_screen(true);\n        SemanticTree::new(Node::new(\"app\", Role::Window, {label}).children(vec![screen]))"
+        ),
+    }
+}
+
+fn patch_view_body(g: &Gen) -> String {
+    let snake = &g.screen_snake;
+    let screen_id = rs_str(&format!("screens.{}", g.screen.name));
+    let root_id = rs_str("app");
+    match g.dialog {
+        Some(dialog) => {
+            let dialog_id = rs_str(&format!("dialog.{}", dialog.name));
+            format!(
+                r#"        let old_dialog = old.dialog.as_ref();
+        let new_dialog = new.dialog.as_ref();
+        let enabled_old = old_dialog.is_none();
+        let enabled_new = new_dialog.is_none();
+        let mut root_ids = vec![{screen_id}.to_string()];
+        if old_dialog.is_some() {{
+            root_ids.push({dialog_id}.to_string());
+        }}
+        if previous.root.id != {root_id} || !children_ids_match(&previous.root.children, &root_ids) {{
+            return None;
+        }}
+        let mut ops = Vec::new();
+        if !new.{snake}.patch_screen(&old.{snake}, enabled_old, enabled_new, previous, &[0], &mut ops) {{
+            return None;
+        }}
+        match (old_dialog, new_dialog) {{
+            (Some(old_form), Some(new_form)) => {{
+                if old_form != new_form {{
+                    let old_node = previous.root.children.get(1)?;
+                    let new_node = new_form.build_view();
+                    if !push_node_updates(&mut ops, old_node, &new_node, &[1]) {{
+                        return None;
+                    }}
+                }}
+            }}
+            (None, Some(new_form)) => {{
+                ops.push(NodePatch::Insert {{
+                    parent: NodeLocation::root(previous.root.id.clone()),
+                    index: 1,
+                    node: new_form.build_view(),
+                }});
+            }}
+            (Some(_), None) => {{
+                ops.push(NodePatch::Remove {{
+                    parent: NodeLocation::root(previous.root.id.clone()),
+                    index: 1,
+                    id: {dialog_id}.to_string(),
+                }});
+            }}
+            (None, None) => {{}}
+        }}
+        Some(TreePatch {{
+            root: previous.root.id.clone(),
+            ops,
+        }})"#
+            )
+        }
+        None => format!(
+            r#"        let root_ids = vec![{screen_id}.to_string()];
+        if previous.root.id != {root_id} || !children_ids_match(&previous.root.children, &root_ids) {{
+            return None;
+        }}
+        let mut ops = Vec::new();
+        if !new.{snake}.patch_screen(&old.{snake}, true, true, previous, &[0], &mut ops) {{
+            return None;
+        }}
+        Some(TreePatch {{
+            root: previous.root.id.clone(),
+            ops,
+        }})"#
+        ),
+    }
 }
 
 fn store_config_fn(g: &Gen) -> String {

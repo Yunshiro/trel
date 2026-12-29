@@ -9,7 +9,14 @@ use super::tasks::{TasksIntent, TasksState, SortColumn};
 use super::task_form::{FormMode, TaskFormState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use trel::prelude::*;
+
+#[derive(Clone, Debug, PartialEq)]
+struct TasksViewState {
+    tasks: TasksState,
+    dialog: Option<TaskFormState>,
+}
 
 /// Root application state. Serializable so the runtime can snapshot and restore it for undo.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,6 +24,86 @@ pub struct TasksApp {
     pub tasks: TasksState,
     #[serde(default)]
     pub dialog: Option<TaskFormState>,
+    #[serde(skip)]
+    view_cache: ViewCache<TasksViewState>,
+}
+
+impl TasksApp {
+    fn view_state(&self) -> TasksViewState {
+        TasksViewState {
+            tasks: self.tasks.clone(),
+            dialog: self.dialog.clone(),
+        }
+    }
+
+    /// Builds the complete semantic tree used by `view` and cache rebuilds.
+    fn build_full_tree(&self) -> SemanticTree {
+        let screen = self.tasks.build_screen(self.dialog.is_none());
+        let children = match &self.dialog {
+            Some(form) => vec![screen, form.build_view()],
+            None => vec![screen],
+        };
+        SemanticTree::new(Node::new("app", Role::Window, "Tasks").children(children))
+    }
+
+    /// Computes an incremental view patch from the cached previous view state.
+    fn patch_view(
+        &self,
+        previous: &SemanticTree,
+        old: &TasksViewState,
+        new: &TasksViewState,
+    ) -> Option<TreePatch> {
+        let old_dialog = old.dialog.as_ref();
+        let new_dialog = new.dialog.as_ref();
+        let enabled_old = old_dialog.is_none();
+        let enabled_new = new_dialog.is_none();
+        let mut root_ids = vec!["screens.Tasks".to_string()];
+        if old_dialog.is_some() {
+            root_ids.push("dialog.TaskForm".to_string());
+        }
+        if previous.root.id != "app" || !children_ids_match(&previous.root.children, &root_ids) {
+            return None;
+        }
+        let mut ops = Vec::new();
+        if !new.tasks.patch_screen(&old.tasks, enabled_old, enabled_new, previous, &[0], &mut ops) {
+            return None;
+        }
+        match (old_dialog, new_dialog) {
+            (Some(old_form), Some(new_form)) => {
+                if old_form != new_form {
+                    let old_node = previous.root.children.get(1)?;
+                    let new_node = new_form.build_view();
+                    if !push_node_updates(&mut ops, old_node, &new_node, &[1]) {
+                        return None;
+                    }
+                }
+            }
+            (None, Some(new_form)) => {
+                ops.push(NodePatch::Insert {
+                    parent: NodeLocation::root(previous.root.id.clone()),
+                    index: 1,
+                    node: new_form.build_view(),
+                });
+            }
+            (Some(_), None) => {
+                ops.push(NodePatch::Remove {
+                    parent: NodeLocation::root(previous.root.id.clone()),
+                    index: 1,
+                    id: "dialog.TaskForm".to_string(),
+                });
+            }
+            (None, None) => {}
+        }
+        Some(TreePatch {
+            root: previous.root.id.clone(),
+            ops,
+        })
+    }
+
+    /// View-cache counters for incremental-view tests and benchmarks.
+    pub fn view_cache_stats(&self) -> ViewCacheStats {
+        self.view_cache.stats()
+    }
 }
 
 
@@ -25,6 +112,7 @@ impl AppInit for TasksApp {
         Self {
             tasks: TasksState::new(cx),
             dialog: None,
+            view_cache: ViewCache::new(),
         }
     }
 }
@@ -35,12 +123,19 @@ impl App for TasksApp {
     }
 
     fn view(&self) -> SemanticTree {
-        let screen = self.tasks.build_screen(self.dialog.is_none());
-        let children = match &self.dialog {
-            Some(form) => vec![screen, form.build_view()],
-            None => vec![screen],
-        };
-        SemanticTree::new(Node::new("app", Role::Window, "Tasks").children(children))
+        self.build_full_tree()
+    }
+
+    fn view_shared(&self) -> Option<Arc<SemanticTree>> {
+        Some(self.view_cache.shared_or_build(self.view_state(), || {
+            self.build_full_tree()
+        }))
+    }
+
+    fn view_patch(&self, previous: &SemanticTree) -> Option<TreePatch> {
+        let state = self.view_state();
+        self.view_cache
+            .patch_state(previous, &state, |old| self.patch_view(previous, old, &state))
     }
 
     fn describe(&self) -> Value {
@@ -77,7 +172,9 @@ impl App for TasksApp {
     fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
         match serde_json::from_value::<TasksApp>(snapshot) {
             Ok(restored) => {
+                let stats = self.view_cache.stats();
                 *self = restored;
+                self.view_cache.set_stats(stats);
                 Ok(())
             }
             Err(error) => Err(UserError::internal(format!("failed to restore snapshot: {error}"))),

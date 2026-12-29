@@ -154,6 +154,9 @@ fn generated_code_is_readable_rust_with_expected_symbols() {
     assert!(tasks.contains("pub enum TasksIntent {"));
     assert!(tasks.contains("pub fn apply(&mut self, intent: TasksIntent, cx: &mut Ctx)"));
     assert!(tasks.contains("pub fn build_screen(&self, enabled: bool) -> Node"));
+    assert!(tasks.contains("pub fn build_row_node(&self, row: &Task, enabled: bool) -> Node"));
+    assert!(tasks.contains("pub(crate) fn patch_screen("));
+    assert!(tasks.contains("push_node_updates"));
     assert!(tasks.contains("pub fn clean_create("));
     assert!(tasks.contains("crate::rules::clean_draft(draft, cx)"));
     assert!(tasks.contains("crate::rules::seed_tasks(cx)"));
@@ -173,11 +176,19 @@ fn generated_code_is_readable_rust_with_expected_symbols() {
     assert!(app.contains("fn transitions_are_atomic(&self) -> bool"));
     assert!(app.contains("if let HostEvent::TimerFired { name } = event"));
     assert!(app.contains("pub fn capabilities() -> Vec<IntentSpec>"));
+    assert!(app.contains("fn view_shared(&self) -> Option<Arc<SemanticTree>>"));
+    assert!(app.contains("fn view_patch(&self, previous: &SemanticTree) -> Option<TreePatch>"));
+    assert!(app.contains("ViewCache<TasksViewState>"));
+    assert!(app.contains("#[serde(skip)]"));
+    assert!(app.contains("pub fn view_cache_stats(&self) -> ViewCacheStats"));
+    assert!(app.contains("fn patch_view("));
+    assert!(app.contains("push_node_updates(&mut ops"));
     assert!(app.contains("Effect::Timer") || tasks.contains("Effect::Timer"));
 
     let tests = &generated.files["tests/generated_tasks.rs"];
     assert!(tests.contains("fn generated_initial_state_is_deterministic()"));
     assert!(tests.contains("fn generated_dialog_create_flow()"));
+    assert!(tests.contains("fn generated_incremental_view_matches_full_tree_and_reuses_cache()"));
     assert!(tests.contains("use tasks_app::TasksTestApp;"));
 }
 
@@ -200,14 +211,22 @@ fn spec_without_dialog_skips_form_generation() {
     assert!(!app.contains("TaskFormState"));
     assert!(!app.contains("fn submit_form"));
     assert!(app.contains("let dialog = Value::Null;"));
+    assert!(app.contains("struct TasksViewState"));
+    assert!(app.contains("fn view_shared(&self) -> Option<Arc<SemanticTree>>"));
+    assert!(app.contains("fn view_patch(&self, previous: &SemanticTree) -> Option<TreePatch>"));
+    assert!(!app.contains("old.dialog"));
+    assert!(!app.contains("new.dialog"));
 
     let tasks = &generated.files["src/generated/tasks.rs"];
     assert!(!tasks.contains("screens.Tasks/toolbar/new"));
     assert!(!tasks.contains("TaskFormState"));
+    assert!(tasks.contains("pub fn build_row_node(&self, row: &Task, enabled: bool) -> Node"));
+    assert!(tasks.contains("pub(crate) fn patch_screen("));
 
     let tests = &generated.files["tests/generated_tasks.rs"];
     assert!(!tests.contains("generated_dialog_create_flow"));
     assert!(tests.contains("generated_create_and_undo"));
+    assert!(tests.contains("generated_incremental_view_matches_full_tree_and_reuses_cache"));
 }
 
 #[test]
