@@ -147,11 +147,31 @@ run(tree, options);
     `ResolvedTheme`（颜色、字体、字号比例、圆角、间距、阴影、动效）。
   - 无法解析的自定义 token 回退到内置默认值并记录在 `ResolvedTheme::warnings`。
   - `RenderOptions::reduced_motion(true)` 或 GPUI `App::reduce_motion()` 跳过非必要动画。
-- **字体**：`--font-display`/`--font-body`/`--font-mono` 解析为 GPUI 主字体，并自动追加
-  CJK 回退（`Noto Sans SC`，Windows 追加 `Microsoft YaHei`，macOS 追加 `PingFang SC`，
-  另含 `Noto Sans CJK SC`）。渲染器不打包/下载字体文件，依赖 GPUI 从平台字体库解析；
-  自定义 `.ttf`/`.otf` 资源需宿主在创建窗口前注册到 GPUI 文本系统/资产源
-  （`text::font_resource_policy()`）。
+- **字体与文本整形**：`--font-display`/`--font-body`/`--font-mono` 解析为 GPUI 主字体，并
+  自动追加 CJK 回退（`Noto Sans SC`，Windows 追加 `Microsoft YaHei`，macOS 追加
+  `PingFang SC`，另含 `Noto Sans CJK SC`）。渲染器不打包/不联网下载字体文件；宿主可注册
+  本地 `.ttf`/`.otf`/`.ttc` 资源：
+  - `RenderOptions::font_dir(path)` / `register_font_file(path)` /
+    `register_font_asset(asset)` / `font_from_bytes(name, bytes, weight, style)`；
+    `open_window`/`run`/`open_window_with_config` 创建窗口前自动注册到 GPUI
+    `TextSystem::add_fonts`（返回报告可由 `TrelView::font_registration()` 查看，含
+    `registered`/`total_bytes`/`warnings`）；手动构建 `TrelView` 时先调用
+    `RenderOptions::register_fonts(cx)`，或直接使用 `fonts::register_font_file(cx, path)` /
+    `register_font_dir(cx, path)` / `register_font_assets(&text_system, assets)`。
+  - 路径校验：仅 `.ttf/.otf/.ttc`（大小写不敏感）、拒绝空路径/不存在/目录/符号链接/非普通
+    文件、单文件 ≤32 MiB、目录非递归扫描 ≤32 文件且合计 ≤128 MiB、校验 TTF/OTF/TTC
+    容器魔数；显式文件错误返回结构化 `FontError`，目录内被跳过的条目记录为
+    `FontWarning`；重复字节在批次内去重并告警。
+  - 显示整形/双向/换行由 GPUI 平台文本栈负责并有依赖与测试依据：Windows DirectWrite
+    `IDWriteTextLayout`（OpenType 整形、bidi levels、字体回退）、Linux `cosmic-text 0.19`
+    + `harfrust 0.5.2` + `unicode-bidi 0.3.18` + `unicode-linebreak 0.1.5`、macOS
+    CoreText `CTLine`；GPUI 行包装用 `icu_segmenter` 计算 UAX #14 断行机会。Windows
+    真实平台测试（`tests/font_shaping.rs`）覆盖混合拉丁/阿拉伯/希伯来/CJK bidi 视觉顺序、
+    CJK 换行、emoji/ZWJ、normal/bold/italic face 解析与系统字体文件注册；非 Windows 或
+    后端不可用时跳过。
+  - 边界：Trel 不暴露显式 RTL 段落基方向/对齐；编辑器光标/选区移动删除仍是逻辑字素顺序
+    （无视觉顺序 bidi 光标导航/多光标/富文本编辑）；远程下载与仓库内打包字体仍是宿主/
+    平台边界（`text::font_resource_policy()`）。
 - **虚拟滚动**：`RenderOptions::virtual_scroll(VirtualScrollOptions)` 配置阈值/估算行高/
   overscan/默认视口/粘底/`kinetic_scroll`；`List`/`Table` 节点可用 `virtual`、`max-h=N`、
   `item-h=N`、`overscan=N`、`stick-bottom`、`kinetic-scroll` 覆盖。
@@ -207,8 +227,9 @@ run(tree, options);
 CSS，宿主可在自有 GPUI 元素中应用自定义样式）；原生端读取上述类型化 token，并使用交互过渡图
 （`animation::InteractionGraph`/`interaction_graph`/`InteractionTransition`）驱动
 normal/hover/focus/pressed/disabled 状态色；`Positioned` 对齐/偏移、尺寸 min/max/百分比、
-HiDPI 发丝线、滚动条占位与文本省略/链接样式已接入原生布局；远程/打包字体文件同样由宿主向
-GPUI 文本系统注册，渲染器不下载字体。
+HiDPI 发丝线、滚动条占位与文本省略/链接样式已接入原生布局；本地宿主字体 `.ttf/.otf/.ttc`
+由 `fonts`/`RenderOptions` 经 GPUI `TextSystem::add_fonts` 注册，远程下载与仓库内打包字体仍
+由宿主/平台负责，渲染器不下载字体。
 
 ## 3. 角色支持矩阵
 
@@ -281,7 +302,8 @@ assert!(is_supported(Role::Button));
    选取的 Upload 文件经 `accept` 过滤后本地记录并通过 `on_files_dropped` 上报。
 6. **验证与回归**：以 HTML 预览作为视觉参考时，运行 `cargo test -p trel-contract-tests --locked`
    校验角色/主题契约；用 `cargo test -p trel-render-gpui --locked` 验证 mock-platform 布局/绘制、
-   交互、虚拟滚动、拖拽、动画纯函数与计时器行为（含 `interaction_driver` 交互驱动测试）；用
+   交互、虚拟滚动、拖拽、动画纯函数与计时器行为（含 `interaction_driver` 交互驱动测试与
+   `font_shaping` 字体资源/真实平台整形双向测试，后者在非 Windows 跳过）；用
    `cargo test -p trel-render-gpui --test snapshots --locked` 或
    `cargo run -p trel-render-gpui --example snapshots --locked` 校验 `tests/snapshots/` 的
    确定性 CPU 软件回退快照 golden（5 张 PNG + SHA-256 `manifest.txt`；代表性子集的整数几何
@@ -334,7 +356,8 @@ assert!(is_supported(Role::Button));
   `WindowManager` 支持 JSON 状态保存/加载、位置配置与 `install_close_autosave` 关闭前自动保存
   （不再保存时需宿主持久化）。
 - 级联菜单最多 3 层；键盘可进入/离开子菜单并进行前缀 typeahead，但超过 3 层的级联不渲染；
-  `[css]`/`[component.<key>]` 原生覆盖与远程/打包字体加载为 HTML/宿主边界。
+  `[css]`/`[component.<key>]` 原生覆盖与远程下载/仓库内打包字体加载为 HTML/宿主边界；
+  本地 `.ttf/.otf/.ttc` 文件/目录/字节由 `fonts`/`RenderOptions` 校验并注册到 GPUI。
 - `Map`/`WebView`/`Video`/`Canvas` 是安全占位，不做地图、嵌入网页、媒体播放或网络访问。
 - 无 Windows 真实 GPU/离屏帧 PNG 截图流水线：GPUI 0.3.0 在 Windows 不提供 `PlatformHeadlessRenderer`
   （`gpu_snapshot` 在 Windows 返回明确错误，不伪造）；Linux（`WgpuHeadlessRenderer`，真实

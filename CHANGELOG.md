@@ -61,6 +61,32 @@ All notable changes to this project are documented in this file.
   candidate windows/TSF, interactive `DoDragDrop` drag-out (STA desktop + message pump,
   not auto-started from pointer drags), real desktop OLE drop e2e and WinRT toast click
   activation remain desktop-only/manual verification gaps.
+- Font resource loading and verified shaping/bidi evidence (`NATIVE_RENDERER_GAP.md` 1.5/2):
+  `trel-render-gpui` adds a `fonts` module with `RenderOptions::font_dir(path)`,
+  `register_font_file(path)`, `register_font_asset(asset)` and
+  `font_from_bytes(name, bytes, weight, style)` plus free helpers
+  `register_font_file(cx, path)`/`register_font_dir(cx, path)`/`register_font_assets`
+  and `register_font_file_in`/`register_font_dir_in`. Local `.ttf`/`.otf`/`.ttc`
+  resources are validated (allowed extension, regular non-symlink file, empty-file
+  rejection, 32 MiB per file, 32 files/128 MiB per directory, TTF/OTF/TTC container
+  signature, weight 100..=900, non-empty name) with structured `FontError`,
+  `FontWarning` and `FontRegistration` reports, and are registered through GPUI 0.3
+  `TextSystem::add_fonts` (DirectWrite in-memory font loader on Windows,
+  CoreText/font-kit on macOS, cosmic-text/fontdb on Linux). `open_window`, `run` and
+  `open_window_with_config` register configured sources before window creation and
+  expose the report through `TrelView::font_registration()`; `RenderOptions::register_fonts(cx)`
+  supports hosts building `TrelView` directly. No font files are bundled or downloaded.
+  Documented and verified the dependency/pros shaping stack: Windows DirectWrite
+  `IDWriteTextLayout`, Linux `cosmic-text 0.19` + `harfrust 0.5.2` + `unicode-bidi 0.3.18`
+  + `unicode-linebreak 0.1.5`, macOS CoreText `CTLine`, with GPUI line wrapping via
+  `icu_segmenter`. Added Windows real-platform tests (`tests/font_shaping.rs`, skipped
+  gracefully on non-Windows/unavailable backend) for system font file registration,
+  mixed Latin/Arabic/Hebrew/CJK bidi visual reordering, CJK UAX #14 wrapping,
+  emoji/ZWJ shaping and normal/bold/italic face resolution; documented boundaries
+  (no explicit RTL paragraph direction/alignment option, editor caret movement remains
+  logical grapheme order without visual-order bidi caret/multi-cursor/rich-text editing,
+  remote/bundled font downloads remain host boundaries). Existing software snapshot
+  goldens unchanged.
 - Final GPUI adjacent-gap completion (`NATIVE_RENDERER_GAP.md` 1.2/1.4/1.8/2.4/2.5/2.7/2.8/3.1/3.4):
   `trel-render-gpui` adds `DragDropEvent::to_payload`/`to_payload_with_coordinates`/
   `to_host_event`/`action_arg` bridges to `trel_core::DragPayload`, `HostEvent::Drag` and

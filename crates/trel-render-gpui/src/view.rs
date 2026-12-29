@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    prelude::*, px, size, App, AppContext, Bounds, Context, Pixels, Render, Task, Window,
-    WindowBounds, WindowHandle, WindowOptions,
+    prelude::*, px, size, App, AppContext, Bounds, Context, FontStyle, Pixels, Render, Task,
+    Window, WindowBounds, WindowHandle, WindowOptions,
 };
 use trel_core::SemanticTree;
 use trel_theme::Theme;
@@ -15,6 +15,7 @@ use crate::components::{
     TextChangeCallback, TextChangeEvent, ToastDismissCallback, ValueChangeCallback,
 };
 use crate::drag::DEFAULT_DRAG_THRESHOLD;
+use crate::fonts::{self, FontAsset, FontError, FontRegistration};
 use crate::ole::{classify_registration_error, OleDropQueue, OleDropStatus, OleFileDropTarget};
 use crate::state::ViewState;
 use crate::theme::{ColorScheme, ResolvedTheme};
@@ -75,6 +76,13 @@ pub struct RenderOptions {
     /// in that case the renderer records `AlreadyRegistered` and keeps using
     /// GPUI's `on_drop` path.
     pub ole_drop: bool,
+    /// Local `.ttf`/`.otf`/`.ttc` font files registered into GPUI before a
+    /// window opens. No network downloads or bundled font assets are involved.
+    pub font_files: Vec<std::path::PathBuf>,
+    /// Local directories scanned (non-recursively) for allowed font files.
+    pub font_dirs: Vec<std::path::PathBuf>,
+    /// In-memory font assets created with [`crate::font_from_bytes`].
+    pub font_assets: Vec<FontAsset>,
 }
 
 impl Default for RenderOptions {
@@ -100,6 +108,9 @@ impl Default for RenderOptions {
             hover_card_leave_delay: Duration::ZERO,
             toast_auto_dismiss: None,
             ole_drop: false,
+            font_files: Vec::new(),
+            font_dirs: Vec::new(),
+            font_assets: Vec::new(),
         }
     }
 }
@@ -254,6 +265,68 @@ impl RenderOptions {
         self
     }
 
+    /// Queues a local directory of `.ttf`/`.otf`/`.ttc` font files for
+    /// registration into GPUI's text system when the window opens (or when
+    /// [`Self::register_fonts`] is called explicitly).
+    ///
+    /// Paths are validated at registration time; unsupported/invalid entries
+    /// in a directory are skipped with warnings (see [`FontRegistration`]).
+    pub fn font_dir(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.font_dirs.push(path.into());
+        self
+    }
+
+    /// Queues a single local `.ttf`/`.otf`/`.ttc` font file for registration
+    /// into GPUI's text system when the window opens.
+    pub fn register_font_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.font_files.push(path.into());
+        self
+    }
+
+    /// Queues a validated in-memory font asset (see [`crate::font_from_bytes`]).
+    pub fn register_font_asset(mut self, asset: FontAsset) -> Self {
+        self.font_assets.push(asset);
+        self
+    }
+
+    /// Validates and queues in-memory font bytes, returning an error for
+    /// invalid names/weights/data instead of deferring failure to window open.
+    pub fn font_from_bytes(
+        mut self,
+        name: impl Into<String>,
+        bytes: impl AsRef<[u8]>,
+        weight: u16,
+        style: FontStyle,
+    ) -> Result<Self, FontError> {
+        self.font_assets
+            .push(fonts::font_from_bytes(name, bytes, weight, style)?);
+        Ok(self)
+    }
+
+    /// Registers all configured font files, directories and in-memory assets
+    /// into `cx.text_system()` (a no-op when no font sources are configured).
+    ///
+    /// `open_window`/`run`/`open_window_with_config` call this automatically
+    /// before creating the window. Hosts constructing [`TrelView`] directly can
+    /// call it first. Registration is atomic per call: validation errors leave
+    /// GPUI's font set unchanged; directory skip reasons are returned in
+    /// [`FontRegistration::warnings`].
+    pub fn register_fonts(&self, cx: &App) -> Result<FontRegistration, FontError> {
+        if self.font_files.is_empty() && self.font_dirs.is_empty() && self.font_assets.is_empty() {
+            return Ok(FontRegistration::default());
+        }
+        let prepared =
+            fonts::prepare_font_sources(&self.font_files, &self.font_dirs, &self.font_assets)?;
+        if prepared.entries.is_empty() {
+            return Ok(FontRegistration {
+                registered: Vec::new(),
+                total_bytes: 0,
+                warnings: prepared.warnings,
+            });
+        }
+        let text_system = cx.text_system();
+        fonts::register_prepared(text_system.as_ref(), prepared.entries, prepared.warnings)
+    }
     /// Resolves the source theme into GPUI-ready token values.
     pub fn resolved_theme(&self) -> ResolvedTheme {
         ResolvedTheme::new(&self.theme, self.color_scheme)
@@ -287,6 +360,7 @@ pub struct TrelView {
     pub(crate) ole_attach_attempted: bool,
     pub(crate) shortcut_registry: crate::shortcuts::ShortcutRegistry,
     pub(crate) on_shortcut: Option<crate::shortcuts::ShortcutCallback>,
+    pub(crate) font_registration: FontRegistration,
     pub(crate) state: ViewState,
 }
 
@@ -346,6 +420,7 @@ impl TrelView {
             ole_attach_attempted: false,
             shortcut_registry: crate::shortcuts::ShortcutRegistry::new(),
             on_shortcut: None,
+            font_registration: FontRegistration::default(),
             state: ViewState::new(),
         }
     }
@@ -386,8 +461,15 @@ impl TrelView {
             ole_attach_attempted: false,
             shortcut_registry: crate::shortcuts::ShortcutRegistry::new(),
             on_shortcut: None,
+            font_registration: FontRegistration::default(),
             state: ViewState::new(),
         }
+    }
+
+    /// Returns the font registration report captured when this view's window
+    /// opened (registered labels/bytes and non-fatal warnings).
+    pub fn font_registration(&self) -> &FontRegistration {
+        &self.font_registration
     }
 
     /// Returns the semantic tree currently rendered by this view.
@@ -847,6 +929,13 @@ pub fn open_window(
     let resolved = options.resolved_theme();
     let on_action = options.on_action.clone();
     let on_text_change = options.on_text_change.clone();
+    let font_registration = match options.register_fonts(cx) {
+        Ok(report) => report,
+        Err(error) => {
+            let result: gpui::Result<WindowHandle<TrelView>> = Err(error.into());
+            return Task::ready(result);
+        }
+    };
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     cx.open_window(
         WindowOptions {
@@ -858,6 +947,7 @@ pub fn open_window(
             cx.new(|cx| {
                 let mut view =
                     TrelView::from_options(tree, &options, resolved, on_action, on_text_change);
+                view.font_registration = font_registration;
                 view.configure_window(window, cx, WindowFlags::default());
                 view
             })

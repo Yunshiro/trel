@@ -223,6 +223,13 @@ pub fn open_window_with_config(
     let on_action = options.on_action.clone();
     let on_text_change = options.on_text_change.clone();
     let allow_local_images = options.allow_local_images;
+    let font_registration = match options.register_fonts(cx) {
+        Ok(report) => report,
+        Err(error) => {
+            let result: gpui::Result<WindowHandle<TrelView>> = Err(error.into());
+            return Task::ready(result);
+        }
+    };
     let window_flags = config.flags();
     cx.open_window(gpui_options, move |window, cx| {
         window.set_window_title(&title);
@@ -230,6 +237,7 @@ pub fn open_window_with_config(
             let mut view =
                 TrelView::from_options(tree, &options, resolved, on_action, on_text_change);
             view.set_allow_local_images(allow_local_images);
+            view.font_registration = font_registration;
             view.configure_window(window, cx, window_flags);
             view
         })

@@ -47,6 +47,18 @@ Inside an existing GPUI application use `open_window(cx, tree, options)` (return
 - `RenderOptions::theme(trel_theme::Theme)` accepts any parsed Trel theme, including
   `extends = "light"` overrides and `[dark.*]` tokens.
 - `RenderOptions::color_scheme(ColorScheme::Dark)` selects the dark token set.
+- `RenderOptions::font_dir(path)`, `register_font_file(path)`,
+  `register_font_asset(asset)` and `font_from_bytes(name, bytes, weight, style)` queue local
+  `.ttf`/`.otf`/`.ttc` font resources; `open_window`/`run`/`open_window_with_config` register
+  them through GPUI `TextSystem::add_fonts` before creating the window and expose the report
+  (`registered`, `total_bytes`, `warnings`) via `TrelView::font_registration()`.
+  `RenderOptions::register_fonts(cx)` can be called directly (needed when constructing
+  `TrelView` manually), and `fonts::register_font_file`/`register_font_dir`/
+  `register_font_assets` register immediately into an `App`/`TextSystem`. Validation rejects
+  empty paths, non-`.ttf/.otf/.ttc` extensions, symlinks/non-regular files, files over
+  32 MiB, directory scans over 32 files or 128 MiB and invalid TTF/OTF/TTC container
+  signatures with `FontError`; skipped directory entries are reported as `FontWarning`.
+  No font files are bundled or downloaded over the network.
 - `RenderOptions::on_action` receives `ActionEvent { node_id, role, action }` for
   declared, enabled actions triggered by clicks or keyboard activation.
 - `RenderOptions::on_text_change` receives `TextChangeEvent { node_id, text, composing }`
@@ -297,8 +309,27 @@ native overscroll behavior.
 (accent color + underline; the renderer never opens URLs). Fonts are resolved from the
 platform via GPUI and the theme stacks plus CJK fallbacks (`Noto Sans SC`, Windows
 `Microsoft YaHei`, macOS `PingFang SC`); no font files are bundled or downloaded
-(`text::font_resource_policy()`). Hosts shipping custom font assets register them with
-GPUI's text system/font database before creating a Trel window.
+(`text::font_resource_policy()`). Hosts may register local `.ttf`/`.otf`/`.ttc` files
+or in-memory bytes through `fonts` / `RenderOptions` (see above); registration uses
+GPUI's real `TextSystem::add_fonts` path (DirectWrite in-memory font loader on Windows,
+CoreText/font-kit on macOS, cosmic-text/fontdb on Linux).
+
+Text shaping, bidi reordering and line breaking are delegated to GPUI's platform text
+stack: Windows uses DirectWrite `IDWriteTextLayout` (OpenType shaping, glyph runs,
+bidi levels and font fallback), Linux uses `cosmic-text 0.19` (`harfrust 0.5.2` shaping,
+`swash 0.2.11` rasterization, `unicode-bidi 0.3.18` bidi and `unicode-linebreak 0.1.5`
+breaks), and macOS uses CoreText `CTLine`. GPUI's own line wrapper computes UAX #14
+break opportunities with `icu_segmenter` before shaping each wrapped line. `Font` and
+`FontStack` carry weight/style/fallback descriptors that GPUI resolves to concrete
+faces. Real-platform tests (`tests/font_shaping.rs`) exercise Windows DirectWrite with
+the renderer's CJK fallback stack for mixed Latin/Arabic/Hebrew/CJK bidi paint order,
+CJK wrapping, emoji/ZWJ shaping, distinct normal/bold/italic face resolution and
+registration of an on-disk system font file; non-Windows hosts skip those real-platform
+tests while still running the cross-platform validation/mock tests. Boundaries: Trel
+does not expose an explicit RTL paragraph base direction/alignment option, editor
+caret movement/deletion stays in logical grapheme order (no visual-order bidi caret
+navigation), and remote-downloaded or repository-bundled font assets remain
+host-provided boundaries.
 
 ## Additional native roles
 
@@ -520,10 +551,12 @@ dismissal/keyboard actions, external file drop sequences and `pick_files` callba
   `trel-platform-windows` cover window-style flags, OLE target registration/revocation,
   OLE data-object extraction and IME bounds validation.
 - Text editing uses extended grapheme clusters (UAX #29 via `unicode-segmentation`) for
-  caret/selection movement and deletion, but still lacks full line-break/bidi shaping,
-  spellcheck/suggestions (disabled via `TextInputConfiguration`), multi-cursor and
-  rich-text editing; IME composition uses GPUI's handler and real TSF/candidate UI
-  remains host/platform-owned.
+  caret/selection movement and deletion; display shaping/bidi/line breaking is handled
+  by GPUI's platform text stack (verified on Windows DirectWrite), but the editor still
+  lacks visual-order bidi caret navigation, explicit RTL paragraph direction/alignment
+  selection, spellcheck/suggestions (disabled via `TextInputConfiguration`),
+  multi-cursor and rich-text editing; IME composition uses GPUI's handler and real
+  TSF/candidate UI remains host/platform-owned.
 - Checkbox/Radio/Switch maintain local preview state for responsiveness and report
   `on_value_change` plus the declared action; `Combobox` cycles/selects a local option
   preview with value/action callbacks. The semantic tree is never mutated and a host

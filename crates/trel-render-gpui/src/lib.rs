@@ -26,8 +26,14 @@
 //!
 //! # Limits
 //!
-//! * Text editing is extended-grapheme aware (UAX #29) for caret movement and
-//!   deletion but still lacks line-break/bidi shaping and multi-cursor support.
+//! * Text layout/shaping, bidi reordering and line wrapping are delegated to
+//!   GPUI's platform text stack (DirectWrite on Windows, CoreText on macOS,
+//!   cosmic-text/harfrust/unicode-bidi on Linux); Trel's editor caret movement
+//!   remains logical extended-grapheme order (UAX #29) without visual-order
+//!   bidi caret navigation or multi-cursor support.
+//! * Hosts may register local `.ttf`/`.otf`/`.ttc` files, directories or
+//!   in-memory bytes through [`fonts`] and [`RenderOptions`]; the renderer
+//!   never bundles or downloads font files (see [`text::font_resource_policy`]).
 //! * `Image` renders an alt-text placeholder by default; local file paths can be
 //!   loaded through GPUI's image cache with `RenderOptions::allow_local_images`.
 //! * All 94 roles have dedicated renderers, but `Map`, `WebView`, `Video` and
@@ -46,6 +52,7 @@ pub mod components;
 pub mod drag;
 pub mod files;
 pub mod focus;
+pub mod fonts;
 #[cfg(feature = "gpu-snapshot")]
 pub mod gpu_snapshot;
 pub mod icons;
@@ -83,13 +90,21 @@ pub use drag::{
     DragState, DragStatus, DEFAULT_DRAG_THRESHOLD,
 };
 pub use files::{pick_files, pick_files_with_app, FileDialogOptions, FileDialogResult};
+pub use fonts::{
+    font_from_bytes, load_font_file, register_font_assets, register_font_dir, register_font_dir_in,
+    register_font_file, register_font_file_in, scan_font_dir, validate_font_file, FontAsset,
+    FontDirectoryScan, FontError, FontRegistration, FontWarning, FONT_FILE_EXTENSIONS,
+    MAX_FONT_DIR_BYTES, MAX_FONT_DIR_FILES, MAX_FONT_FILE_BYTES,
+};
 pub use ole::{
     classify_registration_error, dropped_paths, event_paths, event_position, OleDropQueue,
     OleDropStatus, OleFileDropTarget,
 };
 pub use rich::{chat_fold_key, MarkdownCacheStats, StreamingMarkdownCache};
 pub use shortcuts::{KeyBinding, Shortcut, ShortcutEvent, ShortcutModifiers, ShortcutRegistry};
-pub use text::{ellipsize, FontKind, FontStack, Fonts, TypeScale, TypeSpec, Typography};
+pub use text::{
+    ellipsize, font_resource_policy, FontKind, FontStack, Fonts, TypeScale, TypeSpec, Typography,
+};
 pub use theme::{
     Color, ColorScheme, Colors, Easing, Motion, Radii, ResolvedTheme, Shadow, ShadowLayer, Shadows,
     Spacing,

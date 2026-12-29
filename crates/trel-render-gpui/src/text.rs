@@ -306,12 +306,19 @@ pub fn ellipsize(text: &str, max_chars: usize) -> String {
 
 /// Font/resource policy note surfaced to hosts: the renderer never bundles or
 /// downloads font files; GPUI resolves the theme families from the platform's
-/// installed font database (plus the CJK fallbacks above). Hosts that ship
-/// custom `.ttf`/`.otf` assets register them with GPUI's text system or asset
-/// source before creating a Trel window.
+/// installed font database (plus the CJK fallbacks above). Hosts may register
+/// local `.ttf`/`.otf`/`.ttc` files, directories or in-memory bytes through
+/// [`crate::fonts`] / [`crate::RenderOptions`] before creating a window.
 pub fn font_resource_policy() -> &'static str {
-    "GPUI platform fonts + CJK fallbacks; no bundled or network font assets"
+    "host-provided .ttf/.otf/.ttc resources registered into GPUI text system; GPUI platform fonts + CJK fallbacks; no bundled or network font assets"
 }
+
+pub use crate::fonts::{
+    font_from_bytes, load_font_file, register_font_assets, register_font_dir, register_font_dir_in,
+    register_font_file, register_font_file_in, scan_font_dir, validate_font_file, FontAsset,
+    FontDirectoryScan, FontError, FontRegistration, FontWarning, FONT_FILE_EXTENSIONS,
+    MAX_FONT_DIR_BYTES, MAX_FONT_DIR_FILES, MAX_FONT_FILE_BYTES,
+};
 
 #[cfg(test)]
 mod tests {

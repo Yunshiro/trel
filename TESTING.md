@@ -62,6 +62,7 @@ cargo test --workspace --locked --all-targets
 cargo test -p trel-render-html --test role_safety_matrix --locked
 cargo test -p trel-render-gpui --locked
 cargo test -p trel-render-gpui --test interaction_driver --locked
+cargo test -p trel-render-gpui --test font_shaping --locked
 cargo test -p trel-render-gpui --test snapshots --locked
 cargo run -p trel-render-gpui --example snapshots --locked   # 校验 golden（不改写）
 # 真实 GPUI 无头 GPU 快照（Linux wgpu / macOS Metal；Windows 不可用；初始无已提交 golden 时用 -- --update 生成并审阅）：
