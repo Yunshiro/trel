@@ -55,7 +55,7 @@ fn html_preview_renders_buttons_table_and_filters(app: &mut TestApp) {
     // Stage meta and design tokens are embedded.
     assert!(html.contains("3 rows · 0 selected"));
     assert!(html.contains("--bg-canvas: #FFFFFF"));
-    assert!(html.contains("--accent-dot: #0070F3"));
+    assert!(html.contains("--accent-dot: #18181B"));
     assert!(!html.contains("class=\"dialog-scrim\""));
 }
 

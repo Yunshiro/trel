@@ -1,68 +1,276 @@
-# Design tokens for the built-in Geist Light theme (Trel's monochrome 1px-grid design language).
-# Loaded by crates/trel-theme and consumed by the HTML preview renderer (crates/trel-render-html).
-# A standalone theme declares every required token; add `extends = "light"` at the top to make it a
-# partial override over the built-in Light token set. Optional semantic tokens (color.accent_ink,
-# color.video, extra shadows, [effect] values) fall back to built-in defaults, so older files stay valid.
-# Dark mode shows the built-in Geist Dark tokens by default; add `[dark.color]`, `[dark.shadow]`,
-# `[dark.effect]`, ... to override just the dark values this theme needs.
-# Safe extensions: `[css] name = "value"` emits `--trel-<name>` custom properties; `[component.button]`
-# (and other keys from `trel catalog theme`) applies whitelisted component-level overrides.
+# Design tokens for the default shadcn/ui New York + Zinc baseline.
+# Loaded by crates/trel-theme and consumed by HTML and GPUI renderers.
+# This file intentionally mirrors the built-in `shadcn-zinc` theme; edit values or
+# add `[css]` / `[component.<key>]` sections to customize a project.
+extends = "light"
 
 [color]
-canvas     = "#FFFFFF"
-subtle     = "#FAFAFA"
-hover      = "#F5F5F5"
-ink        = "#171717"
-secondary  = "#666666"
-muted      = "#8F8F8F"
-hairline   = "#EAEAEA"
-strong     = "#D4D4D4"
-btn_bg     = "#171717"
-btn_ink    = "#FFFFFF"
-btn_hover  = "#383838"
-accent_dot = "#0070F3"
+canvas = "#FFFFFF"
+subtle = "#F4F4F5"
+hover = "#F4F4F5"
+ink = "#09090B"
+secondary = "#52525B"
+muted = "#71717A"
+hairline = "#E4E4E7"
+strong = "#D4D4D8"
+btn_bg = "#18181B"
+btn_ink = "#FAFAFA"
+btn_hover = "#27272A"
+accent_dot = "#18181B"
+accent_ink = "#FAFAFA"
 
-[font]
-display = "'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif"
-body    = "'Geist', 'Noto Sans SC', -apple-system, 'Helvetica Neue', 'PingFang SC', sans-serif"
-mono    = "'Geist Mono', ui-monospace, 'SF Mono', 'Menlo', 'Consolas', monospace"
+[surface]
+canvas = "#FFFFFF"
+subtle = "#F4F4F5"
+sunken = "#F4F4F5"
+raised = "#FFFFFF"
+overlay = "#FFFFFF"
+hover = "#F4F4F5"
+active = "#E4E4E7"
+selected = "#F4F4F5"
 
-[radius]
-sm = 6
-md = 8
-lg = 12
+[text]
+primary = "#09090B"
+secondary = "#52525B"
+tertiary = "#71717A"
+muted = "#A1A1AA"
+inverse = "#FAFAFA"
+accent = "#18181B"
+link = "#2563EB"
 
-[space]
-xs = 4
-sm = 8
-md = 12
-lg = 16
-xl = 24
+[border]
+default = "#E4E4E7"
+focus = "#A1A1AA"
+
+[status.info]
+bg = "#EFF6FF"
+fg = "#1D4ED8"
+border = "#BFDBFE"
+solid = "#2563EB"
+on_solid = "#FFFFFF"
+
+[status.success]
+bg = "#F0FDF4"
+fg = "#15803D"
+border = "#BBF7D0"
+solid = "#16A34A"
+on_solid = "#FFFFFF"
+
+[status.warning]
+bg = "#FFFBEB"
+fg = "#B45309"
+border = "#FDE68A"
+solid = "#D97706"
+on_solid = "#FFFFFF"
+
+[status.danger]
+bg = "#FEF2F2"
+fg = "#B91C1C"
+border = "#FECACA"
+solid = "#EF4444"
+on_solid = "#FAFAFA"
+
+[accent]
+default = "#18181B"
+soft = "#F4F4F5"
+hover = "#27272A"
+ink = "#FAFAFA"
+
+[chart]
+"1" = "#E76E50"
+"2" = "#2A9D90"
+"3" = "#274754"
+"4" = "#E8C468"
+"5" = "#F4A261"
+
+[sidebar]
+bg = "#FAFAFA"
+fg = "#09090B"
+primary = "#18181B"
+primary_fg = "#FAFAFA"
+accent = "#F4F4F5"
+accent_fg = "#09090B"
+border = "#E4E4E7"
+ring = "#A1A1AA"
+
+[syntax]
+bg = "#FAFAFA"
+line_number = "#A1A1AA"
+keyword = "#7C3AED"
+string = "#16A34A"
+comment = "#71717A"
+diff_add = "#16A34A"
+diff_del = "#DC2626"
+
+[chat]
+user_bubble_bg = "#18181B"
+user_bubble_fg = "#FAFAFA"
+assistant_surface = "#FFFFFF"
+reasoning_bg = "#F4F4F5"
+tool_card_bg = "#FAFAFA"
+status_running = "#2563EB"
+status_done = "#16A34A"
+status_error = "#DC2626"
+
+[effect]
+accent_halo = "rgba(24, 24, 27, 0.12)"
+accent_soft = "rgba(24, 24, 27, 0.08)"
+focus_ring = "rgba(161, 161, 170, 0.5)"
+scrim = "rgba(0, 0, 0, 0.5)"
+inverse_muted = "rgba(250, 250, 250, 0.72)"
+spinner_track = "rgba(24, 24, 27, 0.16)"
+spinner_inverse = "rgba(255, 255, 255, 0.24)"
+ink_soft = "rgba(24, 24, 27, 0.06)"
+
+[elevation]
+"0" = "0 0 0 0 rgba(0, 0, 0, 0)"
+"1" = "0 1px 2px 0 rgba(0, 0, 0, 0.05)"
+"2" = "0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 4px 12px 0 rgba(0, 0, 0, 0.08)"
+"3" = "0 2px 4px 0 rgba(0, 0, 0, 0.05), 0 12px 32px 0 rgba(0, 0, 0, 0.12)"
 
 [shadow]
-whisper    = "0 1px 2px rgba(0, 0, 0, 0.03)"
-dialog     = "0 1px 2px rgba(0, 0, 0, 0.03), 0 16px 40px rgba(23, 23, 23, 0.08)"
-focus_halo = "0 0 0 3px rgba(23, 23, 23, 0.08)"
+whisper = "0 1px 2px 0 rgba(0, 0, 0, 0.05)"
+dialog = "0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 4px 12px 0 rgba(0, 0, 0, 0.08)"
+focus_halo = "0 0 0 3px rgba(161, 161, 170, 0.5)"
+toast = "0 2px 4px 0 rgba(0, 0, 0, 0.05), 0 12px 32px 0 rgba(0, 0, 0, 0.12)"
+tooltip = "0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 4px 12px 0 rgba(0, 0, 0, 0.08)"
+float = "0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 4px 12px 0 rgba(0, 0, 0, 0.08)"
 
-[motion]
-duration_fast    = 150
-duration_base    = 220
-spring_stiffness = 240
-spring_damping   = 28
-ease             = "cubic-bezier(0.2, 0.8, 0.2, 1)"
+[radius]
+base = 10
+sm = 6
+md = 8
+lg = 10
+xl = 14
 
-# Example custom dark override: these values match the built-in Geist Dark colors.
-# Keep only the tokens you want to change; omitted dark tokens inherit built-in dark values.
 [dark.color]
-canvas     = "#0A0A0A"
-subtle     = "#111111"
-hover      = "#1C1C1C"
-ink        = "#EDEDED"
-secondary  = "#A1A1A1"
-muted      = "#737373"
-hairline   = "#262626"
-strong     = "#3F3F3F"
-btn_bg     = "#EDEDED"
-btn_ink    = "#0A0A0A"
-btn_hover  = "#D4D4D4"
-accent_dot = "#3B9EFF"
+canvas = "#09090B"
+subtle = "#18181B"
+hover = "#27272A"
+ink = "#FAFAFA"
+secondary = "#D4D4D8"
+muted = "#71717A"
+hairline = "#27272A"
+strong = "#3F3F46"
+btn_bg = "#FAFAFA"
+btn_ink = "#18181B"
+btn_hover = "#D4D4D8"
+accent_dot = "#FAFAFA"
+accent_ink = "#18181B"
+
+[dark.surface]
+canvas = "#09090B"
+subtle = "#18181B"
+sunken = "#09090B"
+raised = "#09090B"
+overlay = "#09090B"
+hover = "#27272A"
+active = "#3F3F46"
+selected = "#27272A"
+
+[dark.text]
+primary = "#FAFAFA"
+secondary = "#D4D4D8"
+tertiary = "#A1A1AA"
+muted = "#71717A"
+inverse = "#09090B"
+accent = "#FAFAFA"
+link = "#60A5FA"
+
+[dark.border]
+default = "#27272A"
+focus = "#D4D4D8"
+
+[dark.status.info]
+bg = "#172554"
+fg = "#93C5FD"
+border = "#1E40AF"
+solid = "#3B82F6"
+on_solid = "#FFFFFF"
+
+[dark.status.success]
+bg = "#052E16"
+fg = "#86EFAC"
+border = "#166534"
+solid = "#22C55E"
+on_solid = "#052E16"
+
+[dark.status.warning]
+bg = "#451A03"
+fg = "#FCD34D"
+border = "#92400E"
+solid = "#F59E0B"
+on_solid = "#1C1404"
+
+[dark.status.danger]
+bg = "#450A0A"
+fg = "#FCA5A5"
+border = "#991B1B"
+solid = "#EF4444"
+on_solid = "#FAFAFA"
+
+[dark.accent]
+default = "#FAFAFA"
+soft = "#27272A"
+hover = "#3F3F46"
+ink = "#18181B"
+
+[dark.chart]
+"1" = "#60A5FA"
+"2" = "#34D399"
+"3" = "#FBBF24"
+"4" = "#F87171"
+"5" = "#A78BFA"
+
+[dark.sidebar]
+bg = "#09090B"
+fg = "#FAFAFA"
+primary = "#FAFAFA"
+primary_fg = "#18181B"
+accent = "#27272A"
+accent_fg = "#FAFAFA"
+border = "#27272A"
+ring = "#D4D4D8"
+
+[dark.syntax]
+bg = "#09090B"
+line_number = "#52525B"
+keyword = "#C084FC"
+string = "#4ADE80"
+comment = "#71717A"
+diff_add = "#22C55E"
+diff_del = "#F87171"
+
+[dark.effect]
+accent_halo = "rgba(250, 250, 250, 0.12)"
+accent_soft = "rgba(250, 250, 250, 0.08)"
+focus_ring = "rgba(212, 212, 216, 0.4)"
+scrim = "rgba(0, 0, 0, 0.6)"
+inverse_muted = "rgba(9, 9, 11, 0.72)"
+spinner_track = "rgba(250, 250, 250, 0.18)"
+spinner_inverse = "rgba(24, 24, 27, 0.24)"
+ink_soft = "rgba(250, 250, 250, 0.08)"
+
+[dark.chat]
+user_bubble_bg = "#FAFAFA"
+user_bubble_fg = "#18181B"
+assistant_surface = "#09090B"
+reasoning_bg = "#18181B"
+tool_card_bg = "#18181B"
+status_running = "#60A5FA"
+status_done = "#4ADE80"
+status_error = "#F87171"
+
+[dark.elevation]
+"0" = "0 0 0 0 rgba(0, 0, 0, 0)"
+"1" = "0 1px 2px 0 rgba(0, 0, 0, 0.3)"
+"2" = "0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 4px 12px 0 rgba(0, 0, 0, 0.4)"
+"3" = "0 2px 4px 0 rgba(0, 0, 0, 0.35), 0 12px 32px 0 rgba(0, 0, 0, 0.5)"
+
+[dark.shadow]
+whisper = "0 1px 2px 0 rgba(0, 0, 0, 0.3)"
+dialog = "0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 4px 12px 0 rgba(0, 0, 0, 0.4)"
+focus_halo = "0 0 0 3px rgba(212, 212, 216, 0.35)"
+toast = "0 2px 4px 0 rgba(0, 0, 0, 0.35), 0 12px 32px 0 rgba(0, 0, 0, 0.5)"
+tooltip = "0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 4px 12px 0 rgba(0, 0, 0, 0.4)"
+float = "0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 4px 12px 0 rgba(0, 0, 0, 0.4)"

@@ -274,7 +274,10 @@ pub(crate) fn render_tab_list(node: &Node) -> String {
         .enumerate()
         .map(|(index, child)| {
             if child.role == Role::Tab {
-                render_tab_with_tabindex(child, if index == active { 0 } else { -1 })
+                crate::style::apply_node_style(
+                    child,
+                    render_tab_with_tabindex(child, if index == active { 0 } else { -1 }),
+                )
             } else {
                 render_component(child)
             }

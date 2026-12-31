@@ -80,7 +80,7 @@ fn render_tree_node_at(node: &Node, level: u32, first: &mut bool) -> String {
             escape_html(free_text)
         )
     };
-    format!(
+    let item = format!(
         r#"<li class="trel-tree-item{disabled_class}" role="treeitem" id="{dom_id}" tabindex="{tabindex}" aria-level="{level}"{action_attr} data-node="{id}" data-trel-tree-item{aria_disabled}{expanded_attr}><span class="trel-tree-label">{label}</span>{desc}{children}</li>"#,
         dom_id = dom_id(node),
         id = escape_html(&node.id),
@@ -88,7 +88,8 @@ fn render_tree_node_at(node: &Node, level: u32, first: &mut bool) -> String {
         action_attr = action_attr,
         disabled_class = disabled_class,
         aria_disabled = aria_disabled(node)
-    )
+    );
+    crate::style::apply_node_style(node, item)
 }
 
 pub(crate) fn render_tree_view(node: &Node) -> String {
@@ -135,12 +136,12 @@ pub(crate) fn render_stepper(node: &Node) -> String {
         } else {
             format!("{}", index + 1)
         };
-        let _ = write!(
-            items,
+        let item = format!(
             r#"<li class="trel-step{state}" data-node="{}"><span class="trel-step-marker" aria-hidden="true">{marker}</span><span class="trel-step-text"><span class="trel-step-title">{}</span>{desc}</span></li>"#,
             escape_html(&child.id),
             escape_html(&child.label)
         );
+        items.push_str(&crate::style::apply_node_style(child, item));
     }
     format!(
         r#"<ol class="trel-stepper"{aria} data-node="{id}">{items}</ol>"#,
@@ -199,13 +200,14 @@ pub(crate) fn render_nav_item(child: &Node) -> String {
             )
         })
         .unwrap_or_default();
-    format!(
+    let item = format!(
         r#"<button class="{class}" type="button"{action_attr} data-node="{id}"{current}{disabled}>{icon}<span>{label}</span></button>"#,
         id = escape_html(&child.id),
         action_attr = declared_action_attr(child, Action::Click),
         disabled = control_disabled(child),
         label = escape_html(&child.label)
-    )
+    );
+    crate::style::apply_node_style(child, item)
 }
 
 pub(crate) fn render_navigation_bar(node: &Node, vertical: bool) -> String {

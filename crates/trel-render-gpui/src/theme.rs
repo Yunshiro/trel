@@ -10,7 +10,8 @@
 use std::time::Duration;
 
 use gpui::{px, BoxShadow, Hsla, Rgba};
-use trel_theme::Theme;
+use trel_core::Node;
+use trel_theme::{CompiledStyle, StyleResolver, Theme, ThemeScheme};
 
 use crate::text::{FontStack, Fonts, Typography};
 
@@ -677,16 +678,19 @@ pub struct ResolvedTheme {
     pub motion: Motion,
     /// Non-fatal parse problems found while mapping custom token values.
     pub warnings: Vec<String>,
+    /// Source token theme used to resolve [`NodeStyle`](trel_core::NodeStyle)
+    /// layers (`StyleResolver`) for each rendered node.
+    pub source: Theme,
 }
 
 impl ResolvedTheme {
-    /// Resolves `theme` for `scheme`, falling back to the built-in token set
-    /// for any token whose value cannot be parsed natively.
+    /// Resolves `theme` for `scheme`, falling back to the built-in
+    /// `shadcn-zinc` token set for any token whose value cannot be parsed
+    /// natively.
     pub fn new(theme: &Theme, scheme: ColorScheme) -> Self {
-        let builtin = match scheme {
-            ColorScheme::Light => Theme::light(),
-            ColorScheme::Dark => Theme::dark(),
-        };
+        // Missing/unparsable tokens fall back to the shadcn/ui Zinc baseline
+        // regardless of scheme; `shadcn-zinc` carries paired dark values.
+        let builtin = Theme::shadcn_zinc();
         let mut warnings = Vec::new();
         let colors = {
             let mut c = |var: &str| color_token(theme, &builtin, scheme, var, &mut warnings);
@@ -1100,17 +1104,35 @@ impl ResolvedTheme {
             shadows,
             motion,
             warnings,
+            source: theme.clone(),
         }
     }
 
-    /// Built-in Geist Light tokens.
-    pub fn light() -> Self {
-        Self::new(&Theme::light(), ColorScheme::Light)
+    /// The style resolver configured for this resolved theme's scheme.
+    pub fn style_resolver(&self) -> StyleResolver<'_> {
+        StyleResolver::new(
+            &self.source,
+            match self.scheme {
+                ColorScheme::Light => ThemeScheme::Light,
+                ColorScheme::Dark => ThemeScheme::Dark,
+            },
+        )
     }
 
-    /// Built-in Geist Dark tokens.
+    /// Resolves a node's `NodeStyle` layers (role default < variant/size <
+    /// explicit style < active states) against this theme and scheme.
+    pub fn resolve_style(&self, node: &Node) -> CompiledStyle {
+        self.style_resolver().resolve_node(node)
+    }
+
+    /// Built-in shadcn/ui Zinc Light tokens (the default UI baseline).
+    pub fn light() -> Self {
+        Self::new(&Theme::shadcn_zinc(), ColorScheme::Light)
+    }
+
+    /// Built-in shadcn/ui Zinc Dark tokens (the default UI baseline).
     pub fn dark() -> Self {
-        Self::new(&Theme::dark(), ColorScheme::Dark)
+        Self::new(&Theme::shadcn_zinc(), ColorScheme::Dark)
     }
 }
 
@@ -1398,16 +1420,16 @@ mod tests {
     }
 
     #[test]
-    fn builtin_light_theme_maps_all_tokens() {
+    fn builtin_light_theme_maps_shadcn_zinc_tokens() {
         let theme = ResolvedTheme::light();
         assert_eq!(theme.scheme, ColorScheme::Light);
         assert!(theme.warnings.is_empty(), "{:?}", theme.warnings);
         assert_eq!(theme.colors.canvas, Color::parse("#FFFFFF").unwrap());
-        assert_eq!(theme.colors.ink, Color::parse("#171717").unwrap());
-        assert_eq!(theme.colors.accent_dot, Color::parse("#0070F3").unwrap());
+        assert_eq!(theme.colors.ink, Color::parse("#09090B").unwrap());
+        assert_eq!(theme.colors.accent_dot, Color::parse("#18181B").unwrap());
         approx(theme.radii.sm, 6.0);
         approx(theme.radii.md, 8.0);
-        approx(theme.radii.lg, 12.0);
+        approx(theme.radii.lg, 10.0);
         approx(theme.spacing.xxs, 2.0);
         approx(theme.spacing.sm, 8.0);
         approx(theme.spacing.xxxl, 48.0);
@@ -1421,14 +1443,46 @@ mod tests {
     }
 
     #[test]
-    fn builtin_dark_theme_uses_dark_colors() {
+    fn builtin_dark_theme_uses_shadcn_zinc_dark_colors() {
         let theme = ResolvedTheme::dark();
         assert_eq!(theme.scheme, ColorScheme::Dark);
         assert!(theme.warnings.is_empty(), "{:?}", theme.warnings);
-        assert_eq!(theme.colors.canvas, Color::parse("#0A0A0A").unwrap());
-        assert_eq!(theme.colors.ink, Color::parse("#EDEDED").unwrap());
-        assert_eq!(theme.colors.btn_bg, Color::parse("#EDEDED").unwrap());
-        assert_eq!(theme.colors.accent_dot, Color::parse("#3B9EFF").unwrap());
+        assert_eq!(theme.colors.canvas, Color::parse("#09090B").unwrap());
+        assert_eq!(theme.colors.ink, Color::parse("#FAFAFA").unwrap());
+        assert_eq!(theme.colors.btn_bg, Color::parse("#FAFAFA").unwrap());
+        assert_eq!(theme.colors.accent_dot, Color::parse("#FAFAFA").unwrap());
+    }
+
+    #[test]
+    fn legacy_geist_light_and_dark_themes_still_resolve() {
+        let light = ResolvedTheme::new(&Theme::light(), ColorScheme::Light);
+        assert_eq!(light.colors.canvas, Color::parse("#FFFFFF").unwrap());
+        assert_eq!(light.colors.ink, Color::parse("#171717").unwrap());
+        assert_eq!(light.colors.accent_dot, Color::parse("#0070F3").unwrap());
+        approx(light.radii.lg, 12.0);
+
+        let dark = ResolvedTheme::new(&Theme::dark(), ColorScheme::Dark);
+        assert_eq!(dark.colors.canvas, Color::parse("#0A0A0A").unwrap());
+        assert_eq!(dark.colors.ink, Color::parse("#EDEDED").unwrap());
+        assert_eq!(dark.colors.btn_bg, Color::parse("#EDEDED").unwrap());
+        assert_eq!(dark.colors.accent_dot, Color::parse("#3B9EFF").unwrap());
+    }
+
+    #[test]
+    fn render_options_default_to_shadcn_zinc_and_missing_tokens_fall_back_to_it() {
+        let options = crate::view::RenderOptions::default();
+        assert_eq!(options.theme, Theme::shadcn_zinc());
+        let resolved = options.resolved_theme();
+        assert_eq!(resolved.colors.ink, Color::parse("#09090B").unwrap());
+
+        // A partial theme with a missing token uses the shadcn-zinc builtin.
+        let partial = Theme::overrides_from_toml("[color]\ncanvas = \"#FEFEFE\"\n")
+            .expect("partial theme extends light");
+        let resolved = ResolvedTheme::new(&partial, ColorScheme::Light);
+        assert_eq!(resolved.colors.canvas, Color::parse("#FEFEFE").unwrap());
+        assert_eq!(resolved.colors.ink, Color::parse("#171717").unwrap());
+        let sparse = Theme::shadcn_zinc();
+        assert!(sparse.has_token("surface.raised"));
     }
 
     #[test]
@@ -1479,7 +1533,7 @@ scrim = "rgba(1, 2, 3, 0.75)"
         let resolved = ResolvedTheme::new(&theme, ColorScheme::Light);
         assert_eq!(
             resolved.colors.accent_halo,
-            Color::parse("rgba(0, 112, 243, 0.12)").unwrap()
+            Color::parse("rgba(24, 24, 27, 0.12)").unwrap()
         );
         assert_eq!(
             resolved.colors.scrim,

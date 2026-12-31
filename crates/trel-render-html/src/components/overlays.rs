@@ -76,15 +76,18 @@ pub(crate) fn render_dialog(node: &Node) -> String {
         match child.role {
             Role::Button => {
                 if is_primary(child) {
-                    primary.push(render_button(child, false));
+                    primary.push(render_component(child));
                 } else {
-                    secondary.push(render_button(child, false));
+                    secondary.push(render_component(child));
                 }
             }
-            Role::TextInput => fields.push_str(&render_text_field(child)),
-            Role::Textarea => fields.push_str(&render_textarea_field(child)),
-            Role::Combobox => fields.push_str(&render_dialog_select(child)),
-            Role::Checkbox | Role::Switch => fields.push_str(&render_dialog_checkbox(child)),
+            Role::TextInput => fields.push_str(&render_component(child)),
+            Role::Textarea => fields.push_str(&render_component(child)),
+            Role::Combobox => fields.push_str(&render_component(child)),
+            Role::Checkbox | Role::Switch => fields.push_str(&crate::style::apply_node_style(
+                child,
+                render_dialog_checkbox(child),
+            )),
             Role::Heading => {}
             _ => fields.push_str(&render_component(child)),
         }
@@ -150,14 +153,14 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
                 } else {
                     "-1"
                 };
-                let _ = write!(
-                    items,
+                let item = format!(
                     r#"<button class="trel-menu-item" type="button" role="menuitem" tabindex="{tabindex}"{action_attr} data-node="{}"{}><span>{}</span>{meta}</button>"#,
                     escape_html(&child.id),
                     control_disabled(child),
                     escape_html(&child.label),
                     action_attr = declared_action_attr(child, Action::Click)
                 );
+                items.push_str(&crate::style::apply_node_style(child, item));
             }
             Role::ListItem => {
                 let meta_props = child.compile_props();
@@ -170,11 +173,11 @@ pub(crate) fn render_popup_menu(node: &Node) -> String {
                         escape_html(meta_text)
                     )
                 };
-                let _ = write!(
-                    items,
+                let item = format!(
                     r#"<div class="trel-menu-item trel-menu-item--static" role="menuitem"><span>{}</span>{meta}</div>"#,
                     escape_html(&child.label)
                 );
+                items.push_str(&crate::style::apply_node_style(child, item));
             }
             _ => items.push_str(&render_component(child)),
         }
@@ -308,8 +311,7 @@ pub(crate) fn render_command_palette(node: &Node) -> String {
                     escape_html(meta_text)
                 )
             };
-            let _ = write!(
-                list,
+            let item = format!(
                 r#"<button class="trel-menu-item" id="{item_id}" type="button" role="menuitem" tabindex="-1" data-trel-command-item data-node="{}"{action_attr}{}><span>{}</span>{meta}</button>"#,
                 escape_html(&child.id),
                 control_disabled(child),
@@ -317,6 +319,7 @@ pub(crate) fn render_command_palette(node: &Node) -> String {
                 item_id = dom_id(child),
                 action_attr = declared_action_attr(child, Action::Click)
             );
+            list.push_str(&crate::style::apply_node_style(child, item));
         } else {
             list.push_str(&render_component(child));
         }

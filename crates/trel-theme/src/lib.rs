@@ -29,10 +29,11 @@ use std::fmt;
 use std::path::Path;
 
 pub use style::{
-    validate_node_style, validate_style, validate_tree_style, CompiledBackground, CompiledBorder,
-    CompiledFontSize, CompiledGradientStop, CompiledRadius, CompiledStyle, CompiledTextStyle,
-    ResolvedColor, ResolvedDimension, ResolvedShadow, StyleCache, StyleCacheKey, StyleResolver,
-    ThemeScheme,
+    role_default_style, shadcn_component_role, size_style, validate_node_style, validate_style,
+    validate_tree_style, variant_style, CompiledBackground, CompiledBorder, CompiledFontSize,
+    CompiledGradientStop, CompiledRadius, CompiledStyle, CompiledTextStyle, ResolvedColor,
+    ResolvedDimension, ResolvedShadow, StyleCache, StyleCacheKey, StyleResolver, ThemeScheme,
+    SHADCN_COMPONENTS,
 };
 
 /// Human-readable name of the active design language.
@@ -200,6 +201,16 @@ status_running = "#2563EB"
 status_done = "#16A34A"
 status_error = "#DC2626"
 
+[effect]
+accent_halo = "rgba(24, 24, 27, 0.12)"
+accent_soft = "rgba(24, 24, 27, 0.08)"
+focus_ring = "rgba(161, 161, 170, 0.5)"
+scrim = "rgba(0, 0, 0, 0.5)"
+inverse_muted = "rgba(250, 250, 250, 0.72)"
+spinner_track = "rgba(24, 24, 27, 0.16)"
+spinner_inverse = "rgba(255, 255, 255, 0.24)"
+ink_soft = "rgba(24, 24, 27, 0.06)"
+
 [elevation]
 "0" = "0 0 0 0 rgba(0, 0, 0, 0)"
 "1" = "0 1px 2px 0 rgba(0, 0, 0, 0.05)"
@@ -318,6 +329,16 @@ string = "#4ADE80"
 comment = "#71717A"
 diff_add = "#22C55E"
 diff_del = "#F87171"
+
+[dark.effect]
+accent_halo = "rgba(250, 250, 250, 0.12)"
+accent_soft = "rgba(250, 250, 250, 0.08)"
+focus_ring = "rgba(212, 212, 216, 0.4)"
+scrim = "rgba(0, 0, 0, 0.6)"
+inverse_muted = "rgba(9, 9, 11, 0.72)"
+spinner_track = "rgba(250, 250, 250, 0.18)"
+spinner_inverse = "rgba(24, 24, 27, 0.24)"
+ink_soft = "rgba(250, 250, 250, 0.08)"
 
 [dark.chat]
 user_bubble_bg = "#FAFAFA"
@@ -2233,6 +2254,20 @@ impl Theme {
         Self::from_toml(SHADCN_ZINC_TOML).expect("built-in shadcn-zinc theme TOML must be valid")
     }
 
+    /// The default UI theme: shadcn/ui New York + Zinc.
+    ///
+    /// This is the theme new Trel applications and previews should use. It is
+    /// equivalent to [`Theme::shadcn_zinc`] and keeps the legacy [`Theme::light`]
+    /// and [`Theme::dark`] Geist APIs available separately.
+    pub fn shadcn_default() -> Self {
+        Self::shadcn_zinc()
+    }
+
+    /// Alias for [`Theme::shadcn_default`], the preferred default UI theme.
+    pub fn default_ui() -> Self {
+        Self::shadcn_zinc()
+    }
+
     /// Resolves a token reference by semantic name (`surface.raised`), legacy flat
     /// color key (`canvas`), or CSS variable (`--bg-canvas`).
     pub fn resolve_token(&self, name: &str, dark: bool) -> Option<&str> {
@@ -3319,10 +3354,10 @@ mod tests {
     }
 
     #[test]
-    fn examples_tokens_align_with_builtin_light() {
+    fn examples_tokens_align_with_builtin_shadcn_zinc() {
         let theme = Theme::from_toml(EXAMPLE_TOKENS).expect("example tokens.toml must load");
-        assert_eq!(theme, Theme::light());
-        assert_eq!(theme.css_variables(), css_variables());
+        assert_eq!(theme, Theme::shadcn_zinc());
+        assert_eq!(theme.css_variables(), Theme::shadcn_zinc().css_variables());
     }
 
     #[test]

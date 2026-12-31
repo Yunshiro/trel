@@ -32,7 +32,8 @@ pub struct RenderOptions {
     pub width: f32,
     /// Initial window height in logical pixels.
     pub height: f32,
-    /// Source theme parsed from TOML or built in.
+    /// Source theme parsed from TOML or built in. Defaults to the built-in
+    /// shadcn/ui Zinc theme (`Theme::shadcn_zinc`).
     pub theme: Theme,
     /// Selects the light or dark token set from `theme`.
     pub color_scheme: ColorScheme,
@@ -97,7 +98,7 @@ impl Default for RenderOptions {
             title: None,
             width: 960.0,
             height: 640.0,
-            theme: Theme::light(),
+            theme: Theme::shadcn_zinc(),
             color_scheme: ColorScheme::Light,
             on_action: None,
             on_text_change: None,

@@ -7,9 +7,12 @@ pub(crate) fn render_toolbar(node: &Node) -> String {
     let mut right = Vec::new();
     for child in &node.children {
         match child.role {
-            Role::Button => left.push(render_button(child, false)),
-            Role::Combobox => right.push(render_select_inline(child)),
-            _ => left.push(render_generic(child)),
+            Role::Button => left.push(render_component(child)),
+            Role::Combobox => right.push(crate::style::apply_node_style(
+                child,
+                render_select_inline(child),
+            )),
+            _ => left.push(crate::style::apply_node_style(child, render_generic(child))),
         }
     }
     format!(

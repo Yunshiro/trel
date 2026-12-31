@@ -6,6 +6,10 @@ use trel_core::{Action, Node, Role};
 use crate::components::render::{
     preferred_action, render_children, render_node, styled_text, ActionEvent, RenderContext,
 };
+use crate::components::style::{
+    apply_style, apply_text_style, background_color, border_color, border_width, foreground_color,
+    uniform_radius,
+};
 use crate::icons;
 use crate::layout;
 use crate::text::TypeScale;
@@ -238,6 +242,7 @@ pub(crate) fn render_code_viewer(node: &Node, ctx: &RenderContext<'_>) -> AnyEle
 pub(crate) fn render_column_header(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.compile_props();
+    let compiled = theme.resolve_style(node);
     if tokens.has_flag("hidden") {
         return div().into_any_element();
     }
@@ -249,8 +254,8 @@ pub(crate) fn render_column_header(node: &Node, ctx: &RenderContext<'_>) -> AnyE
         .gap(px(4.0))
         .px(px(theme.spacing.sm))
         .py(px(6.0))
-        .border_b_1()
-        .border_color(theme.colors.hairline.to_hsla());
+        .border_b(px(border_width(&compiled, 1.0)))
+        .border_color(border_color(&compiled, theme.colors.hairline).to_hsla());
     cell = match width {
         Some(width) => cell.w(px(width)).flex_shrink_0(),
         None => cell.flex_1(),
@@ -263,11 +268,14 @@ pub(crate) fn render_column_header(node: &Node, ctx: &RenderContext<'_>) -> AnyE
     {
         label.push_str(if sort == "asc" { " ↑" } else { " ↓" });
     }
-    cell = cell.child(styled_text(
-        div().child(SharedString::from(label)),
-        theme,
-        TypeScale::Label,
-        theme.colors.ink,
+    cell = cell.child(apply_text_style(
+        styled_text(
+            div().child(SharedString::from(label)),
+            theme,
+            TypeScale::Label,
+            foreground_color(&compiled, theme.colors.ink),
+        ),
+        &compiled,
     ));
     if !node.children.is_empty() {
         cell = cell.child(
@@ -278,7 +286,10 @@ pub(crate) fn render_column_header(node: &Node, ctx: &RenderContext<'_>) -> AnyE
                 .children(render_children(node, ctx)),
         );
     }
-    let stateful = cell.id(node.id.clone()).bg(theme.colors.subtle.to_gpui());
+    let cell = apply_style(cell, &compiled);
+    let stateful = cell.id(node.id.clone()).bg(background_color(&compiled)
+        .unwrap_or(theme.colors.subtle)
+        .to_gpui());
     let stateful = attach_click_any(stateful, node, ctx, &[Action::Click, Action::Select]);
     stateful.into_any_element()
 }
@@ -312,6 +323,7 @@ fn attach_click_any(
 
 pub(crate) fn render_cell(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let text = node
         .value
         .clone()
@@ -330,9 +342,11 @@ pub(crate) fn render_cell(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .min_w(px(24.0))
         .px(px(theme.spacing.sm))
         .py(px(6.0))
-        .border_b_1()
-        .border_color(theme.colors.hairline.to_hsla());
-    if node.state.selected {
+        .border_b(px(border_width(&compiled, 1.0)))
+        .border_color(border_color(&compiled, theme.colors.hairline).to_hsla());
+    if let Some(bg) = background_color(&compiled) {
+        cell = cell.bg(bg.to_gpui());
+    } else if node.state.selected {
         cell = cell.bg(theme.colors.accent_soft.to_gpui());
     }
     let display = if text.is_empty() && mono {
@@ -340,15 +354,18 @@ pub(crate) fn render_cell(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     } else {
         text
     };
-    cell = cell.child(styled_text(
-        div().truncate().child(SharedString::from(display)),
-        theme,
-        if mono {
-            TypeScale::Mono
-        } else {
-            TypeScale::Small
-        },
-        theme.colors.ink,
+    cell = cell.child(apply_text_style(
+        styled_text(
+            div().truncate().child(SharedString::from(display)),
+            theme,
+            if mono {
+                TypeScale::Mono
+            } else {
+                TypeScale::Small
+            },
+            foreground_color(&compiled, theme.colors.ink),
+        ),
+        &compiled,
     ));
     if !node.children.is_empty() {
         cell = cell.child(
@@ -359,6 +376,7 @@ pub(crate) fn render_cell(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .children(render_children(node, ctx)),
         );
     }
+    let cell = apply_style(cell, &compiled);
     attach_click_any(
         cell.id(node.id.clone()),
         node,
@@ -395,6 +413,7 @@ pub(crate) fn slice_table_rows<'a>(node: &Node, rows: Vec<&'a Node>) -> Vec<&'a 
 
 pub(crate) fn render_table(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let (headers, rows) = table_parts(node);
     let rows = slice_table_rows(node, rows);
     let tokens = node.compile_props();
@@ -402,10 +421,12 @@ pub(crate) fn render_table(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .flex()
         .flex_col()
         .w_full()
-        .rounded(px(theme.radii.md))
-        .border_1()
-        .border_color(theme.colors.hairline.to_hsla())
-        .bg(theme.colors.canvas.to_gpui())
+        .rounded(px(uniform_radius(&compiled, theme.radii.md)))
+        .border(px(border_width(&compiled, 1.0)))
+        .border_color(border_color(&compiled, theme.colors.hairline).to_hsla())
+        .bg(background_color(&compiled)
+            .unwrap_or(theme.colors.canvas)
+            .to_gpui())
         .overflow_hidden();
     if !headers.is_empty() {
         let header_nodes: Vec<AnyElement> = headers
@@ -456,7 +477,7 @@ pub(crate) fn render_table(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
             }
         }
     }
-    table.into_any_element()
+    apply_style(table, &compiled).into_any_element()
 }
 
 pub(crate) fn slider_parts(node: &Node) -> (f32, f32, f32, f32, String) {

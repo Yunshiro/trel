@@ -642,40 +642,371 @@ pub fn validate_tree_style(tree: &trel_core::SemanticTree, theme: &Theme) -> Vec
 
 // ---- Role defaults, variants and sizes -------------------------------------------------
 
-fn role_default_style(role: trel_core::Role) -> NodeStyle {
+fn token(name: &str) -> ColorRef {
+    ColorRef::token(name)
+}
+
+fn clear_color() -> ColorRef {
+    ColorRef::hex("#00000000")
+}
+
+fn px(value: f32) -> Dimension {
+    Dimension::px(value)
+}
+
+fn edges(x: f32, y: f32) -> Edges<Dimension> {
+    Edges::xy(px(x), px(y))
+}
+
+fn all_edges(value: f32) -> Edges<Dimension> {
+    Edges::all(px(value))
+}
+
+fn border(name: &str) -> Border {
+    Border::all(1.0, token(name))
+}
+
+fn transparent_border() -> Border {
+    Border::all(1.0, clear_color())
+}
+
+fn no_border() -> Border {
+    Border::all(0.0, clear_color())
+}
+
+fn dashed_border(name: &str) -> Border {
+    Border {
+        width: Some(1.0),
+        color: Some(token(name)),
+        style: Some(BorderStyle::Dashed),
+        sides: None,
+    }
+}
+
+fn sides(top: bool, right: bool, bottom: bool, left: bool) -> BorderSides {
+    BorderSides {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}
+
+fn border_side(name: &str, width: f32, edge_sides: BorderSides) -> Border {
+    Border {
+        width: Some(width),
+        color: Some(token(name)),
+        style: None,
+        sides: Some(edge_sides),
+    }
+}
+
+fn bottom_border(name: &str) -> Border {
+    border_side(name, 1.0, sides(false, false, true, false))
+}
+
+fn right_border(name: &str) -> Border {
+    border_side(name, 1.0, sides(false, true, false, false))
+}
+
+fn left_border(name: &str) -> Border {
+    border_side(name, 1.0, sides(false, false, false, true))
+}
+
+fn radius_tok(name: &str) -> Radius {
+    Radius::Token(format!("radius.{name}"))
+}
+
+fn shadow_tok(name: &str) -> ShadowRef {
+    ShadowRef::Token(format!("shadow.{name}"))
+}
+
+fn body_text(size: &str, weight: u16, line_height: f32) -> TextStyle {
+    TextStyle {
+        font_family: Some("body".into()),
+        font_size: Some(FontSize::Scale(size.into())),
+        font_weight: Some(weight),
+        line_height: Some(LineHeight::Multiple(line_height)),
+        ..TextStyle::default()
+    }
+}
+
+fn mono_text(size: &str, weight: u16, line_height: f32) -> TextStyle {
+    TextStyle {
+        font_family: Some("mono".into()),
+        font_size: Some(FontSize::Scale(size.into())),
+        font_weight: Some(weight),
+        line_height: Some(LineHeight::Multiple(line_height)),
+        ..TextStyle::default()
+    }
+}
+
+fn focus_style() -> NodeStyle {
+    NodeStyle::new()
+        .border(border("border.focus"))
+        .shadow(shadow_tok("focus_halo"))
+}
+
+fn disabled_style() -> NodeStyle {
+    NodeStyle::new().opacity(0.5)
+}
+
+fn input_style() -> NodeStyle {
+    NodeStyle::new()
+        .background(token("surface.canvas"))
+        .foreground(token("text.primary"))
+        .border(border("border.default"))
+        .radius(radius_tok("md"))
+        .padding(edges(12.0, 4.0))
+        .gap(px(8.0))
+        .with_height(px(36.0))
+        .cursor(Cursor::Text)
+        .text(body_text("sm", 400, 1.4))
+        .state(
+            StyleState::Hover,
+            NodeStyle::new().border(border("border.strong")),
+        )
+        .state(StyleState::Focused, focus_style())
+        .state(
+            StyleState::Invalid,
+            NodeStyle::new().border(border("status.danger.solid")),
+        )
+        .state(StyleState::Disabled, disabled_style())
+}
+
+fn select_style() -> NodeStyle {
+    input_style()
+        .justify(Justify::SpaceBetween)
+        .align(Align::Center)
+        .cursor(Cursor::Pointer)
+}
+
+fn textarea_style() -> NodeStyle {
+    NodeStyle::new()
+        .background(token("surface.canvas"))
+        .foreground(token("text.primary"))
+        .border(border("border.default"))
+        .radius(radius_tok("md"))
+        .padding(edges(12.0, 8.0))
+        .gap(px(8.0))
+        .min_height(px(64.0))
+        .cursor(Cursor::Text)
+        .text(body_text("sm", 400, 1.5))
+        .state(
+            StyleState::Hover,
+            NodeStyle::new().border(border("border.strong")),
+        )
+        .state(StyleState::Focused, focus_style())
+        .state(
+            StyleState::Invalid,
+            NodeStyle::new().border(border("status.danger.solid")),
+        )
+        .state(StyleState::Disabled, disabled_style())
+}
+
+fn button_style(icon_only: bool) -> NodeStyle {
+    let style = NodeStyle::new()
+        .background(token("accent.default"))
+        .foreground(token("accent.ink"))
+        .border(transparent_border())
+        .radius(radius_tok("md"))
+        .with_height(px(36.0))
+        .padding(edges(16.0, 8.0))
+        .gap(px(8.0))
+        .justify(Justify::Center)
+        .align(Align::Center)
+        .cursor(Cursor::Pointer)
+        .text(body_text("sm", 500, 1.25))
+        .state(
+            StyleState::Hover,
+            NodeStyle::new().background(token("accent.hover")),
+        )
+        .state(
+            StyleState::Pressed,
+            NodeStyle::new()
+                .background(token("accent.hover"))
+                .opacity(0.9),
+        )
+        .state(StyleState::Focused, focus_style())
+        .state(StyleState::Disabled, disabled_style())
+        .state(
+            StyleState::Invalid,
+            NodeStyle::new().border(border("status.danger.solid")),
+        );
+    if icon_only {
+        style.with_width(px(36.0)).padding(all_edges(0.0))
+    } else {
+        style
+    }
+}
+
+fn selection_control_style(radius: Radius) -> NodeStyle {
+    NodeStyle::new()
+        .background(token("surface.canvas"))
+        .foreground(token("accent.ink"))
+        .border(border("border.default"))
+        .radius(radius)
+        .with_width(px(16.0))
+        .with_height(px(16.0))
+        .padding(all_edges(0.0))
+        .gap(px(0.0))
+        .cursor(Cursor::Pointer)
+        .state(
+            StyleState::Hover,
+            NodeStyle::new().border(border("border.strong")),
+        )
+        .state(StyleState::Focused, focus_style())
+        .state(
+            StyleState::Selected,
+            NodeStyle::new()
+                .background(token("accent.default"))
+                .foreground(token("accent.ink"))
+                .border(border("accent.default")),
+        )
+        .state(
+            StyleState::Invalid,
+            NodeStyle::new().border(border("status.danger.solid")),
+        )
+        .state(StyleState::Disabled, disabled_style())
+}
+
+fn badge_style() -> NodeStyle {
+    NodeStyle::new()
+        .background(token("accent.default"))
+        .foreground(token("accent.ink"))
+        .border(transparent_border())
+        .radius(radius_tok("md"))
+        .padding(edges(8.0, 2.0))
+        .gap(px(4.0))
+        .text(body_text("xs", 500, 1.3))
+}
+
+fn chip_style() -> NodeStyle {
+    NodeStyle::new()
+        .background(token("surface.subtle"))
+        .foreground(token("text.primary"))
+        .border(border("border.default"))
+        .radius(Radius::Uniform(999.0))
+        .padding(edges(8.0, 2.0))
+        .gap(px(4.0))
+        .text(body_text("xs", 500, 1.3))
+        .state(
+            StyleState::Hover,
+            NodeStyle::new().background(token("surface.hover")),
+        )
+        .state(
+            StyleState::Selected,
+            NodeStyle::new()
+                .background(token("accent.default"))
+                .foreground(token("accent.ink"))
+                .border(border("accent.default")),
+        )
+        .state(StyleState::Disabled, disabled_style())
+}
+
+fn card_style() -> NodeStyle {
+    NodeStyle::new()
+        .background(token("surface.raised"))
+        .foreground(token("text.primary"))
+        .border(border("border.default"))
+        .radius(radius_tok("xl"))
+        .padding(all_edges(24.0))
+        .gap(px(24.0))
+        .shadow(ShadowRef::Elevation(1))
+        .text(body_text("sm", 400, 1.5))
+}
+
+fn alert_style() -> NodeStyle {
+    NodeStyle::new()
+        .background(token("surface.raised"))
+        .foreground(token("text.primary"))
+        .border(border("border.default"))
+        .radius(radius_tok("lg"))
+        .padding(edges(16.0, 12.0))
+        .gap(px(12.0))
+        .text(body_text("sm", 400, 1.5))
+}
+
+fn tooltip_style() -> NodeStyle {
+    NodeStyle::new()
+        .background(token("accent.default"))
+        .foreground(token("accent.ink"))
+        .border(no_border())
+        .radius(radius_tok("md"))
+        .padding(edges(12.0, 6.0))
+        .gap(px(4.0))
+        .shadow(shadow_tok("tooltip"))
+        .text(body_text("xs", 500, 1.35))
+}
+
+fn overlay_style(radius: &str, padding: f32, gap: f32, shadow: ShadowRef) -> NodeStyle {
+    NodeStyle::new()
+        .background(token("surface.overlay"))
+        .foreground(token("text.primary"))
+        .border(border("border.default"))
+        .radius(radius_tok(radius))
+        .padding(all_edges(padding))
+        .gap(px(gap))
+        .shadow(shadow)
+        .text(body_text("sm", 400, 1.5))
+}
+
+fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
     use trel_core::Role::*;
     match role {
-        Button | IconButton => NodeStyle::new()
-            .background(ColorRef::token("accent.default"))
-            .foreground(ColorRef::token("accent.ink"))
-            .border(Border::all(1.0, ColorRef::token("border.default")))
-            .radius(Radius::Token("radius.md".into()))
-            .padding(Edges::xy(Dimension::px(16.0), Dimension::px(8.0)))
-            .gap(Dimension::px(8.0))
-            .with_height(Dimension::px(36.0))
-            .state(
-                StyleState::Hover,
-                NodeStyle::new().background(ColorRef::token("accent.hover")),
-            )
-            .state(
-                StyleState::Pressed,
-                NodeStyle::new().background(ColorRef::token("accent.hover")),
-            )
-            .state(
-                StyleState::Focused,
-                NodeStyle::new().border(Border::all(1.0, ColorRef::token("border.focus"))),
-            )
-            .state(StyleState::Disabled, NodeStyle::new().opacity(0.5)),
-        Card => NodeStyle::new()
-            .background(ColorRef::token("surface.raised"))
-            .foreground(ColorRef::token("text.primary"))
-            .border(Border::all(1.0, ColorRef::token("border.default")))
-            .radius(Radius::Token("radius.xl".into()))
-            .padding(Edges::all(Dimension::px(24.0)))
-            .gap(Dimension::px(24.0))
-            .shadow(ShadowRef::Elevation(1)),
+        Window | Screen => NodeStyle::new()
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .text(body_text("base", 400, 1.5)),
+        Scaffold => NodeStyle::new()
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .gap(px(0.0)),
+        Toolbar => NodeStyle::new()
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .border(bottom_border("border.default"))
+            .padding(edges(8.0, 4.0))
+            .gap(px(4.0))
+            .with_height(px(40.0))
+            .align(Align::Center)
+            .text(body_text("sm", 400, 1.4)),
+        AppBar => NodeStyle::new()
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .border(bottom_border("border.default"))
+            .padding(edges(16.0, 8.0))
+            .gap(px(12.0))
+            .with_height(px(56.0))
+            .align(Align::Center)
+            .text(body_text("sm", 500, 1.4)),
+        NavigationBar => NodeStyle::new()
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .border(bottom_border("border.default"))
+            .padding(edges(16.0, 8.0))
+            .gap(px(16.0))
+            .with_height(px(56.0))
+            .align(Align::Center)
+            .text(body_text("sm", 500, 1.4)),
+        NavigationDrawer => NodeStyle::new()
+            .background(token("sidebar.bg"))
+            .foreground(token("sidebar.fg"))
+            .border(right_border("sidebar.border"))
+            .with_width(px(256.0))
+            .padding(edges(12.0, 12.0))
+            .gap(px(4.0))
+            .text(body_text("sm", 400, 1.4)),
+        NavigationRail => NodeStyle::new()
+            .background(token("sidebar.bg"))
+            .foreground(token("sidebar.fg"))
+            .border(right_border("sidebar.border"))
+            .with_width(px(56.0))
+            .padding(edges(8.0, 12.0))
+            .gap(px(8.0))
+            .align(Align::Center),
         Heading => NodeStyle::new()
-            .foreground(ColorRef::token("text.primary"))
+            .foreground(token("text.primary"))
             .text(TextStyle {
                 font_family: Some("display".into()),
                 font_size: Some(FontSize::Scale("xl".into())),
@@ -683,207 +1014,1331 @@ fn role_default_style(role: trel_core::Role) -> NodeStyle {
                 line_height: Some(LineHeight::Multiple(1.3)),
                 ..TextStyle::default()
             }),
-        Text | Status | Banner | Tooltip | Tag => NodeStyle::new()
-            .foreground(ColorRef::token("text.primary"))
-            .text(TextStyle {
-                font_family: Some("body".into()),
-                font_size: Some(FontSize::Scale("base".into())),
-                font_weight: Some(400),
-                line_height: Some(LineHeight::Multiple(1.5)),
-                ..TextStyle::default()
-            }),
-        TextInput | Textarea | Search | NumberInput | MaskedInput | OtpInput | TagInput => {
-            NodeStyle::new()
-                .background(ColorRef::token("surface.canvas"))
-                .foreground(ColorRef::token("text.primary"))
-                .border(Border::all(1.0, ColorRef::token("border.default")))
-                .radius(Radius::Token("radius.md".into()))
-                .padding(Edges::xy(Dimension::px(12.0), Dimension::px(8.0)))
-                .with_height(Dimension::px(36.0))
-                .state(
-                    StyleState::Hover,
-                    NodeStyle::new().border(Border::all(1.0, ColorRef::token("border.strong"))),
-                )
-                .state(
-                    StyleState::Focused,
-                    NodeStyle::new().border(Border::all(1.0, ColorRef::token("border.focus"))),
-                )
-                .state(
-                    StyleState::Invalid,
-                    NodeStyle::new()
-                        .border(Border::all(1.0, ColorRef::token("status.danger.solid"))),
-                )
-                .state(StyleState::Disabled, NodeStyle::new().opacity(0.5))
-        }
-        ListItem => NodeStyle::new()
-            .foreground(ColorRef::token("text.primary"))
-            .radius(Radius::Token("radius.md".into()))
-            .padding(Edges::xy(Dimension::px(12.0), Dimension::px(8.0)))
-            .gap(Dimension::px(8.0))
+        Text => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .text(body_text("base", 400, 1.5)),
+        Status => NodeStyle::new()
+            .foreground(token("text.secondary"))
+            .text(body_text("sm", 400, 1.4)),
+        Banner => alert_style(),
+        Button => button_style(false),
+        IconButton => button_style(true),
+        TextInput | Search | NumberInput | MaskedInput | TagInput => input_style(),
+        OtpInput => input_style()
+            .padding(edges(8.0, 4.0))
+            .justify(Justify::Center)
+            .align(Align::Center)
+            .text(body_text("sm", 500, 1.4)),
+        Textarea => textarea_style(),
+        Combobox | MultiSelect | DatePicker | TimePicker | ColorPicker => select_style(),
+        RichText => textarea_style()
+            .min_height(px(96.0))
+            .text(body_text("sm", 400, 1.6)),
+        Checkbox => selection_control_style(Radius::Uniform(4.0)),
+        Radio => selection_control_style(Radius::Uniform(999.0)),
+        Switch => NodeStyle::new()
+            .background(token("border.default"))
+            .foreground(token("accent.ink"))
+            .border(transparent_border())
+            .radius(Radius::Uniform(999.0))
+            .with_width(px(36.0))
+            .with_height(px(20.0))
+            .padding(all_edges(0.0))
+            .gap(px(0.0))
+            .cursor(Cursor::Pointer)
             .state(
                 StyleState::Hover,
-                NodeStyle::new().background(ColorRef::token("surface.hover")),
+                NodeStyle::new().background(token("border.strong")),
+            )
+            .state(StyleState::Focused, focus_style())
+            .state(
+                StyleState::Selected,
+                NodeStyle::new().background(token("accent.default")),
+            )
+            .state(StyleState::Disabled, disabled_style()),
+        Slider => NodeStyle::new()
+            .background(token("surface.active"))
+            .foreground(token("accent.default"))
+            .border(no_border())
+            .radius(Radius::Uniform(999.0))
+            .with_width(Dimension::Percent(100.0))
+            .with_height(px(6.0))
+            .padding(all_edges(0.0))
+            .cursor(Cursor::Pointer)
+            .state(
+                StyleState::Hover,
+                NodeStyle::new().background(token("border.strong")),
+            )
+            .state(StyleState::Focused, focus_style())
+            .state(StyleState::Disabled, disabled_style()),
+        Progress => NodeStyle::new()
+            .background(token("surface.active"))
+            .foreground(token("accent.default"))
+            .border(no_border())
+            .radius(Radius::Uniform(999.0))
+            .with_width(Dimension::Percent(100.0))
+            .with_height(px(8.0))
+            .padding(all_edges(0.0))
+            .overflow(Overflow::Hidden),
+        Skeleton => NodeStyle::new()
+            .background(token("surface.subtle"))
+            .border(no_border())
+            .radius(radius_tok("md"))
+            .with_width(Dimension::Percent(100.0))
+            .with_height(px(16.0))
+            .overflow(Overflow::Hidden),
+        Spinner => NodeStyle::new()
+            .foreground(token("text.secondary"))
+            .border(no_border())
+            .radius(Radius::Uniform(999.0))
+            .with_width(px(16.0))
+            .with_height(px(16.0))
+            .padding(all_edges(0.0)),
+        RefreshIndicator => NodeStyle::new()
+            .foreground(token("text.muted"))
+            .border(no_border())
+            .radius(Radius::Uniform(999.0))
+            .with_width(px(16.0))
+            .with_height(px(16.0))
+            .padding(all_edges(0.0)),
+        Avatar => NodeStyle::new()
+            .background(token("surface.subtle"))
+            .foreground(token("text.muted"))
+            .border(no_border())
+            .radius(Radius::Uniform(999.0))
+            .with_width(px(32.0))
+            .with_height(px(32.0))
+            .padding(all_edges(0.0))
+            .overflow(Overflow::Hidden)
+            .text(body_text("xs", 500, 1.2)),
+        Badge | Tag => badge_style(),
+        Chip => chip_style(),
+        Card => card_style(),
+        List => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .gap(px(4.0))
+            .text(body_text("sm", 400, 1.4)),
+        ListItem => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .border(no_border())
+            .radius(radius_tok("md"))
+            .padding(edges(12.0, 8.0))
+            .gap(px(8.0))
+            .cursor(Cursor::Pointer)
+            .text(body_text("sm", 400, 1.4))
+            .state(
+                StyleState::Hover,
+                NodeStyle::new().background(token("surface.hover")),
+            )
+            .state(
+                StyleState::Pressed,
+                NodeStyle::new().background(token("surface.active")),
+            )
+            .state(StyleState::Focused, focus_style())
+            .state(
+                StyleState::Selected,
+                NodeStyle::new().background(token("surface.selected")),
+            )
+            .state(StyleState::Disabled, disabled_style())
+            .state(StyleState::Dragging, NodeStyle::new().opacity(0.6))
+            .state(
+                StyleState::DropTarget,
+                NodeStyle::new()
+                    .background(token("surface.selected"))
+                    .border(border("border.focus")),
+            ),
+        Table => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .with_width(Dimension::Percent(100.0))
+            .overflow(Overflow::Auto)
+            .text(body_text("sm", 400, 1.4)),
+        ColumnHeader => NodeStyle::new()
+            .foreground(token("text.muted"))
+            .border(bottom_border("border.default"))
+            .padding(edges(8.0, 8.0))
+            .with_height(px(40.0))
+            .align(Align::Center)
+            .text(body_text("sm", 500, 1.4)),
+        Row => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .border(bottom_border("border.default"))
+            .gap(px(0.0))
+            .text(body_text("sm", 400, 1.4))
+            .state(
+                StyleState::Hover,
+                NodeStyle::new().background(token("surface.hover")),
             )
             .state(
                 StyleState::Selected,
-                NodeStyle::new().background(ColorRef::token("surface.selected")),
+                NodeStyle::new().background(token("surface.selected")),
             )
-            .state(StyleState::Disabled, NodeStyle::new().opacity(0.5)),
-        Badge => NodeStyle::new()
-            .background(ColorRef::token("accent.soft"))
-            .foreground(ColorRef::token("text.primary"))
-            .radius(Radius::Token("radius.sm".into()))
-            .padding(Edges::xy(Dimension::px(8.0), Dimension::px(2.0))),
-        Dialog | Drawer | Popover | PopupMenu | ContextMenu | CommandPalette | HoverCard
-        | BottomSheet | ConfirmDialog | Toast => NodeStyle::new()
-            .background(ColorRef::token("surface.overlay"))
-            .foreground(ColorRef::token("text.primary"))
-            .border(Border::all(1.0, ColorRef::token("border.default")))
-            .radius(Radius::Token("radius.lg".into()))
-            .shadow(ShadowRef::Elevation(2)),
-        _ => NodeStyle::new(),
+            .state(
+                StyleState::DropTarget,
+                NodeStyle::new().background(token("surface.selected")),
+            )
+            .state(StyleState::Disabled, disabled_style()),
+        Cell => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .padding(edges(8.0, 8.0))
+            .align(Align::Center)
+            .text(body_text("sm", 400, 1.4)),
+        TabList => NodeStyle::new()
+            .background(token("surface.subtle"))
+            .foreground(token("text.muted"))
+            .border(no_border())
+            .radius(radius_tok("lg"))
+            .padding(all_edges(4.0))
+            .gap(px(4.0))
+            .text(body_text("sm", 500, 1.4)),
+        Tab => NodeStyle::new()
+            .background(token("accent.default").with_alpha(0.0))
+            .foreground(token("text.secondary"))
+            .border(no_border())
+            .radius(radius_tok("md"))
+            .padding(edges(12.0, 6.0))
+            .gap(px(6.0))
+            .with_height(px(32.0))
+            .justify(Justify::Center)
+            .align(Align::Center)
+            .cursor(Cursor::Pointer)
+            .text(body_text("sm", 500, 1.4))
+            .state(
+                StyleState::Hover,
+                NodeStyle::new()
+                    .background(token("surface.hover"))
+                    .foreground(token("text.primary")),
+            )
+            .state(StyleState::Focused, focus_style())
+            .state(
+                StyleState::Selected,
+                NodeStyle::new()
+                    .background(token("surface.raised"))
+                    .foreground(token("text.primary"))
+                    .shadow(ShadowRef::Elevation(1)),
+            )
+            .state(StyleState::Disabled, disabled_style()),
+        TabPanel => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .gap(px(16.0))
+            .text(body_text("sm", 400, 1.5)),
+        Separator => NodeStyle::new()
+            .background(token("border.default"))
+            .border(no_border())
+            .radius(Radius::Uniform(999.0))
+            .with_width(Dimension::Percent(100.0))
+            .with_height(px(1.0))
+            .padding(all_edges(0.0))
+            .shrink(0.0),
+        Dialog | ConfirmDialog => {
+            overlay_style("lg", 24.0, 16.0, shadow_tok("dialog")).max_width(px(512.0))
+        }
+        Drawer => NodeStyle::new()
+            .background(token("surface.overlay"))
+            .foreground(token("text.primary"))
+            .border(left_border("border.default"))
+            .radius(Radius::Uniform(0.0))
+            .padding(all_edges(24.0))
+            .gap(px(16.0))
+            .shadow(shadow_tok("drawer"))
+            .max_width(px(384.0))
+            .text(body_text("sm", 400, 1.5)),
+        BottomSheet => overlay_style("xl", 24.0, 16.0, shadow_tok("sheet")),
+        Toast => overlay_style("lg", 16.0, 12.0, shadow_tok("toast"))
+            .min_width(px(280.0))
+            .max_width(px(420.0)),
+        Tooltip => tooltip_style(),
+        Popover => overlay_style("md", 16.0, 8.0, shadow_tok("float")).min_width(px(240.0)),
+        HoverCard => overlay_style("md", 16.0, 8.0, shadow_tok("float")).min_width(px(256.0)),
+        PopupMenu | ContextMenu => {
+            overlay_style("md", 4.0, 2.0, shadow_tok("float")).min_width(px(160.0))
+        }
+        CommandPalette => overlay_style("xl", 8.0, 4.0, shadow_tok("dialog")).min_width(px(320.0)),
+        Empty => NodeStyle::new()
+            .foreground(token("text.muted"))
+            .border(dashed_border("border.default"))
+            .radius(radius_tok("lg"))
+            .padding(all_edges(24.0))
+            .gap(px(12.0))
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .text(TextStyle {
+                text_align: Some(TextAlign::Center),
+                ..body_text("sm", 400, 1.5)
+            }),
+        Form => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .gap(px(16.0))
+            .text(body_text("sm", 400, 1.5)),
+        FormField => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .gap(px(8.0))
+            .text(body_text("sm", 400, 1.4))
+            .state(
+                StyleState::Invalid,
+                NodeStyle::new().foreground(token("status.danger.fg")),
+            ),
+        Pagination => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .gap(px(4.0))
+            .padding(all_edges(0.0))
+            .align(Align::Center)
+            .text(body_text("sm", 400, 1.4)),
+        Breadcrumb => NodeStyle::new()
+            .foreground(token("text.muted"))
+            .gap(px(8.0))
+            .padding(all_edges(0.0))
+            .align(Align::Center)
+            .text(body_text("sm", 400, 1.4)),
+        Calendar => NodeStyle::new()
+            .background(token("surface.raised"))
+            .foreground(token("text.primary"))
+            .border(border("border.default"))
+            .radius(radius_tok("lg"))
+            .padding(all_edges(12.0))
+            .gap(px(8.0))
+            .shadow(ShadowRef::Elevation(1))
+            .text(body_text("sm", 400, 1.4)),
+        Carousel => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .border(no_border())
+            .radius(radius_tok("lg"))
+            .gap(px(8.0))
+            .overflow(Overflow::Hidden),
+        Chart => NodeStyle::new()
+            .background(token("surface.raised"))
+            .foreground(token("text.primary"))
+            .border(border("border.default"))
+            .radius(radius_tok("md"))
+            .padding(all_edges(16.0))
+            .gap(px(8.0))
+            .text(body_text("sm", 400, 1.4)),
+        CodeViewer => NodeStyle::new()
+            .background(token("syntax.bg"))
+            .foreground(token("text.primary"))
+            .border(border("border.default"))
+            .radius(radius_tok("md"))
+            .padding(all_edges(16.0))
+            .gap(px(4.0))
+            .overflow(Overflow::Auto)
+            .text(mono_text("sm", 400, 1.6)),
+        ExpansionTile => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .border(bottom_border("border.default"))
+            .padding(edges(12.0, 12.0))
+            .gap(px(8.0))
+            .cursor(Cursor::Pointer)
+            .text(body_text("base", 500, 1.4))
+            .state(
+                StyleState::Hover,
+                NodeStyle::new().background(token("surface.hover")),
+            )
+            .state(StyleState::Focused, focus_style())
+            .state(StyleState::Disabled, disabled_style()),
+        TreeView => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .padding(all_edges(4.0))
+            .gap(px(2.0))
+            .text(body_text("sm", 400, 1.4)),
+        Stepper => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .gap(px(8.0))
+            .text(body_text("sm", 500, 1.4)),
+        Timeline => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .gap(px(12.0))
+            .text(body_text("sm", 400, 1.5)),
+        Statistic => NodeStyle::new()
+            .background(token("surface.raised"))
+            .foreground(token("text.primary"))
+            .border(border("border.default"))
+            .radius(radius_tok("lg"))
+            .padding(all_edges(16.0))
+            .gap(px(4.0))
+            .text(body_text("sm", 400, 1.4)),
+        Heatmap => NodeStyle::new()
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .border(border("border.default"))
+            .radius(radius_tok("md"))
+            .padding(all_edges(12.0))
+            .gap(px(4.0))
+            .text(body_text("xs", 400, 1.3)),
+        Upload => NodeStyle::new()
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .border(dashed_border("border.default"))
+            .radius(radius_tok("lg"))
+            .padding(all_edges(24.0))
+            .gap(px(8.0))
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .cursor(Cursor::Pointer)
+            .text(body_text("sm", 400, 1.5))
+            .state(
+                StyleState::Hover,
+                NodeStyle::new().border(Border {
+                    width: Some(1.0),
+                    color: Some(token("border.strong")),
+                    style: Some(BorderStyle::Dashed),
+                    sides: None,
+                }),
+            )
+            .state(StyleState::Focused, focus_style())
+            .state(
+                StyleState::Dragging,
+                NodeStyle::new()
+                    .background(token("surface.selected"))
+                    .border(dashed_border("border.focus")),
+            )
+            .state(
+                StyleState::DropTarget,
+                NodeStyle::new()
+                    .background(token("surface.selected"))
+                    .border(dashed_border("border.focus")),
+            )
+            .state(
+                StyleState::Invalid,
+                NodeStyle::new().border(dashed_border("status.danger.solid")),
+            )
+            .state(StyleState::Disabled, disabled_style()),
+        Rating => NodeStyle::new()
+            .foreground(token("status.warning.solid"))
+            .gap(px(2.0))
+            .state(
+                StyleState::Hover,
+                NodeStyle::new().foreground(token("status.warning.fg")),
+            ),
+        SegmentedButton => NodeStyle::new()
+            .foreground(token("text.secondary"))
+            .border(transparent_border())
+            .radius(radius_tok("md"))
+            .padding(edges(12.0, 6.0))
+            .gap(px(4.0))
+            .with_height(px(36.0))
+            .justify(Justify::Center)
+            .align(Align::Center)
+            .cursor(Cursor::Pointer)
+            .text(body_text("sm", 500, 1.4))
+            .state(
+                StyleState::Hover,
+                NodeStyle::new()
+                    .background(token("surface.hover"))
+                    .foreground(token("text.primary")),
+            )
+            .state(StyleState::Focused, focus_style())
+            .state(
+                StyleState::Selected,
+                NodeStyle::new()
+                    .background(token("surface.selected"))
+                    .foreground(token("text.primary")),
+            )
+            .state(StyleState::Disabled, disabled_style()),
+        LoadingOverlay => NodeStyle::new()
+            .background(token("surface.overlay").with_alpha(0.85))
+            .foreground(token("text.secondary"))
+            .border(no_border())
+            .padding(all_edges(16.0))
+            .gap(px(8.0))
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .text(body_text("sm", 400, 1.4)),
+        Scrollbar => NodeStyle::new()
+            .background(token("surface.active"))
+            .border(no_border())
+            .radius(Radius::Uniform(999.0))
+            .with_width(px(8.0))
+            .min_height(px(24.0))
+            .padding(all_edges(0.0))
+            .state(
+                StyleState::Hover,
+                NodeStyle::new().background(token("text.muted")),
+            )
+            .state(
+                StyleState::Dragging,
+                NodeStyle::new().background(token("text.secondary")),
+            ),
+        Icon => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .with_width(px(16.0))
+            .with_height(px(16.0))
+            .gap(px(0.0)),
+        Image => NodeStyle::new()
+            .background(token("surface.subtle"))
+            .border(no_border())
+            .radius(radius_tok("md"))
+            .overflow(Overflow::Hidden),
+        Map | WebView | Video | Canvas => NodeStyle::new()
+            .background(token("surface.subtle"))
+            .border(border("border.default"))
+            .radius(radius_tok("md"))
+            .overflow(Overflow::Hidden),
+        Scroll => NodeStyle::new().overflow(Overflow::Auto).gap(px(0.0)),
+        Stack | Positioned | Grid | Wrap | Padding | Spacer => NodeStyle::new(),
     }
 }
 
-fn variant_style(role: trel_core::Role, variant: &str) -> NodeStyle {
+/// All 67 shadcn/ui documentation entries and the primary Trel [`trel_core::Role`] that
+/// renders each one. Composite entries (for example `data-table` or
+/// `button-group`) compose the mapped role with layout primitives and
+/// [`NodeStyle`] variants/sizes.
+pub const SHADCN_COMPONENTS: &[(&str, trel_core::Role)] = &[
+    ("button", trel_core::Role::Button),
+    ("button-group", trel_core::Role::Row),
+    ("input", trel_core::Role::TextInput),
+    ("textarea", trel_core::Role::Textarea),
+    ("input-group", trel_core::Role::Stack),
+    ("input-otp", trel_core::Role::OtpInput),
+    ("label", trel_core::Role::Text),
+    ("field", trel_core::Role::FormField),
+    ("checkbox", trel_core::Role::Checkbox),
+    ("radio-group", trel_core::Role::List),
+    ("switch", trel_core::Role::Switch),
+    ("slider", trel_core::Role::Slider),
+    ("select", trel_core::Role::Combobox),
+    ("native-select", trel_core::Role::Combobox),
+    ("combobox", trel_core::Role::Combobox),
+    ("calendar", trel_core::Role::Calendar),
+    ("date-picker", trel_core::Role::DatePicker),
+    ("command", trel_core::Role::CommandPalette),
+    ("toggle", trel_core::Role::Button),
+    ("toggle-group", trel_core::Role::SegmentedButton),
+    ("badge", trel_core::Role::Badge),
+    ("avatar", trel_core::Role::Avatar),
+    ("alert", trel_core::Role::Banner),
+    ("card", trel_core::Role::Card),
+    ("separator", trel_core::Role::Separator),
+    ("skeleton", trel_core::Role::Skeleton),
+    ("spinner", trel_core::Role::Spinner),
+    ("progress", trel_core::Role::Progress),
+    ("empty", trel_core::Role::Empty),
+    ("kbd", trel_core::Role::Tag),
+    ("item", trel_core::Role::ListItem),
+    ("table", trel_core::Role::Table),
+    ("data-table", trel_core::Role::Table),
+    ("chart", trel_core::Role::Chart),
+    ("carousel", trel_core::Role::Carousel),
+    ("code-block", trel_core::Role::CodeViewer),
+    ("typography", trel_core::Role::Heading),
+    ("direction", trel_core::Role::Stack),
+    ("aspect-ratio", trel_core::Role::Positioned),
+    ("accordion", trel_core::Role::ExpansionTile),
+    ("collapsible", trel_core::Role::ExpansionTile),
+    ("tabs", trel_core::Role::TabList),
+    ("breadcrumb", trel_core::Role::Breadcrumb),
+    ("navigation-menu", trel_core::Role::NavigationBar),
+    ("menubar", trel_core::Role::NavigationBar),
+    ("pagination", trel_core::Role::Pagination),
+    ("sidebar", trel_core::Role::NavigationDrawer),
+    ("resizable", trel_core::Role::Row),
+    ("scroll-area", trel_core::Role::Scroll),
+    ("dialog", trel_core::Role::Dialog),
+    ("alert-dialog", trel_core::Role::ConfirmDialog),
+    ("sheet", trel_core::Role::BottomSheet),
+    ("drawer", trel_core::Role::Drawer),
+    ("popover", trel_core::Role::Popover),
+    ("hover-card", trel_core::Role::HoverCard),
+    ("dropdown-menu", trel_core::Role::PopupMenu),
+    ("context-menu", trel_core::Role::ContextMenu),
+    ("tooltip", trel_core::Role::Tooltip),
+    ("toast", trel_core::Role::Toast),
+    ("sonner", trel_core::Role::Toast),
+    ("attachment", trel_core::Role::Upload),
+    ("bubble", trel_core::Role::Text),
+    ("marker", trel_core::Role::Timeline),
+    ("message", trel_core::Role::Row),
+    ("message-scroller", trel_core::Role::Scroll),
+    ("questionnaire", trel_core::Role::Form),
+    ("trace", trel_core::Role::Timeline),
+];
+
+/// Resolves a shadcn/ui documentation entry name to its primary Trel role.
+pub fn shadcn_component_role(name: &str) -> Option<trel_core::Role> {
+    SHADCN_COMPONENTS
+        .iter()
+        .find(|(component, _)| *component == name)
+        .map(|(_, role)| *role)
+}
+
+/// The default `NodeStyle` for a semantic role (shadcn/ui visual baseline).
+pub fn role_default_style(role: trel_core::Role) -> NodeStyle {
+    role_default_style_impl(role)
+}
+
+/// Variant overlay for a role (`default`, `secondary`, `destructive`, `outline`,
+/// `ghost`, `link`, ...). Unknown variant names resolve to an empty overlay.
+pub fn variant_style(role: trel_core::Role, variant: &str) -> NodeStyle {
     use trel_core::Role::*;
     let variant = variant.to_ascii_lowercase();
     match role {
         Button | IconButton => match variant.as_str() {
             "default" | "primary" | "" => NodeStyle::new(),
             "destructive" | "danger" => NodeStyle::new()
-                .background(ColorRef::token("status.danger.solid"))
-                .foreground(ColorRef::token("status.danger.on_solid"))
-                .border(Border::all(1.0, ColorRef::token("status.danger.solid"))),
-            "outline" => NodeStyle::new()
-                .background(ColorRef::token("surface.canvas"))
-                .foreground(ColorRef::token("text.primary"))
-                .border(Border::all(1.0, ColorRef::token("border.default"))),
-            "secondary" => NodeStyle::new()
-                .background(ColorRef::token("surface.subtle"))
-                .foreground(ColorRef::token("text.primary"))
-                .border(Border::all(1.0, ColorRef::token("surface.subtle"))),
-            "ghost" => NodeStyle::new()
-                .background(ColorRef::hex("#00000000"))
-                .foreground(ColorRef::token("text.primary"))
-                .border(Border::all(0.0, ColorRef::hex("#00000000")))
+                .background(token("status.danger.solid"))
+                .foreground(token("status.danger.on_solid"))
+                .border(border("status.danger.solid"))
                 .state(
                     StyleState::Hover,
-                    NodeStyle::new().background(ColorRef::token("surface.hover")),
-                ),
+                    NodeStyle::new()
+                        .background(token("status.danger.solid"))
+                        .opacity(0.9),
+                )
+                .state(
+                    StyleState::Pressed,
+                    NodeStyle::new()
+                        .background(token("status.danger.solid"))
+                        .opacity(0.85),
+                )
+                .state(StyleState::Focused, focus_style())
+                .state(StyleState::Disabled, disabled_style()),
+            "outline" => NodeStyle::new()
+                .background(token("surface.canvas"))
+                .foreground(token("text.primary"))
+                .border(border("border.default"))
+                .state(
+                    StyleState::Hover,
+                    NodeStyle::new().background(token("surface.hover")),
+                )
+                .state(
+                    StyleState::Pressed,
+                    NodeStyle::new().background(token("surface.active")),
+                )
+                .state(StyleState::Focused, focus_style())
+                .state(
+                    StyleState::Invalid,
+                    NodeStyle::new().border(border("status.danger.solid")),
+                )
+                .state(StyleState::Disabled, disabled_style()),
+            "secondary" => NodeStyle::new()
+                .background(token("surface.subtle"))
+                .foreground(token("text.primary"))
+                .border(transparent_border())
+                .state(
+                    StyleState::Hover,
+                    NodeStyle::new().background(token("surface.active")),
+                )
+                .state(
+                    StyleState::Pressed,
+                    NodeStyle::new().background(token("surface.active")),
+                )
+                .state(StyleState::Focused, focus_style())
+                .state(StyleState::Disabled, disabled_style()),
+            "ghost" => NodeStyle::new()
+                .background(token("accent.default").with_alpha(0.0))
+                .foreground(token("text.primary"))
+                .border(no_border())
+                .state(
+                    StyleState::Hover,
+                    NodeStyle::new().background(token("surface.hover")),
+                )
+                .state(
+                    StyleState::Pressed,
+                    NodeStyle::new().background(token("surface.active")),
+                )
+                .state(StyleState::Focused, focus_style())
+                .state(StyleState::Disabled, disabled_style()),
             "link" => NodeStyle::new()
-                .background(ColorRef::hex("#00000000"))
-                .foreground(ColorRef::token("text.link"))
-                .border(Border::all(0.0, ColorRef::hex("#00000000")))
+                .background(token("accent.default").with_alpha(0.0))
+                .foreground(token("text.link"))
+                .border(no_border())
+                .text(TextStyle {
+                    underline: Some(true),
+                    ..TextStyle::default()
+                })
+                .state(
+                    StyleState::Hover,
+                    NodeStyle::new()
+                        .background(token("accent.default").with_alpha(0.0))
+                        .foreground(token("text.link")),
+                )
+                .state(
+                    StyleState::Pressed,
+                    NodeStyle::new()
+                        .background(token("accent.default").with_alpha(0.0))
+                        .opacity(0.8),
+                )
+                .state(StyleState::Focused, focus_style())
+                .state(StyleState::Disabled, disabled_style()),
+            _ => NodeStyle::new(),
+        },
+        Card => match variant.as_str() {
+            "default" | "" => NodeStyle::new(),
+            "plain" => NodeStyle::new()
+                .border(no_border())
+                .shadow(ShadowRef::None)
+                .padding(all_edges(0.0))
+                .gap(px(0.0)),
+            "outlined" => NodeStyle::new().shadow(ShadowRef::None),
+            "elevated" => NodeStyle::new()
+                .border(no_border())
+                .shadow(ShadowRef::Elevation(2)),
+            "ghost" => NodeStyle::new()
+                .background(token("surface.canvas").with_alpha(0.0))
+                .border(no_border())
+                .shadow(ShadowRef::None),
+            "secondary" | "muted" => NodeStyle::new().background(token("surface.subtle")),
+            "interactive" => NodeStyle::new()
+                .cursor(Cursor::Pointer)
+                .state(
+                    StyleState::Hover,
+                    NodeStyle::new()
+                        .border(border("border.strong"))
+                        .shadow(ShadowRef::Elevation(2)),
+                )
+                .state(
+                    StyleState::Pressed,
+                    NodeStyle::new().background(token("surface.hover")),
+                )
+                .state(
+                    StyleState::Selected,
+                    NodeStyle::new()
+                        .border(border("border.focus"))
+                        .background(token("surface.selected")),
+                )
+                .state(StyleState::Dragging, NodeStyle::new().opacity(0.6))
+                .state(
+                    StyleState::DropTarget,
+                    NodeStyle::new()
+                        .border(border("border.focus"))
+                        .background(token("surface.selected")),
+                ),
+            _ => NodeStyle::new(),
+        },
+        Badge | Tag | Chip => match variant.as_str() {
+            "" | "default" | "primary" => NodeStyle::new()
+                .background(token("accent.default"))
+                .foreground(token("accent.ink"))
+                .border(transparent_border()),
+            "secondary" => NodeStyle::new()
+                .background(token("surface.subtle"))
+                .foreground(token("text.primary"))
+                .border(transparent_border()),
+            "destructive" | "danger" => NodeStyle::new()
+                .background(token("status.danger.solid"))
+                .foreground(token("status.danger.on_solid"))
+                .border(border("status.danger.solid")),
+            "outline" => NodeStyle::new()
+                .background(token("accent.default").with_alpha(0.0))
+                .foreground(token("text.primary"))
+                .border(border("border.default")),
+            "success" => NodeStyle::new()
+                .background(token("status.success.bg"))
+                .foreground(token("status.success.fg"))
+                .border(border("status.success.border")),
+            "warning" => NodeStyle::new()
+                .background(token("status.warning.bg"))
+                .foreground(token("status.warning.fg"))
+                .border(border("status.warning.border")),
+            "info" => NodeStyle::new()
+                .background(token("status.info.bg"))
+                .foreground(token("status.info.fg"))
+                .border(border("status.info.border")),
+            "muted" => NodeStyle::new()
+                .background(token("surface.subtle"))
+                .foreground(token("text.muted"))
+                .border(transparent_border()),
+            "ghost" => NodeStyle::new()
+                .background(token("accent.default").with_alpha(0.0))
+                .foreground(token("text.secondary"))
+                .border(transparent_border()),
+            "link" => NodeStyle::new()
+                .background(token("accent.default").with_alpha(0.0))
+                .foreground(token("text.link"))
+                .border(transparent_border())
                 .text(TextStyle {
                     underline: Some(true),
                     ..TextStyle::default()
                 }),
             _ => NodeStyle::new(),
         },
-        Card => match variant.as_str() {
-            "default" | "" => NodeStyle::new(),
-            "plain" => NodeStyle::new()
-                .border(Border::all(0.0, ColorRef::hex("#00000000")))
-                .shadow(ShadowRef::None)
-                .padding(Edges::all(Dimension::px(0.0)))
-                .gap(Dimension::px(0.0)),
-            "outlined" => NodeStyle::new().shadow(ShadowRef::None),
-            "elevated" => NodeStyle::new()
-                .border(Border::all(0.0, ColorRef::hex("#00000000")))
-                .shadow(ShadowRef::Elevation(2)),
+        Banner | Toast => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "info" => NodeStyle::new()
+                .background(token("status.info.bg"))
+                .foreground(token("status.info.fg"))
+                .border(border("status.info.border")),
+            "success" => NodeStyle::new()
+                .background(token("status.success.bg"))
+                .foreground(token("status.success.fg"))
+                .border(border("status.success.border")),
+            "warning" => NodeStyle::new()
+                .background(token("status.warning.bg"))
+                .foreground(token("status.warning.fg"))
+                .border(border("status.warning.border")),
+            "danger" | "destructive" => NodeStyle::new()
+                .background(token("status.danger.bg"))
+                .foreground(token("status.danger.fg"))
+                .border(border("status.danger.border")),
+            _ => NodeStyle::new(),
+        },
+        Status => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "info" => NodeStyle::new().foreground(token("status.info.fg")),
+            "success" => NodeStyle::new().foreground(token("status.success.fg")),
+            "warning" => NodeStyle::new().foreground(token("status.warning.fg")),
+            "danger" | "destructive" | "error" => {
+                NodeStyle::new().foreground(token("status.danger.fg"))
+            }
+            "muted" => NodeStyle::new().foreground(token("text.muted")),
+            _ => NodeStyle::new(),
+        },
+        Text => match variant.as_str() {
+            "" | "default" | "body" => NodeStyle::new(),
+            "muted" => NodeStyle::new().foreground(token("text.muted")),
+            "secondary" => NodeStyle::new().foreground(token("text.secondary")),
+            "lead" => NodeStyle::new()
+                .foreground(token("text.secondary"))
+                .text(body_text("lg", 400, 1.6)),
+            "small" => NodeStyle::new().text(body_text("xs", 400, 1.4)),
+            "mono" => NodeStyle::new().text(mono_text("sm", 400, 1.5)),
+            "link" => NodeStyle::new()
+                .foreground(token("text.link"))
+                .text(TextStyle {
+                    underline: Some(true),
+                    ..TextStyle::default()
+                }),
+            "danger" | "destructive" | "error" => {
+                NodeStyle::new().foreground(token("status.danger.fg"))
+            }
+            "blockquote" => NodeStyle::new()
+                .foreground(token("text.secondary"))
+                .text(TextStyle {
+                    italic: Some(true),
+                    ..body_text("base", 400, 1.6)
+                }),
+            _ => NodeStyle::new(),
+        },
+        Heading => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "h1" => NodeStyle::new().text(TextStyle {
+                font_family: Some("display".into()),
+                font_size: Some(FontSize::Scale("2xl".into())),
+                font_weight: Some(700),
+                line_height: Some(LineHeight::Multiple(1.2)),
+                ..TextStyle::default()
+            }),
+            "h2" => NodeStyle::new().text(TextStyle {
+                font_family: Some("display".into()),
+                font_size: Some(FontSize::Scale("xl".into())),
+                font_weight: Some(600),
+                line_height: Some(LineHeight::Multiple(1.3)),
+                ..TextStyle::default()
+            }),
+            "h3" => NodeStyle::new().text(TextStyle {
+                font_family: Some("display".into()),
+                font_size: Some(FontSize::Scale("lg".into())),
+                font_weight: Some(600),
+                line_height: Some(LineHeight::Multiple(1.35)),
+                ..TextStyle::default()
+            }),
+            "h4" => NodeStyle::new().text(TextStyle {
+                font_family: Some("display".into()),
+                font_size: Some(FontSize::Scale("base".into())),
+                font_weight: Some(600),
+                line_height: Some(LineHeight::Multiple(1.4)),
+                ..TextStyle::default()
+            }),
+            "muted" => NodeStyle::new().foreground(token("text.muted")),
+            _ => NodeStyle::new(),
+        },
+        TextInput | Search | NumberInput | MaskedInput | TagInput | OtpInput | Textarea
+        | RichText | Combobox | MultiSelect | DatePicker | TimePicker | ColorPicker => {
+            match variant.as_str() {
+                "" | "default" | "outline" => NodeStyle::new(),
+                "filled" => NodeStyle::new()
+                    .background(token("surface.subtle"))
+                    .border(transparent_border()),
+                "ghost" => NodeStyle::new()
+                    .background(token("surface.canvas").with_alpha(0.0))
+                    .border(no_border()),
+                "destructive" | "danger" | "invalid" => {
+                    NodeStyle::new().border(border("status.danger.solid"))
+                }
+                _ => NodeStyle::new(),
+            }
+        }
+        TabList => match variant.as_str() {
+            "" | "default" | "pills" => NodeStyle::new(),
+            "line" | "underline" => NodeStyle::new()
+                .background(token("surface.canvas").with_alpha(0.0))
+                .border(bottom_border("border.default"))
+                .radius(Radius::Uniform(0.0))
+                .padding(all_edges(0.0))
+                .gap(px(4.0)),
             "ghost" => NodeStyle::new()
-                .background(ColorRef::hex("#00000000"))
-                .border(Border::all(0.0, ColorRef::hex("#00000000")))
-                .shadow(ShadowRef::None),
-            "interactive" => NodeStyle::new()
+                .background(token("surface.canvas").with_alpha(0.0))
+                .border(no_border()),
+            _ => NodeStyle::new(),
+        },
+        Tab => match variant.as_str() {
+            "" | "default" | "pills" => NodeStyle::new(),
+            "line" | "underline" => NodeStyle::new()
+                .background(token("accent.default").with_alpha(0.0))
+                .border(no_border())
+                .radius(Radius::Uniform(0.0))
+                .with_height(px(36.0))
+                .padding(edges(12.0, 8.0))
                 .state(
                     StyleState::Hover,
-                    NodeStyle::new()
-                        .border(Border::all(1.0, ColorRef::token("border.strong")))
-                        .shadow(ShadowRef::Elevation(2)),
+                    NodeStyle::new().background(token("surface.hover")),
                 )
                 .state(
                     StyleState::Selected,
                     NodeStyle::new()
-                        .border(Border::all(1.0, ColorRef::token("border.focus")))
-                        .background(ColorRef::token("surface.selected")),
+                        .background(token("accent.default").with_alpha(0.0))
+                        .shadow(ShadowRef::None)
+                        .border(border_side(
+                            "border.focus",
+                            2.0,
+                            sides(false, false, true, false),
+                        )),
                 ),
+            "ghost" => NodeStyle::new()
+                .background(token("accent.default").with_alpha(0.0))
+                .border(no_border()),
             _ => NodeStyle::new(),
         },
-        Badge | Tag => match variant.as_str() {
+        Separator => match variant.as_str() {
+            "" | "default" | "horizontal" => NodeStyle::new()
+                .with_width(Dimension::Percent(100.0))
+                .with_height(px(1.0)),
+            "vertical" => NodeStyle::new()
+                .with_width(px(1.0))
+                .with_height(Dimension::Percent(100.0)),
+            "strong" => NodeStyle::new().background(token("border.strong")),
+            "subtle" => NodeStyle::new().background(token("border.default").with_alpha(0.6)),
+            _ => NodeStyle::new(),
+        },
+        Progress => match variant.as_str() {
             "" | "default" => NodeStyle::new(),
-            "secondary" => NodeStyle::new()
-                .background(ColorRef::token("surface.subtle"))
-                .foreground(ColorRef::token("text.secondary")),
+            "success" => NodeStyle::new().foreground(token("status.success.solid")),
+            "warning" => NodeStyle::new().foreground(token("status.warning.solid")),
+            "danger" | "destructive" | "error" => {
+                NodeStyle::new().foreground(token("status.danger.solid"))
+            }
+            "info" => NodeStyle::new().foreground(token("status.info.solid")),
+            _ => NodeStyle::new(),
+        },
+        Spinner | RefreshIndicator => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "primary" => NodeStyle::new().foreground(token("accent.default")),
+            "muted" => NodeStyle::new().foreground(token("text.muted")),
+            "inverse" => NodeStyle::new().foreground(token("text.inverse")),
+            "danger" | "destructive" | "error" => {
+                NodeStyle::new().foreground(token("status.danger.solid"))
+            }
+            "success" => NodeStyle::new().foreground(token("status.success.solid")),
+            _ => NodeStyle::new(),
+        },
+        Dialog | ConfirmDialog | Drawer | BottomSheet => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "destructive" | "danger" => NodeStyle::new().border(border("status.danger.border")),
+            "sheet" => NodeStyle::new().radius(radius_tok("lg")),
+            _ => NodeStyle::new(),
+        },
+        Tooltip => match variant.as_str() {
+            "" | "default" | "inverse" => NodeStyle::new(),
+            "light" => NodeStyle::new()
+                .background(token("surface.overlay"))
+                .foreground(token("text.primary"))
+                .border(border("border.default"))
+                .shadow(ShadowRef::Elevation(2)),
+            _ => NodeStyle::new(),
+        },
+        Calendar => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "plain" | "ghost" => NodeStyle::new()
+                .background(token("surface.canvas").with_alpha(0.0))
+                .border(no_border())
+                .shadow(ShadowRef::None),
+            _ => NodeStyle::new(),
+        },
+        Chart => match variant.as_str() {
+            "" | "default" | "card" => NodeStyle::new(),
+            "plain" | "minimal" => NodeStyle::new()
+                .background(token("surface.canvas").with_alpha(0.0))
+                .border(no_border())
+                .padding(all_edges(0.0)),
+            _ => NodeStyle::new(),
+        },
+        CodeViewer => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "plain" | "minimal" => NodeStyle::new().border(no_border()).padding(all_edges(0.0)),
+            _ => NodeStyle::new(),
+        },
+        Empty => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "plain" => NodeStyle::new().border(no_border()).padding(all_edges(0.0)),
+            _ => NodeStyle::new(),
+        },
+        Upload => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "plain" => NodeStyle::new().border(no_border()),
+            "solid" => NodeStyle::new().background(token("surface.subtle")),
+            _ => NodeStyle::new(),
+        },
+        ListItem => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "muted" => NodeStyle::new().foreground(token("text.secondary")),
             "destructive" | "danger" => NodeStyle::new()
-                .background(ColorRef::token("status.danger.bg"))
-                .foreground(ColorRef::token("status.danger.fg")),
+                .foreground(token("status.danger.fg"))
+                .state(
+                    StyleState::Hover,
+                    NodeStyle::new().background(token("status.danger.bg")),
+                ),
+            "outline" => NodeStyle::new().border(border("border.default")),
+            _ => NodeStyle::new(),
+        },
+        Table => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "bordered" => NodeStyle::new()
+                .border(border("border.default"))
+                .radius(radius_tok("md")),
+            "borderless" | "plain" => NodeStyle::new()
+                .border(no_border())
+                .radius(Radius::Uniform(0.0)),
+            _ => NodeStyle::new(),
+        },
+        Row => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "selected" => NodeStyle::new().background(token("surface.selected")),
+            "striped" => NodeStyle::new().background(token("surface.subtle").with_alpha(0.5)),
+            _ => NodeStyle::new(),
+        },
+        Cell | ColumnHeader => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "end" | "right" => NodeStyle::new().text(TextStyle {
+                text_align: Some(TextAlign::End),
+                ..TextStyle::default()
+            }),
+            "center" => NodeStyle::new().text(TextStyle {
+                text_align: Some(TextAlign::Center),
+                ..TextStyle::default()
+            }),
+            "muted" => NodeStyle::new().foreground(token("text.muted")),
+            _ => NodeStyle::new(),
+        },
+        FormField => match variant.as_str() {
+            "" | "default" | "vertical" => NodeStyle::new(),
+            "horizontal" | "inline" => NodeStyle::new()
+                .justify(Justify::SpaceBetween)
+                .align(Align::Center),
+            _ => NodeStyle::new(),
+        },
+        NavigationDrawer | NavigationRail => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "floating" => NodeStyle::new()
+                .border(border(border_token_for_sidebar()))
+                .radius(radius_tok("lg"))
+                .margin(all_edges(8.0))
+                .shadow(ShadowRef::Elevation(1)),
+            "inset" => NodeStyle::new().border(no_border()),
+            _ => NodeStyle::new(),
+        },
+        NavigationBar | AppBar | Toolbar => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "floating" => NodeStyle::new()
+                .border(border("border.default"))
+                .radius(radius_tok("lg"))
+                .margin(all_edges(8.0))
+                .shadow(ShadowRef::Elevation(1)),
+            "ghost" | "transparent" => NodeStyle::new()
+                .background(token("surface.canvas").with_alpha(0.0))
+                .border(no_border()),
+            _ => NodeStyle::new(),
+        },
+        SegmentedButton => match variant.as_str() {
+            "" | "default" | "ghost" => NodeStyle::new(),
+            "outline" => NodeStyle::new().border(border("border.default")),
+            "secondary" => NodeStyle::new()
+                .background(token("surface.subtle"))
+                .border(transparent_border()),
+            _ => NodeStyle::new(),
+        },
+        ExpansionTile => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "ghost" => NodeStyle::new().border(no_border()),
             "outline" => NodeStyle::new()
-                .background(ColorRef::hex("#00000000"))
-                .border(Border::all(1.0, ColorRef::token("border.default"))),
-            "success" => NodeStyle::new()
-                .background(ColorRef::token("status.success.bg"))
-                .foreground(ColorRef::token("status.success.fg")),
-            "warning" => NodeStyle::new()
-                .background(ColorRef::token("status.warning.bg"))
-                .foreground(ColorRef::token("status.warning.fg")),
-            "info" => NodeStyle::new()
-                .background(ColorRef::token("status.info.bg"))
-                .foreground(ColorRef::token("status.info.fg")),
+                .border(border("border.default"))
+                .radius(radius_tok("md")),
+            _ => NodeStyle::new(),
+        },
+        Statistic => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "plain" | "ghost" => NodeStyle::new()
+                .background(token("surface.canvas").with_alpha(0.0))
+                .border(no_border()),
+            _ => NodeStyle::new(),
+        },
+        List => match variant.as_str() {
+            "" | "default" => NodeStyle::new(),
+            "bordered" => NodeStyle::new().border(border("border.default")),
             _ => NodeStyle::new(),
         },
         _ => NodeStyle::new(),
     }
 }
 
-fn size_style(role: trel_core::Role, size: &str) -> NodeStyle {
+/// Size overlay for a role (`xs`, `sm`, `md`/`default`, `lg`, `icon`, ...).
+/// Unknown size names resolve to an empty overlay.
+pub fn size_style(role: trel_core::Role, size: &str) -> NodeStyle {
     // (see tests at the bottom for layering expectations)
     use trel_core::Role::*;
     let size = size.to_ascii_lowercase();
     match role {
-        Button | IconButton => match size.as_str() {
+        Button => match size.as_str() {
             "xs" => NodeStyle::new()
-                .with_height(Dimension::px(28.0))
-                .padding(Edges::xy(Dimension::px(8.0), Dimension::px(2.0))),
+                .with_height(px(24.0))
+                .padding(edges(8.0, 2.0))
+                .gap(px(4.0))
+                .text(TextStyle {
+                    font_size: Some(FontSize::Scale("xs".into())),
+                    ..TextStyle::default()
+                }),
             "sm" => NodeStyle::new()
-                .with_height(Dimension::px(32.0))
-                .padding(Edges::xy(Dimension::px(12.0), Dimension::px(4.0))),
+                .with_height(px(32.0))
+                .padding(edges(12.0, 4.0))
+                .gap(px(6.0)),
             "md" | "default" | "" => NodeStyle::new(),
             "lg" => NodeStyle::new()
-                .with_height(Dimension::px(40.0))
-                .padding(Edges::xy(Dimension::px(24.0), Dimension::px(8.0))),
+                .with_height(px(40.0))
+                .padding(edges(24.0, 8.0))
+                .gap(px(8.0)),
             "icon" => NodeStyle::new()
-                .with_width(Dimension::px(36.0))
-                .with_height(Dimension::px(36.0))
-                .padding(Edges::all(Dimension::px(0.0))),
+                .with_width(px(36.0))
+                .with_height(px(36.0))
+                .padding(all_edges(0.0)),
+            "icon-xs" => NodeStyle::new()
+                .with_width(px(24.0))
+                .with_height(px(24.0))
+                .padding(all_edges(0.0)),
+            "icon-sm" => NodeStyle::new()
+                .with_width(px(32.0))
+                .with_height(px(32.0))
+                .padding(all_edges(0.0)),
+            "icon-lg" => NodeStyle::new()
+                .with_width(px(40.0))
+                .with_height(px(40.0))
+                .padding(all_edges(0.0)),
             _ => NodeStyle::new(),
         },
-        Textarea | TextInput | Search => match size.as_str() {
-            "sm" => NodeStyle::new().with_height(Dimension::px(32.0)),
-            "lg" => NodeStyle::new().with_height(Dimension::px(40.0)),
+        IconButton => match size.as_str() {
+            "xs" | "icon-xs" => NodeStyle::new()
+                .with_width(px(24.0))
+                .with_height(px(24.0))
+                .padding(all_edges(0.0)),
+            "sm" | "icon-sm" => NodeStyle::new()
+                .with_width(px(32.0))
+                .with_height(px(32.0))
+                .padding(all_edges(0.0)),
+            "lg" | "icon-lg" => NodeStyle::new()
+                .with_width(px(40.0))
+                .with_height(px(40.0))
+                .padding(all_edges(0.0)),
+            _ => NodeStyle::new(),
+        },
+        Textarea => match size.as_str() {
+            "sm" => NodeStyle::new().min_height(px(48.0)),
+            "lg" => NodeStyle::new().min_height(px(96.0)),
+            _ => NodeStyle::new(),
+        },
+        RichText => match size.as_str() {
+            "sm" => NodeStyle::new().min_height(px(64.0)),
+            "lg" => NodeStyle::new().min_height(px(160.0)),
+            _ => NodeStyle::new(),
+        },
+        TextInput | Search | NumberInput | MaskedInput | TagInput | OtpInput | Combobox
+        | MultiSelect | DatePicker | TimePicker | ColorPicker => match size.as_str() {
+            "sm" => NodeStyle::new()
+                .with_height(px(32.0))
+                .padding(edges(10.0, 4.0)),
+            "lg" => NodeStyle::new()
+                .with_height(px(40.0))
+                .padding(edges(14.0, 6.0)),
             _ => NodeStyle::new(),
         },
         Card => match size.as_str() {
-            "sm" => NodeStyle::new()
-                .padding(Edges::all(Dimension::px(16.0)))
-                .gap(Dimension::px(16.0)),
-            "lg" => NodeStyle::new()
-                .padding(Edges::all(Dimension::px(32.0)))
-                .gap(Dimension::px(32.0)),
+            "sm" => NodeStyle::new().padding(all_edges(16.0)).gap(px(16.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().padding(all_edges(32.0)).gap(px(32.0)),
             _ => NodeStyle::new(),
         },
-        Badge | Tag => match size.as_str() {
+        Badge | Tag | Chip => match size.as_str() {
             "sm" => NodeStyle::new()
-                .radius(Radius::Token("radius.sm".into()))
-                .padding(Edges::xy(Dimension::px(6.0), Dimension::px(1.0))),
+                .radius(radius_tok("sm"))
+                .padding(edges(6.0, 1.0))
+                .text(TextStyle {
+                    font_size: Some(FontSize::Scale("xs".into())),
+                    ..TextStyle::default()
+                }),
+            "md" | "default" | "" => NodeStyle::new(),
             "lg" => NodeStyle::new()
-                .radius(Radius::Token("radius.md".into()))
-                .padding(Edges::xy(Dimension::px(10.0), Dimension::px(4.0))),
+                .radius(radius_tok("md"))
+                .padding(edges(10.0, 4.0))
+                .text(TextStyle {
+                    font_size: Some(FontSize::Scale("sm".into())),
+                    ..TextStyle::default()
+                }),
+            _ => NodeStyle::new(),
+        },
+        Avatar => match size.as_str() {
+            "xs" => NodeStyle::new().with_width(px(20.0)).with_height(px(20.0)),
+            "sm" => NodeStyle::new().with_width(px(24.0)).with_height(px(24.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_width(px(40.0)).with_height(px(40.0)),
+            "xl" => NodeStyle::new().with_width(px(48.0)).with_height(px(48.0)),
+            _ => NodeStyle::new(),
+        },
+        Checkbox | Radio => match size.as_str() {
+            "sm" => NodeStyle::new().with_width(px(14.0)).with_height(px(14.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_width(px(20.0)).with_height(px(20.0)),
+            _ => NodeStyle::new(),
+        },
+        Switch => match size.as_str() {
+            "sm" => NodeStyle::new().with_width(px(28.0)).with_height(px(16.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_width(px(44.0)).with_height(px(24.0)),
+            _ => NodeStyle::new(),
+        },
+        Slider => match size.as_str() {
+            "sm" => NodeStyle::new().with_height(px(4.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_height(px(8.0)),
+            _ => NodeStyle::new(),
+        },
+        Progress => match size.as_str() {
+            "sm" => NodeStyle::new().with_height(px(4.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_height(px(12.0)),
+            _ => NodeStyle::new(),
+        },
+        Skeleton => match size.as_str() {
+            "sm" => NodeStyle::new().with_height(px(12.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_height(px(24.0)),
+            _ => NodeStyle::new(),
+        },
+        Spinner | RefreshIndicator => match size.as_str() {
+            "xs" => NodeStyle::new().with_width(px(10.0)).with_height(px(10.0)),
+            "sm" => NodeStyle::new().with_width(px(12.0)).with_height(px(12.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_width(px(24.0)).with_height(px(24.0)),
+            "xl" => NodeStyle::new().with_width(px(32.0)).with_height(px(32.0)),
+            _ => NodeStyle::new(),
+        },
+        Icon => match size.as_str() {
+            "xs" => NodeStyle::new().with_width(px(12.0)).with_height(px(12.0)),
+            "sm" => NodeStyle::new().with_width(px(14.0)).with_height(px(14.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_width(px(20.0)).with_height(px(20.0)),
+            "xl" => NodeStyle::new().with_width(px(24.0)).with_height(px(24.0)),
+            _ => NodeStyle::new(),
+        },
+        SegmentedButton => match size.as_str() {
+            "sm" => NodeStyle::new()
+                .with_height(px(32.0))
+                .padding(edges(10.0, 4.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new()
+                .with_height(px(40.0))
+                .padding(edges(16.0, 8.0)),
+            _ => NodeStyle::new(),
+        },
+        ListItem => match size.as_str() {
+            "sm" => NodeStyle::new().padding(edges(8.0, 6.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().padding(edges(16.0, 12.0)),
+            _ => NodeStyle::new(),
+        },
+        Cell | ColumnHeader => match size.as_str() {
+            "sm" => NodeStyle::new().padding(edges(6.0, 6.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().padding(edges(12.0, 12.0)),
+            _ => NodeStyle::new(),
+        },
+        Calendar => match size.as_str() {
+            "sm" => NodeStyle::new().padding(all_edges(8.0)).gap(px(6.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().padding(all_edges(16.0)).gap(px(12.0)),
+            _ => NodeStyle::new(),
+        },
+        CodeViewer => match size.as_str() {
+            "sm" => NodeStyle::new().padding(all_edges(12.0)).text(TextStyle {
+                font_size: Some(FontSize::Scale("xs".into())),
+                ..TextStyle::default()
+            }),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().padding(all_edges(24.0)),
+            _ => NodeStyle::new(),
+        },
+        Empty => match size.as_str() {
+            "sm" => NodeStyle::new().padding(all_edges(16.0)).gap(px(8.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().padding(all_edges(40.0)).gap(px(16.0)),
+            _ => NodeStyle::new(),
+        },
+        Upload => match size.as_str() {
+            "sm" => NodeStyle::new().padding(all_edges(16.0)).gap(px(6.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().padding(all_edges(32.0)).gap(px(12.0)),
+            _ => NodeStyle::new(),
+        },
+        Dialog | ConfirmDialog | Drawer | BottomSheet | Toast | Popover | HoverCard | PopupMenu
+        | ContextMenu | CommandPalette => match size.as_str() {
+            "sm" => NodeStyle::new().padding(all_edges(16.0)).gap(px(12.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().padding(all_edges(32.0)).gap(px(20.0)),
+            _ => NodeStyle::new(),
+        },
+        Tab => match size.as_str() {
+            "sm" => NodeStyle::new()
+                .with_height(px(28.0))
+                .padding(edges(10.0, 4.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new()
+                .with_height(px(36.0))
+                .padding(edges(16.0, 8.0)),
+            _ => NodeStyle::new(),
+        },
+        NavigationDrawer => match size.as_str() {
+            "sm" => NodeStyle::new().with_width(px(208.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_width(px(320.0)),
+            "icon" => NodeStyle::new()
+                .with_width(px(56.0))
+                .padding(edges(8.0, 12.0)),
+            _ => NodeStyle::new(),
+        },
+        NavigationRail => match size.as_str() {
+            "sm" => NodeStyle::new().with_width(px(48.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_width(px(72.0)),
+            _ => NodeStyle::new(),
+        },
+        NavigationBar | AppBar => match size.as_str() {
+            "sm" => NodeStyle::new().with_height(px(48.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_height(px(64.0)),
+            _ => NodeStyle::new(),
+        },
+        Toolbar => match size.as_str() {
+            "sm" => NodeStyle::new().with_height(px(32.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_height(px(48.0)),
+            _ => NodeStyle::new(),
+        },
+        Scrollbar => match size.as_str() {
+            "sm" | "thin" => NodeStyle::new().with_width(px(4.0)),
+            "md" | "default" | "" => NodeStyle::new(),
+            "lg" => NodeStyle::new().with_width(px(12.0)),
             _ => NodeStyle::new(),
         },
         _ => NodeStyle::new(),
     }
+}
+
+fn border_token_for_sidebar() -> &'static str {
+    "sidebar.border"
 }
 
 #[cfg(test)]
@@ -1085,5 +2540,678 @@ mod tests {
         let diagnostics = validate_tree_style(&tree, &theme);
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].code(), "style/out-of-range");
+    }
+
+    fn merged_style(role: Role, variant: Option<&str>, size: Option<&str>) -> NodeStyle {
+        let mut style = role_default_style(role);
+        if let Some(variant) = variant {
+            style.merge_from(&variant_style(role, variant));
+        }
+        if let Some(size) = size {
+            style.merge_from(&size_style(role, size));
+        }
+        style
+    }
+
+    fn assert_style_valid_on_all_themes(role: Role, style: &NodeStyle, context: &str) {
+        for (label, theme) in [
+            ("shadcn", Theme::shadcn_zinc()),
+            ("light", Theme::light()),
+            ("dark", Theme::dark()),
+        ] {
+            let diagnostics = style.validate(role, Some(&theme));
+            assert!(
+                diagnostics.is_empty(),
+                "{role:?} {context} on {label}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shadcn_component_list_covers_all_67_entries() {
+        assert_eq!(SHADCN_COMPONENTS.len(), 67);
+        let mut names: Vec<&str> = SHADCN_COMPONENTS.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 67);
+        for (name, role) in SHADCN_COMPONENTS {
+            assert_eq!(shadcn_component_role(name), Some(*role));
+            // Every mapped component has a non-empty baseline or is a raw layout container.
+            let style = role_default_style(*role);
+            assert_style_valid_on_all_themes(*role, &style, &format!("component {name}"));
+        }
+        assert_eq!(shadcn_component_role("not-a-component"), None);
+    }
+
+    #[test]
+    fn shadcn_default_helpers_select_the_complete_shadcn_theme() {
+        let shadcn = Theme::shadcn_zinc();
+        assert_eq!(Theme::shadcn_default(), shadcn);
+        assert_eq!(Theme::default_ui(), shadcn);
+        for (name, _) in crate::tokens() {
+            assert!(shadcn.has_token(name), "missing shadcn token {name}");
+        }
+        assert_eq!(shadcn.get("--focus-ring"), Some("rgba(161, 161, 170, 0.5)"));
+        assert_eq!(
+            shadcn.get_dark("--focus-ring"),
+            Some("rgba(212, 212, 216, 0.4)")
+        );
+        assert_eq!(shadcn.get("--scrim"), Some("rgba(0, 0, 0, 0.5)"));
+        assert_eq!(
+            shadcn.resolve_token("shadow.focus_halo", false),
+            Some("0 0 0 3px rgba(161, 161, 170, 0.5)")
+        );
+        assert_eq!(shadcn.resolve_token("sidebar.ring", false), Some("#A1A1AA"));
+        // Effects are themed by shadcn-zinc instead of leaking Geist blue.
+        assert_ne!(
+            shadcn.get("--accent-halo"),
+            Theme::light().get("--accent-halo")
+        );
+        assert_ne!(
+            shadcn.get("--accent-soft"),
+            Theme::light().get("--accent-soft")
+        );
+    }
+
+    #[test]
+    fn every_role_default_compiles_without_diagnostics() {
+        for role in Role::ALL {
+            let style = role_default_style(role);
+            assert_style_valid_on_all_themes(role, &style, "default");
+        }
+    }
+
+    #[test]
+    fn shadcn_variant_and_size_matrix_compiles_without_diagnostics() {
+        let matrix: &[(Role, &[&str], &[&str])] = &[
+            (
+                Role::Button,
+                &[
+                    "default",
+                    "primary",
+                    "secondary",
+                    "destructive",
+                    "danger",
+                    "outline",
+                    "ghost",
+                    "link",
+                ],
+                &[
+                    "xs", "sm", "md", "default", "lg", "icon", "icon-xs", "icon-sm", "icon-lg",
+                ],
+            ),
+            (
+                Role::IconButton,
+                &["default", "secondary", "destructive", "outline", "ghost"],
+                &["xs", "sm", "md", "lg", "icon"],
+            ),
+            (
+                Role::Badge,
+                &[
+                    "default",
+                    "primary",
+                    "secondary",
+                    "destructive",
+                    "danger",
+                    "outline",
+                    "success",
+                    "warning",
+                    "info",
+                    "muted",
+                    "ghost",
+                    "link",
+                ],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::Tag,
+                &["default", "secondary", "destructive", "outline"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::Chip,
+                &[
+                    "default",
+                    "secondary",
+                    "outline",
+                    "success",
+                    "warning",
+                    "info",
+                ],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::Card,
+                &[
+                    "default",
+                    "plain",
+                    "outlined",
+                    "elevated",
+                    "ghost",
+                    "secondary",
+                    "muted",
+                    "interactive",
+                ],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::Banner,
+                &[
+                    "default",
+                    "info",
+                    "success",
+                    "warning",
+                    "danger",
+                    "destructive",
+                ],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::Toast,
+                &[
+                    "default",
+                    "info",
+                    "success",
+                    "warning",
+                    "danger",
+                    "destructive",
+                ],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::Status,
+                &["default", "info", "success", "warning", "danger", "muted"],
+                &[],
+            ),
+            (
+                Role::Text,
+                &[
+                    "default",
+                    "muted",
+                    "secondary",
+                    "lead",
+                    "small",
+                    "mono",
+                    "link",
+                    "danger",
+                    "blockquote",
+                ],
+                &[],
+            ),
+            (
+                Role::Heading,
+                &["default", "h1", "h2", "h3", "h4", "muted"],
+                &[],
+            ),
+            (
+                Role::TextInput,
+                &["default", "outline", "filled", "ghost", "destructive"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::Search,
+                &["default", "filled", "ghost"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::NumberInput,
+                &["default", "filled"],
+                &["sm", "md", "lg"],
+            ),
+            (Role::MaskedInput, &["default"], &["sm", "md", "lg"]),
+            (Role::TagInput, &["default"], &["sm", "md", "lg"]),
+            (Role::OtpInput, &["default"], &["sm", "md", "lg"]),
+            (
+                Role::Textarea,
+                &["default", "filled", "ghost", "invalid"],
+                &["sm", "md", "lg"],
+            ),
+            (Role::RichText, &["default", "ghost"], &["sm", "md", "lg"]),
+            (
+                Role::Combobox,
+                &["default", "outline", "filled", "ghost"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::MultiSelect,
+                &["default", "filled"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::DatePicker,
+                &["default", "outline"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::TimePicker,
+                &["default", "outline"],
+                &["sm", "md", "lg"],
+            ),
+            (Role::ColorPicker, &["default"], &["sm", "md", "lg"]),
+            (
+                Role::TabList,
+                &["default", "pills", "line", "underline", "ghost"],
+                &[],
+            ),
+            (
+                Role::Tab,
+                &["default", "pills", "line", "underline", "ghost"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::Separator,
+                &["default", "horizontal", "vertical", "strong", "subtle"],
+                &[],
+            ),
+            (
+                Role::Progress,
+                &["default", "success", "warning", "danger", "info"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::Spinner,
+                &[
+                    "default", "primary", "muted", "inverse", "success", "danger",
+                ],
+                &["xs", "sm", "md", "default", "lg", "xl"],
+            ),
+            (
+                Role::RefreshIndicator,
+                &["default", "primary", "muted"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::Avatar,
+                &["default"],
+                &["xs", "sm", "md", "default", "lg", "xl"],
+            ),
+            (Role::Checkbox, &["default"], &["sm", "md", "lg"]),
+            (Role::Radio, &["default"], &["sm", "md", "lg"]),
+            (Role::Switch, &["default"], &["sm", "md", "lg"]),
+            (Role::Slider, &["default"], &["sm", "md", "lg"]),
+            (Role::Skeleton, &["default"], &["sm", "md", "lg"]),
+            (
+                Role::ListItem,
+                &["default", "muted", "destructive", "outline"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::Table,
+                &["default", "bordered", "borderless", "plain"],
+                &[],
+            ),
+            (Role::Row, &["default", "selected", "striped"], &[]),
+            (
+                Role::Cell,
+                &["default", "end", "center", "muted"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::ColumnHeader,
+                &["default", "end", "center", "muted"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::FormField,
+                &["default", "vertical", "horizontal", "inline"],
+                &[],
+            ),
+            (
+                Role::Dialog,
+                &["default", "destructive"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::ConfirmDialog,
+                &["default", "destructive", "danger"],
+                &["sm", "md", "lg"],
+            ),
+            (Role::Drawer, &["default", "sheet"], &["sm", "md", "lg"]),
+            (Role::BottomSheet, &["default"], &["sm", "md", "lg"]),
+            (Role::Popover, &["default"], &["sm", "md", "lg"]),
+            (Role::HoverCard, &["default"], &["sm", "md", "lg"]),
+            (Role::PopupMenu, &["default"], &["sm", "md", "lg"]),
+            (Role::ContextMenu, &["default"], &["sm", "md", "lg"]),
+            (Role::CommandPalette, &["default"], &["sm", "md", "lg"]),
+            (Role::Tooltip, &["default", "inverse", "light"], &[]),
+            (
+                Role::Calendar,
+                &["default", "plain", "ghost"],
+                &["sm", "md", "lg"],
+            ),
+            (Role::Chart, &["default", "card", "plain", "minimal"], &[]),
+            (
+                Role::CodeViewer,
+                &["default", "plain", "minimal"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::Empty,
+                &["default", "plain"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::Upload,
+                &["default", "plain", "solid"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (Role::ExpansionTile, &["default", "ghost", "outline"], &[]),
+            (
+                Role::NavigationDrawer,
+                &["default", "floating", "inset"],
+                &["sm", "md", "default", "lg", "icon"],
+            ),
+            (
+                Role::NavigationRail,
+                &["default", "floating"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::NavigationBar,
+                &["default", "floating", "ghost"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (
+                Role::AppBar,
+                &["default", "floating", "ghost"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::Toolbar,
+                &["default", "floating", "ghost"],
+                &["sm", "md", "lg"],
+            ),
+            (
+                Role::SegmentedButton,
+                &["default", "ghost", "outline", "secondary"],
+                &["sm", "md", "default", "lg"],
+            ),
+            (Role::Statistic, &["default", "plain", "ghost"], &[]),
+            (Role::List, &["default", "bordered"], &[]),
+            (Role::Icon, &["default"], &["xs", "sm", "md", "lg", "xl"]),
+            (Role::Scrollbar, &["default"], &["sm", "thin", "md", "lg"]),
+        ];
+
+        for (role, variants, sizes) in matrix {
+            let mut variants_with_none: Vec<Option<&str>> =
+                variants.iter().copied().map(Some).collect();
+            variants_with_none.push(None);
+            let mut sizes_with_none: Vec<Option<&str>> = sizes.iter().copied().map(Some).collect();
+            sizes_with_none.push(None);
+            for variant in &variants_with_none {
+                for size in &sizes_with_none {
+                    let style = merged_style(*role, *variant, *size);
+                    let context = format!("variant={variant:?} size={size:?}");
+                    assert_style_valid_on_all_themes(*role, &style, &context);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_boolean_node_states_resolve_for_every_role() {
+        let shadcn = Theme::shadcn_zinc();
+        let light = StyleResolver::new(&shadcn, ThemeScheme::Light);
+        let dark = StyleResolver::new(&shadcn, ThemeScheme::Dark);
+
+        let mut states = vec![NodeState::default()];
+        // Each individual boolean flag toggled on, plus the fully-active state.
+        states.push(NodeState {
+            focused: true,
+            ..NodeState::default()
+        });
+        states.push(NodeState {
+            selected: true,
+            ..NodeState::default()
+        });
+        states.push(NodeState {
+            required: true,
+            ..NodeState::default()
+        });
+        states.push(NodeState {
+            read_only: true,
+            ..NodeState::default()
+        });
+        states.push(NodeState {
+            busy: true,
+            ..NodeState::default()
+        });
+        states.push(NodeState {
+            hovered: true,
+            ..NodeState::default()
+        });
+        states.push(NodeState {
+            pressed: true,
+            ..NodeState::default()
+        });
+        states.push(NodeState {
+            dragging: true,
+            ..NodeState::default()
+        });
+        states.push(NodeState {
+            drop_target: true,
+            ..NodeState::default()
+        });
+        let all = NodeState {
+            enabled: false,
+            focused: true,
+            selected: true,
+            checked: Some(true),
+            expanded: Some(true),
+            required: true,
+            read_only: true,
+            busy: true,
+            invalid: Some("bad".into()),
+            hovered: true,
+            pressed: true,
+            dragging: true,
+            drop_target: true,
+        };
+        states.push(all);
+
+        for role in Role::ALL {
+            for state in &states {
+                let node = Node::new("node", role, "Node").with_state(state.clone());
+                let _ = light.resolve_node(&node);
+                let _ = dark.resolve_node(&node);
+            }
+        }
+    }
+
+    #[test]
+    fn all_boolean_combinations_compile_for_interactive_roles() {
+        let shadcn = Theme::shadcn_zinc();
+        let light = StyleResolver::new(&shadcn, ThemeScheme::Light);
+        let dark = StyleResolver::new(&shadcn, ThemeScheme::Dark);
+        let roles = [
+            Role::Button,
+            Role::TextInput,
+            Role::Checkbox,
+            Role::Switch,
+            Role::ListItem,
+            Role::Dialog,
+            Role::Card,
+            Role::Row,
+            Role::Upload,
+            Role::Tab,
+        ];
+        for bits in 0u16..1024 {
+            let state = NodeState {
+                enabled: bits & 1 != 0,
+                focused: bits & 2 != 0,
+                selected: bits & 4 != 0,
+                required: bits & 8 != 0,
+                read_only: bits & 16 != 0,
+                busy: bits & 32 != 0,
+                hovered: bits & 64 != 0,
+                pressed: bits & 128 != 0,
+                dragging: bits & 256 != 0,
+                drop_target: bits & 512 != 0,
+                checked: None,
+                expanded: None,
+                invalid: None,
+            };
+            for role in roles {
+                let node = Node::new("node", role, "Node").with_state(state.clone());
+                let _ = light.resolve_node(&node);
+                let _ = dark.resolve_node(&node);
+            }
+        }
+    }
+
+    #[test]
+    fn shadcn_resolved_defaults_match_visual_baseline_in_light_and_dark() {
+        let theme = Theme::shadcn_zinc();
+        let light = StyleResolver::new(&theme, ThemeScheme::Light);
+        let dark = StyleResolver::new(&theme, ThemeScheme::Dark);
+
+        let button = Node::new("b", Role::Button, "Save");
+        let compiled = light.resolve_node(&button);
+        assert_eq!(
+            compiled.background,
+            Some(CompiledBackground::Color(
+                ResolvedColor::parse("#18181B").unwrap()
+            ))
+        );
+        assert_eq!(
+            compiled.foreground,
+            Some(ResolvedColor::parse("#FAFAFA").unwrap())
+        );
+        assert_eq!(compiled.radius, Some(CompiledRadius::uniform(8.0)));
+        assert_eq!(compiled.height, Some(ResolvedDimension::Px(36.0)));
+        assert_eq!(
+            compiled.text.as_ref().and_then(|t| t.font_size),
+            Some(CompiledFontSize::Px(14.0))
+        );
+
+        let dark_button = dark.resolve_node(&button);
+        assert_eq!(
+            dark_button.background,
+            Some(CompiledBackground::Color(
+                ResolvedColor::parse("#FAFAFA").unwrap()
+            ))
+        );
+        assert_eq!(
+            dark_button.foreground,
+            Some(ResolvedColor::parse("#18181B").unwrap())
+        );
+
+        let input = Node::new("i", Role::TextInput, "Email");
+        let compiled = light.resolve_node(&input);
+        assert_eq!(compiled.height, Some(ResolvedDimension::Px(36.0)));
+        assert_eq!(compiled.radius, Some(CompiledRadius::uniform(8.0)));
+        assert_eq!(
+            compiled.background,
+            Some(CompiledBackground::Color(
+                ResolvedColor::parse("#FFFFFF").unwrap()
+            ))
+        );
+        assert_eq!(
+            compiled.border.unwrap().color,
+            Some(ResolvedColor::parse("#E4E4E7").unwrap())
+        );
+        let focused = light.resolve(
+            Role::TextInput,
+            None,
+            None,
+            &NodeState {
+                focused: true,
+                ..NodeState::default()
+            },
+            None,
+        );
+        assert_eq!(
+            focused.shadow.as_ref().map(|s| s.css.as_str()),
+            Some("0 0 0 3px rgba(161, 161, 170, 0.5)")
+        );
+        let dark_input = dark.resolve_node(&input);
+        assert_eq!(
+            dark_input.background,
+            Some(CompiledBackground::Color(
+                ResolvedColor::parse("#09090B").unwrap()
+            ))
+        );
+
+        let card = light.resolve_node(&Node::new("c", Role::Card, "Card"));
+        assert_eq!(card.radius, Some(CompiledRadius::uniform(14.0)));
+        assert_eq!(
+            card.padding.as_ref().and_then(|p| p.top),
+            Some(ResolvedDimension::Px(24.0))
+        );
+
+        let dialog = light.resolve_node(&Node::new("d", Role::Dialog, "Dialog"));
+        assert_eq!(dialog.radius, Some(CompiledRadius::uniform(10.0)));
+        assert_eq!(dialog.max_width, Some(ResolvedDimension::Px(512.0)));
+
+        let checkbox = light.resolve_node(&Node::new("cb", Role::Checkbox, "Accept").with_state(
+            NodeState {
+                checked: Some(true),
+                ..NodeState::default()
+            },
+        ));
+        assert_eq!(
+            checkbox.background,
+            Some(CompiledBackground::Color(
+                ResolvedColor::parse("#18181B").unwrap()
+            ))
+        );
+        assert_eq!(checkbox.width, Some(ResolvedDimension::Px(16.0)));
+    }
+
+    #[test]
+    fn size_and_variant_layers_match_shadcn_geometry() {
+        let theme = Theme::shadcn_zinc();
+        let light = StyleResolver::new(&theme, ThemeScheme::Light);
+        for (size, height) in [("xs", 24.0), ("sm", 32.0), ("md", 36.0), ("lg", 40.0)] {
+            let node = Node::new("b", Role::Button, "Button").size(size);
+            let compiled = light.resolve_node(&node);
+            assert_eq!(
+                compiled.height,
+                Some(ResolvedDimension::Px(height)),
+                "button size {size}"
+            );
+        }
+        let icon = light.resolve_node(
+            &Node::new("b", Role::Button, "Button")
+                .size("icon")
+                .variant("outline"),
+        );
+        assert_eq!(icon.width, Some(ResolvedDimension::Px(36.0)));
+        assert_eq!(icon.height, Some(ResolvedDimension::Px(36.0)));
+        assert_eq!(
+            icon.padding.as_ref().and_then(|p| p.left),
+            Some(ResolvedDimension::Px(0.0))
+        );
+
+        let destructive =
+            light.resolve_node(&Node::new("b", Role::Button, "Delete").variant("destructive"));
+        assert_eq!(
+            destructive.background,
+            Some(CompiledBackground::Color(
+                ResolvedColor::parse("#EF4444").unwrap()
+            ))
+        );
+        let hovered_destructive = light.resolve(
+            Role::Button,
+            Some("destructive"),
+            None,
+            &NodeState {
+                hovered: true,
+                ..NodeState::default()
+            },
+            None,
+        );
+        assert_eq!(
+            hovered_destructive.background,
+            Some(CompiledBackground::Color(
+                ResolvedColor::parse("#EF4444").unwrap()
+            ))
+        );
+
+        let ghost = light.resolve_node(&Node::new("b", Role::Button, "Ghost").variant("ghost"));
+        let Some(CompiledBackground::Color(ghost_bg)) = ghost.background else {
+            panic!("ghost button should have a resolved transparent background");
+        };
+        assert_eq!(ghost_bg.a, 0.0);
     }
 }

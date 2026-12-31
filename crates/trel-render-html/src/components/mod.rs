@@ -25,7 +25,7 @@ pub(crate) use navigation::*;
 /// Renders a single semantic node as a standalone component (used for cards, galleries and
 /// any role that is not part of the fixed window/screen/table/dialog layout).
 pub(crate) fn render_component(node: &Node) -> String {
-    match node.role {
+    let html = match node.role {
         Role::Button => render_button(node, false),
         Role::IconButton => render_icon_button(node),
         Role::Switch => render_switch_choice(node),
@@ -144,7 +144,8 @@ pub(crate) fn render_component(node: &Node) -> String {
         Role::Toast => render_toast(node),
         Role::Dialog => render_dialog(node),
         _ => render_generic(node),
-    }
+    };
+    crate::style::apply_node_style(node, html)
 }
 
 pub(crate) fn render_generic(node: &Node) -> String {

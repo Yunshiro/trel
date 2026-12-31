@@ -4,7 +4,7 @@ use super::*;
 use crate::icons::*;
 use crate::util::*;
 pub(crate) fn render_cell(node: &Node) -> String {
-    match node.role {
+    let html = match node.role {
         Role::Checkbox => {
             let checked = node.state.checked.unwrap_or(false);
             let disabled = if node.state.enabled { "" } else { " disabled" };
@@ -96,7 +96,8 @@ pub(crate) fn render_cell(node: &Node) -> String {
             }
         }
         _ => format!(r#"<td>{}</td>"#, render_generic(node)),
-    }
+    };
+    crate::style::apply_node_style(node, html)
 }
 
 pub(crate) fn sort_svg(direction: Option<&str>) -> String {
@@ -242,10 +243,10 @@ pub(crate) fn render_table(node: &Node) -> String {
                 } else {
                     format!(r#" data-node="{}""#, escape_html(&header.id))
                 };
-                let _ = write!(
-                    out,
+                let th_html = format!(
                     r#"<th scope="col" class="{th_class}"{style_attr}{node_attr}>{content}</th>"#
                 );
+                out.push_str(&crate::style::apply_node_style(header, th_html));
             }
             None => {
                 let _ = write!(
@@ -284,18 +285,18 @@ pub(crate) fn render_table(node: &Node) -> String {
                 format!("--i:{index}")
             };
             let row_action = preferred_action_attr(row, &[Action::Select, Action::Click]);
-            let _ = write!(
-                out,
+            let mut row_html = format!(
                 r#"<tr class="{classes}" style="{style}"{row_action} data-node="{}"{aria_disabled}>"#,
                 escape_html(&row.id),
                 aria_disabled = aria_disabled(row)
             );
             for &col in &visible {
                 if let Some(cell) = row.children.get(col) {
-                    out.push_str(&render_cell(cell));
+                    row_html.push_str(&render_cell(cell));
                 }
             }
-            out.push_str("</tr>");
+            row_html.push_str("</tr>");
+            out.push_str(&crate::style::apply_node_style(row, row_html));
             if row.state.expanded == Some(true) {
                 let mut detail = String::new();
                 for cell in &row.children {

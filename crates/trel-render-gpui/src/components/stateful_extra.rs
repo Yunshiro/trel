@@ -16,6 +16,10 @@ use crate::components::stateful::{
     bounds_probe, emit_click_listener, focus_mouse_binding, probeable, render_node_stateful,
     with_focus_ring, RenderCtx,
 };
+use crate::components::style::{
+    apply_style, apply_text_style, background_color, border_color, border_width, foreground_color,
+    uniform_radius,
+};
 use crate::icons;
 use crate::text::TypeScale;
 use crate::virtual_scroll::{node_virtual_config, VirtualListState, VirtualRenderStats};
@@ -189,6 +193,7 @@ pub(crate) fn render_list_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyE
 
 pub(crate) fn render_table_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let (headers, rows) = table_parts(node);
     let rows = slice_table_rows(node, rows);
     let tokens = node.compile_props();
@@ -205,10 +210,12 @@ pub(crate) fn render_table_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> Any
         .flex()
         .flex_col()
         .w_full()
-        .rounded(px(theme.radii.md))
-        .border_1()
-        .border_color(theme.colors.hairline.to_hsla())
-        .bg(theme.colors.canvas.to_gpui())
+        .rounded(px(uniform_radius(&compiled, theme.radii.md)))
+        .border(px(border_width(&compiled, 1.0)))
+        .border_color(border_color(&compiled, theme.colors.hairline).to_hsla())
+        .bg(background_color(&compiled)
+            .unwrap_or(theme.colors.canvas)
+            .to_gpui())
         .overflow_hidden();
     if !header_nodes.is_empty() {
         table = table.child(
@@ -264,6 +271,7 @@ pub(crate) fn render_table_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> Any
             }
         }
     }
+    let table = apply_style(table, &compiled);
     probeable(table, ctx, &node.id).into_any_element()
 }
 
@@ -767,6 +775,7 @@ pub(crate) fn render_segmented_button_stateful(node: &Node, ctx: &mut RenderCtx<
 
 pub(crate) fn render_column_header_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let column = node.compile_props().column_header_props();
     if column.hidden {
         return div().into_any_element();
@@ -783,8 +792,8 @@ pub(crate) fn render_column_header_stateful(node: &Node, ctx: &mut RenderCtx<'_>
         .gap(px(4.0))
         .px(px(theme.spacing.sm))
         .py(px(6.0))
-        .border_b_1()
-        .border_color(theme.colors.hairline.to_hsla());
+        .border_b(px(border_width(&compiled, 1.0)))
+        .border_color(border_color(&compiled, theme.colors.hairline).to_hsla());
     cell = match width {
         Some(width) => cell.w(px(width)).flex_shrink_0(),
         None => cell.flex_1(),
@@ -797,11 +806,14 @@ pub(crate) fn render_column_header_stateful(node: &Node, ctx: &mut RenderCtx<'_>
     {
         label.push_str(if sort == "asc" { " ↑" } else { " ↓" });
     }
-    cell = cell.child(styled_text(
-        div().truncate().child(SharedString::from(label)),
-        theme,
-        TypeScale::Label,
-        theme.colors.ink,
+    cell = cell.child(apply_text_style(
+        styled_text(
+            div().truncate().child(SharedString::from(label)),
+            theme,
+            TypeScale::Label,
+            foreground_color(&compiled, theme.colors.ink),
+        ),
+        &compiled,
     ));
     if !node.children.is_empty() {
         let children: Vec<AnyElement> = node
@@ -811,7 +823,7 @@ pub(crate) fn render_column_header_stateful(node: &Node, ctx: &mut RenderCtx<'_>
             .collect();
         cell = cell.child(div().flex().flex_row().items_center().children(children));
     }
-    let stateful = cell.id(node.id.clone());
+    let stateful = apply_style(cell, &compiled).id(node.id.clone());
     let stateful = if enabled {
         let stateful = stateful.track_focus(&handle);
         let stateful = focus_mouse_binding(stateful, ctx.view.clone(), node.id.clone(), handle);
@@ -831,12 +843,15 @@ pub(crate) fn render_column_header_stateful(node: &Node, ctx: &mut RenderCtx<'_>
         stateful.opacity(0.55)
     };
     with_focus_ring(stateful, enabled && focused, theme)
-        .bg(theme.colors.subtle.to_gpui())
+        .bg(background_color(&compiled)
+            .unwrap_or(theme.colors.subtle)
+            .to_gpui())
         .into_any_element()
 }
 
 pub(crate) fn render_cell_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let text = node
         .value
         .clone()
@@ -859,9 +874,11 @@ pub(crate) fn render_cell_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyE
         .min_w(px(24.0))
         .px(px(theme.spacing.sm))
         .py(px(6.0))
-        .border_b_1()
-        .border_color(theme.colors.hairline.to_hsla());
-    if node.state.selected {
+        .border_b(px(border_width(&compiled, 1.0)))
+        .border_color(border_color(&compiled, theme.colors.hairline).to_hsla());
+    if let Some(bg) = background_color(&compiled) {
+        cell = cell.bg(bg.to_gpui());
+    } else if node.state.selected {
         cell = cell.bg(theme.colors.accent_soft.to_gpui());
     }
     let display = if text.is_empty() && mono {
@@ -869,15 +886,18 @@ pub(crate) fn render_cell_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyE
     } else {
         text
     };
-    cell = cell.child(styled_text(
-        div().truncate().child(SharedString::from(display)),
-        theme,
-        if mono {
-            TypeScale::Mono
-        } else {
-            TypeScale::Small
-        },
-        theme.colors.ink,
+    cell = cell.child(apply_text_style(
+        styled_text(
+            div().truncate().child(SharedString::from(display)),
+            theme,
+            if mono {
+                TypeScale::Mono
+            } else {
+                TypeScale::Small
+            },
+            foreground_color(&compiled, theme.colors.ink),
+        ),
+        &compiled,
     ));
     if !node.children.is_empty() {
         let children: Vec<AnyElement> = node
@@ -887,7 +907,7 @@ pub(crate) fn render_cell_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyE
             .collect();
         cell = cell.child(div().flex().flex_row().items_center().children(children));
     }
-    let stateful = cell.id(node.id.clone());
+    let stateful = apply_style(cell, &compiled).id(node.id.clone());
     let stateful = if enabled {
         let stateful = stateful.track_focus(&handle);
         let stateful = focus_mouse_binding(stateful, ctx.view.clone(), node.id.clone(), handle);

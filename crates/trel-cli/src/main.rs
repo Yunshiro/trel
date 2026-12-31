@@ -282,7 +282,7 @@ enum Command {
     /// Stop the running session
     Stop,
     /// Render the current semantic tree as a self-contained HTML preview using the
-    /// project's theme tokens (or the built-in Geist Light theme)
+    /// project's theme tokens (or the built-in shadcn/ui Zinc theme)
     Preview {
         /// Output HTML path (default: `<project>/.trel/preview.html`)
         #[arg(long)]
@@ -296,7 +296,7 @@ enum Command {
         /// Port for --serve
         #[arg(long, default_value_t = 4173)]
         port: u16,
-        /// Theme for the preview: light (default) | dark | auto (follow prefers-color-scheme)
+        /// Theme for the preview: light | dark | auto (follow prefers-color-scheme) | built-in name (shadcn-zinc is default)
         #[arg(long)]
         theme: Option<String>,
         /// Custom theme TOML file for the preview (overrides app.theme; relative paths
@@ -1325,7 +1325,7 @@ fn render_live_html(
     let options = trel_render_html::RenderOptions {
         status: "Live session".into(),
         footer_left: "Trel · interactive preview".into(),
-        footer_right: "Geist Light · click, type, sort — actions drive the live session".into(),
+        footer_right: "shadcn/ui Zinc · click, type, sort — actions drive the live session".into(),
         interactive: true,
         preview_token: Some(token.to_string()),
         theme: theme.clone(),

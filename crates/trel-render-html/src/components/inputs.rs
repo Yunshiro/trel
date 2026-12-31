@@ -410,8 +410,7 @@ pub(crate) fn render_segmented_button(node: &Node) -> String {
         } else {
             " disabled"
         };
-        let _ = write!(
-            segments,
+        let segment = format!(
             r#"<button class="{classes}" type="button"{action_attr} aria-pressed="{selected}" tabindex="{tabindex}" data-node="{id}"{disabled_attr}>{label}</button>"#,
             id = escape_html(&child.id),
             action_attr = action_attr,
@@ -419,6 +418,7 @@ pub(crate) fn render_segmented_button(node: &Node) -> String {
             label = escape_html(&child.label),
             tabindex = if index == active { "0" } else { "-1" }
         );
+        segments.push_str(&crate::style::apply_node_style(child, segment));
     }
     format!(
         r#"<div class="trel-segmented" role="group"{aria} data-node="{id}">{segments}</div>"#,

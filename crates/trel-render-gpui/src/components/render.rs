@@ -3,11 +3,17 @@
 use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, relative, AnyElement, Div, SharedString, Stateful};
-use trel_core::{Action, Node, Role};
+use trel_core::{Action, Node, Role, StyleState};
+use trel_theme::ResolvedDimension;
 
 use crate::animation::{interaction_graph, InteractionKind, InteractionTarget};
 use crate::components::dispatch::RenderKind;
 use crate::components::more::apply_box_constraints;
+use crate::components::style::{
+    apply_label_text_style, apply_style, apply_text_style, background_color, border_color,
+    border_width, foreground_color, resolve_icon_button_style, resolve_with_selected,
+    state_background, state_border, state_foreground, uniform_radius, wrap_explicit_style,
+};
 use crate::icons;
 use crate::layout::{self, Align};
 use crate::text::{self, TypeScale};
@@ -43,7 +49,7 @@ pub struct RenderContext<'a> {
 
 /// Renders one semantic node and its subtree into a GPUI element.
 pub fn render_node(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
-    match RenderKind::for_role(node.role) {
+    let element = match RenderKind::for_role(node.role) {
         RenderKind::Window => render_window(node, ctx),
         RenderKind::Screen => render_screen(node, ctx),
         RenderKind::Toolbar => render_toolbar(node, ctx),
@@ -140,7 +146,8 @@ pub fn render_node(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         RenderKind::Video => super::more::render_video(node, ctx),
         RenderKind::Canvas => super::more::render_canvas(node, ctx),
         RenderKind::Fallback => render_fallback(node, ctx),
-    }
+    };
+    wrap_explicit_style(node, ctx.theme, element)
 }
 
 pub(crate) fn render_children(node: &Node, ctx: &RenderContext<'_>) -> Vec<AnyElement> {
@@ -501,6 +508,7 @@ fn render_separator(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 fn render_text(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.compile_props();
+    let compiled = theme.resolve_style(node);
     let mut content = join_label_value(node);
     let limit = tokens
         .get("ellipsis")
@@ -520,39 +528,49 @@ fn render_text(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     if link {
         content_el = content_el.underline();
     }
-    let element = styled_text(
-        content_el,
-        theme,
-        TypeScale::Body,
-        if link {
-            theme.colors.accent_dot
-        } else {
-            theme.colors.ink
-        },
-    );
+    let explicit_fg = node
+        .style
+        .as_ref()
+        .and_then(|style| style.foreground.as_ref())
+        .is_some();
+    let color = if link && !explicit_fg {
+        theme.colors.accent_dot
+    } else {
+        foreground_color(&compiled, theme.colors.ink)
+    };
+    let element = styled_text(content_el, theme, TypeScale::Body, color);
+    let element = apply_style(element, &compiled);
+    let element = if link && !explicit_fg {
+        element.text_color(theme.colors.accent_dot.to_hsla())
+    } else {
+        element
+    };
     apply_box_constraints(element, node).into_any_element()
 }
 
 fn render_heading(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let content = join_label_value(node);
     let scale = if node.compile_props().has_flag("display") {
         TypeScale::Display
     } else {
         TypeScale::Heading
     };
-    styled_text(
+    let element = styled_text(
         div().w_full().child(SharedString::from(content)),
         theme,
         scale,
-        theme.colors.ink,
-    )
-    .into_any_element()
+        foreground_color(&compiled, theme.colors.ink),
+    );
+    apply_style(element, &compiled).into_any_element()
 }
 
 fn render_status(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let content = join_label_value(node);
+    let fg = foreground_color(&compiled, theme.colors.ink_secondary);
     let mut row = div()
         .flex()
         .flex_row()
@@ -566,13 +584,13 @@ fn render_status(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .bg(theme.colors.accent_dot.to_gpui()),
         );
     }
-    row.child(styled_text(
+    row = row.child(styled_text(
         div().child(SharedString::from(content)),
         theme,
         TypeScale::Small,
-        theme.colors.ink_secondary,
-    ))
-    .into_any_element()
+        fg,
+    ));
+    apply_style(row, &compiled).into_any_element()
 }
 
 // ---- Actions ----------------------------------------------------------------
@@ -580,6 +598,7 @@ fn render_status(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.compile_props();
+    let compiled = theme.resolve_style(node);
     let primary = tokens.has_flag("primary") || is_primary_heuristic(node);
     let small = tokens.has_flag("small");
     let enabled = node.state.enabled;
@@ -596,8 +615,14 @@ fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let normal = graph.normal();
     let hover = graph.colors(InteractionTarget::Hover);
     let press = graph.colors(InteractionTarget::Press);
-    let (bg, fg, border) = (normal.background, normal.foreground, normal.border);
-    let (pad_x, pad_y, scale) = if small {
+    let bg = background_color(&compiled).unwrap_or(normal.background);
+    let fg = foreground_color(&compiled, normal.foreground);
+    let border = border_color(&compiled, normal.border);
+    let radius = uniform_radius(&compiled, theme.radii.md);
+    let hover_bg = state_background(&compiled, StyleState::Hover).unwrap_or(hover.background);
+    let hover_border = state_border(&compiled, StyleState::Hover).unwrap_or(hover.border);
+    let press_bg = state_background(&compiled, StyleState::Pressed).unwrap_or(press.background);
+    let (fallback_pad_x, fallback_pad_y, scale) = if small {
         (theme.spacing.sm, 4.0, TypeScale::Small)
     } else {
         (theme.spacing.md, 7.0, TypeScale::Label)
@@ -608,23 +633,19 @@ fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .items_center()
         .justify_center()
         .gap(px(6.0))
-        .rounded(px(theme.radii.md))
-        .border_1()
+        .rounded(px(radius))
+        .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
         .bg(bg.to_gpui())
-        .px(px(pad_x))
-        .py(px(pad_y));
+        .px(px(fallback_pad_x))
+        .py(px(fallback_pad_y));
     let content = if busy {
         format!("◌ {}", button_label(node))
     } else {
         button_label(node)
     };
-    element = element.child(styled_text(
-        div().child(SharedString::from(content)),
-        theme,
-        scale,
-        fg,
-    ));
+    let label = styled_text(div().child(SharedString::from(content)), theme, scale, fg);
+    element = element.child(apply_text_style(label, &compiled));
     if !node.children.is_empty() {
         element = element.child(
             div()
@@ -635,38 +656,53 @@ fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .children(render_children(node, ctx)),
         );
     }
+    element = apply_style(element, &compiled);
     let mut stateful = element.id(node.id.clone());
     if enabled && !busy {
         stateful = stateful
             .hover(move |style| {
                 style
-                    .bg(hover.background.to_gpui())
-                    .border_color(hover.border.to_hsla())
+                    .bg(hover_bg.to_gpui())
+                    .border_color(hover_border.to_hsla())
             })
-            .active(move |style| style.bg(press.background.to_gpui()));
+            .active(move |style| style.bg(press_bg.to_gpui()));
         stateful = attach_click(stateful, node, ctx, &[Action::Click]);
-    } else {
+    } else if compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     }
-    stateful = with_focus(stateful, node, theme);
+    if node.state.focused {
+        let focus_color =
+            state_border(&compiled, StyleState::Focused).unwrap_or(theme.colors.focus_ring);
+        stateful = stateful
+            .border_color(focus_color.to_hsla())
+            .shadow(theme.shadows.focus_halo.to_gpui());
+    }
     stateful.into_any_element()
 }
 
 fn render_icon_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.compile_props();
+    let compiled = resolve_icon_button_style(theme, node);
     let primary = tokens.has_flag("primary");
     let ghost = tokens.has_flag("ghost");
     let enabled = node.state.enabled;
     let busy = node.state.busy;
     let selected = node.state.selected;
-    let size = if tokens.has_flag("sm") {
+    let fallback_size = if tokens.has_flag("sm") {
         28.0
     } else if tokens.has_flag("lg") {
         40.0
     } else {
         32.0
     };
+    let size = compiled
+        .height
+        .and_then(|height| match height {
+            ResolvedDimension::Px(value) => Some(value),
+            _ => None,
+        })
+        .unwrap_or(fallback_size);
     let glyph_size = if tokens.has_flag("sm") {
         14.0
     } else if tokens.has_flag("lg") {
@@ -674,35 +710,28 @@ fn render_icon_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     } else {
         16.0
     };
-    let (bg, fg, border, hover) = if primary || selected {
-        (
-            theme.colors.btn_bg,
-            theme.colors.btn_ink,
-            theme.colors.btn_bg,
-            theme.colors.btn_hover,
-        )
-    } else if ghost {
-        (
-            Color::TRANSPARENT,
-            theme.colors.ink_secondary,
-            Color::TRANSPARENT,
-            theme.colors.hover,
-        )
-    } else {
-        (
-            theme.colors.canvas,
-            theme.colors.ink,
-            theme.colors.hairline,
-            theme.colors.hover,
-        )
-    };
+    let fallback_graph = interaction_graph(
+        theme,
+        if primary || selected {
+            InteractionKind::Primary
+        } else if ghost {
+            InteractionKind::Ghost
+        } else {
+            InteractionKind::Secondary
+        },
+    );
+    let normal = fallback_graph.normal();
+    let bg = background_color(&compiled).unwrap_or(normal.background);
+    let fg = foreground_color(&compiled, normal.foreground);
+    let border = border_color(&compiled, normal.border);
+    let hover_bg = state_background(&compiled, StyleState::Hover).unwrap_or(theme.colors.btn_hover);
     let mut element = div()
         .flex()
         .items_center()
         .justify_center()
         .size(px(size))
-        .rounded(px(theme.radii.md))
-        .border_1()
+        .rounded(px(uniform_radius(&compiled, theme.radii.md)))
+        .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
         .bg(bg.to_gpui())
         .text_color(fg.to_hsla());
@@ -734,15 +763,22 @@ fn render_icon_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
             .collect();
         element = element.child(div().flex().flex_row().items_center().children(nested));
     }
+    let element = apply_style(element, &compiled);
     let mut stateful = element.id(node.id.clone());
     if enabled && !busy {
-        stateful = hoverable(stateful, true, hover);
-        stateful = pressable(stateful, true, hover);
+        stateful = hoverable(stateful, true, hover_bg);
+        stateful = pressable(stateful, true, hover_bg);
         stateful = attach_click(stateful, node, ctx, &[Action::Click]);
-    } else {
+    } else if compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     }
-    stateful = with_focus(stateful, node, theme);
+    if node.state.focused {
+        let focus_color =
+            state_border(&compiled, StyleState::Focused).unwrap_or(theme.colors.focus_ring);
+        stateful = stateful
+            .border_color(focus_color.to_hsla())
+            .shadow(theme.shadows.focus_halo.to_gpui());
+    }
     stateful.into_any_element()
 }
 
@@ -868,6 +904,7 @@ pub(crate) fn field_error(theme: &ResolvedTheme, node: &Node) -> Option<Div> {
 pub(crate) fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let options = field_options(node);
+    let compiled = theme.resolve_style(node);
     let enabled = node.state.enabled;
     let value = node.value.clone().unwrap_or_default();
     let invalid = node.state.invalid.is_some();
@@ -881,11 +918,9 @@ pub(crate) fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElem
     } else {
         value.clone()
     };
-    let border = if invalid || focused {
-        theme.colors.ink
-    } else {
-        theme.colors.hairline
-    };
+    let border = border_color(&compiled, theme.colors.hairline);
+    let bg = background_color(&compiled).unwrap_or(theme.colors.canvas);
+    let fg = foreground_color(&compiled, theme.colors.ink);
     let mut input = div()
         .flex()
         .flex_row()
@@ -895,10 +930,10 @@ pub(crate) fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElem
         .min_h(px(34.0))
         .px(px(10.0))
         .py(px(6.0))
-        .rounded(px(theme.radii.md))
-        .border_1()
+        .rounded(px(uniform_radius(&compiled, theme.radii.md)))
+        .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(theme.colors.canvas.to_gpui());
+        .bg(bg.to_gpui());
     if let Some(prefix) = &options.prefix {
         input = input.child(styled_text(
             div().child(SharedString::from(prefix.clone())),
@@ -916,18 +951,21 @@ pub(crate) fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElem
     let content_color = if show_placeholder {
         theme.colors.ink_muted
     } else {
-        theme.colors.ink
+        fg
     };
     let scale = if options.mono {
         TypeScale::Mono
     } else {
         TypeScale::Body
     };
-    input = input.child(styled_text(
-        div().flex_1().truncate().child(SharedString::from(content)),
-        theme,
-        scale,
-        content_color,
+    input = input.child(apply_text_style(
+        styled_text(
+            div().flex_1().truncate().child(SharedString::from(content)),
+            theme,
+            scale,
+            content_color,
+        ),
+        &compiled,
     ));
     if let Some(suffix) = &options.suffix {
         input = input.child(styled_text(
@@ -954,18 +992,27 @@ pub(crate) fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElem
                 .children(render_children(node, ctx)),
         );
     }
+    let input = apply_style(input, &compiled);
     let mut stateful = input.id(node.id.clone());
     if enabled {
-        let strong = theme.colors.strong;
-        stateful = stateful.hover(move |style| style.border_color(strong.to_hsla()));
+        let hover_border =
+            state_border(&compiled, StyleState::Hover).unwrap_or(theme.colors.strong);
+        stateful = stateful.hover(move |style| style.border_color(hover_border.to_hsla()));
         if node.actions.contains(&Action::Focus) {
             stateful = attach_click(stateful, node, ctx, &[Action::Focus]);
         }
-    } else {
+    } else if compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     }
     if invalid || focused {
-        stateful = stateful.shadow(theme.shadows.focus_halo.to_gpui());
+        let active_border = if invalid {
+            state_border(&compiled, StyleState::Invalid).unwrap_or(border)
+        } else {
+            state_border(&compiled, StyleState::Focused).unwrap_or(border)
+        };
+        stateful = stateful
+            .border_color(active_border.to_hsla())
+            .shadow(theme.shadows.focus_halo.to_gpui());
     }
     column = column.child(stateful);
     if let Some(error) = field_error(theme, node) {
@@ -977,6 +1024,7 @@ pub(crate) fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElem
 fn render_textarea(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let options = field_options(node);
+    let compiled = theme.resolve_style(node);
     let enabled = node.state.enabled;
     let value = node.value.clone().unwrap_or_default();
     let invalid = node.state.invalid.is_some();
@@ -985,11 +1033,9 @@ fn render_textarea(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     if let Some(header) = field_header(node, theme, &options) {
         column = column.child(header);
     }
-    let border = if invalid || focused {
-        theme.colors.ink
-    } else {
-        theme.colors.hairline
-    };
+    let border = border_color(&compiled, theme.colors.hairline);
+    let bg = background_color(&compiled).unwrap_or(theme.colors.canvas);
+    let fg = foreground_color(&compiled, theme.colors.ink);
     let show_placeholder = value.is_empty();
     let content = if show_placeholder {
         options.hint.clone()
@@ -999,7 +1045,7 @@ fn render_textarea(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let content_color = if show_placeholder {
         theme.colors.ink_muted
     } else {
-        theme.colors.ink
+        fg
     };
     let scale = if options.mono {
         TypeScale::Mono
@@ -1013,18 +1059,21 @@ fn render_textarea(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .min_h(px(96.0))
         .px(px(10.0))
         .py(px(8.0))
-        .rounded(px(theme.radii.md))
-        .border_1()
+        .rounded(px(uniform_radius(&compiled, theme.radii.md)))
+        .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(theme.colors.canvas.to_gpui())
-        .child(styled_text(
-            div()
-                .w_full()
-                .whitespace_normal()
-                .child(SharedString::from(content)),
-            theme,
-            scale,
-            content_color,
+        .bg(bg.to_gpui())
+        .child(apply_text_style(
+            styled_text(
+                div()
+                    .w_full()
+                    .whitespace_normal()
+                    .child(SharedString::from(content)),
+                theme,
+                scale,
+                content_color,
+            ),
+            &compiled,
         ));
     if let Some(prefix) = &options.prefix {
         input = input.child(styled_text(
@@ -1045,18 +1094,27 @@ fn render_textarea(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     if !node.children.is_empty() {
         input = input.child(div().flex().flex_col().children(render_children(node, ctx)));
     }
+    let input = apply_style(input, &compiled).min_h(px(96.0));
     let mut stateful = input.id(node.id.clone());
     if enabled {
-        let strong = theme.colors.strong;
-        stateful = stateful.hover(move |style| style.border_color(strong.to_hsla()));
+        let hover_border =
+            state_border(&compiled, StyleState::Hover).unwrap_or(theme.colors.strong);
+        stateful = stateful.hover(move |style| style.border_color(hover_border.to_hsla()));
         if node.actions.contains(&Action::Focus) {
             stateful = attach_click(stateful, node, ctx, &[Action::Focus]);
         }
-    } else {
+    } else if compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     }
     if invalid || focused {
-        stateful = stateful.shadow(theme.shadows.focus_halo.to_gpui());
+        let active_border = if invalid {
+            state_border(&compiled, StyleState::Invalid).unwrap_or(border)
+        } else {
+            state_border(&compiled, StyleState::Focused).unwrap_or(border)
+        };
+        stateful = stateful
+            .border_color(active_border.to_hsla())
+            .shadow(theme.shadows.focus_halo.to_gpui());
     }
     column = column.child(stateful);
     if let Some(error) = field_error(theme, node) {
@@ -1067,32 +1125,39 @@ fn render_textarea(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_checkbox(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let enabled = node.state.enabled;
     let checked = node.state.checked.unwrap_or(false);
-    let box_color = if checked {
+    let checked_style = resolve_with_selected(theme, node, checked);
+    let control_bg = background_color(&checked_style).unwrap_or(if checked {
         theme.colors.btn_bg
     } else {
         theme.colors.canvas
-    };
-    let border = if checked {
-        theme.colors.btn_bg
-    } else {
-        theme.colors.strong
-    };
+    });
+    let border = border_color(
+        &checked_style,
+        if checked {
+            theme.colors.btn_bg
+        } else {
+            theme.colors.strong
+        },
+    );
+    let check_color = foreground_color(&checked_style, theme.colors.btn_ink);
     let control = div()
         .flex()
         .items_center()
         .justify_center()
         .size(px(16.0))
-        .rounded(px(4.0))
-        .border_1()
+        .rounded(px(uniform_radius(&checked_style, 4.0)))
+        .border(px(border_width(&checked_style, 1.0)))
         .border_color(border.to_hsla())
-        .bg(box_color.to_gpui())
+        .bg(control_bg.to_gpui())
         .font(theme.fonts.body.font(700))
         .text_size(px(11.0))
         .line_height(px(14.0))
-        .text_color(theme.colors.btn_ink.to_hsla())
+        .text_color(check_color.to_hsla())
         .child(if checked { "✓" } else { "" });
+    let control = apply_style(control, &checked_style);
     let mut row = div()
         .flex()
         .flex_row()
@@ -1100,12 +1165,16 @@ fn render_checkbox(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .gap(px(theme.spacing.sm))
         .child(control);
     let mut labels = div().flex().flex_col().gap(px(2.0));
+    let label_color = theme.colors.ink;
     if !node.label.is_empty() {
-        labels = labels.child(styled_text(
-            div().child(SharedString::from(node.label.clone())),
-            theme,
-            TypeScale::Body,
-            theme.colors.ink,
+        labels = labels.child(apply_label_text_style(
+            styled_text(
+                div().child(SharedString::from(node.label.clone())),
+                theme,
+                TypeScale::Body,
+                label_color,
+            ),
+            &compiled,
         ));
     }
     if let Some(description) = node
@@ -1130,11 +1199,15 @@ fn render_checkbox(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .children(render_children(node, ctx)),
         );
     }
+    let row = match compiled.opacity {
+        Some(opacity) => row.opacity(opacity.clamp(0.0, 1.0)),
+        None => row,
+    };
     let mut stateful = row.id(node.id.clone());
     if enabled {
         stateful = hoverable(stateful, true, theme.colors.hover);
         stateful = attach_click(stateful, node, ctx, &[Action::Click]);
-    } else {
+    } else if compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     }
     stateful = with_focus(stateful, node, theme);
@@ -1143,44 +1216,50 @@ fn render_checkbox(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_radio(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let enabled = node.state.enabled;
     let checked = node.state.checked.unwrap_or(false);
+    let checked_style = resolve_with_selected(theme, node, checked);
+    let border = border_color(
+        &checked_style,
+        if checked {
+            theme.colors.btn_bg
+        } else {
+            theme.colors.strong
+        },
+    );
+    let dot_color = background_color(&checked_style).unwrap_or(theme.colors.btn_bg);
     let mut circle = div()
         .flex()
         .items_center()
         .justify_center()
         .size(px(16.0))
         .rounded_full()
-        .border_1()
-        .border_color(
-            if checked {
-                theme.colors.btn_bg
-            } else {
-                theme.colors.strong
-            }
-            .to_hsla(),
-        )
-        .bg(theme.colors.canvas.to_gpui());
+        .border(px(border_width(&checked_style, 1.0)))
+        .border_color(border.to_hsla())
+        .bg(background_color(&checked_style)
+            .unwrap_or(theme.colors.canvas)
+            .to_gpui());
     if checked {
-        circle = circle.child(
-            div()
-                .size(px(8.0))
-                .rounded_full()
-                .bg(theme.colors.btn_bg.to_gpui()),
-        );
+        circle = circle.child(div().size(px(8.0)).rounded_full().bg(dot_color.to_gpui()));
     }
+    let circle = apply_style(circle, &checked_style);
     let mut row = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(theme.spacing.sm))
         .child(circle);
+    let label_color = theme.colors.ink;
     if !node.label.is_empty() {
-        row = row.child(styled_text(
-            div().child(SharedString::from(node.label.clone())),
-            theme,
-            TypeScale::Body,
-            theme.colors.ink,
+        row = row.child(apply_label_text_style(
+            styled_text(
+                div().child(SharedString::from(node.label.clone())),
+                theme,
+                TypeScale::Body,
+                label_color,
+            ),
+            &compiled,
         ));
     }
     if let Some(description) = node
@@ -1204,11 +1283,15 @@ fn render_radio(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .children(render_children(node, ctx)),
         );
     }
+    let row = match compiled.opacity {
+        Some(opacity) => row.opacity(opacity.clamp(0.0, 1.0)),
+        None => row,
+    };
     let mut stateful = row.id(node.id.clone());
     if enabled {
         stateful = hoverable(stateful, true, theme.colors.hover);
         stateful = attach_click(stateful, node, ctx, &[Action::Click]);
-    } else {
+    } else if compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     }
     stateful = with_focus(stateful, node, theme);
@@ -1217,18 +1300,20 @@ fn render_radio(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_switch(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let enabled = node.state.enabled;
     let checked = node.state.checked.unwrap_or(false);
-    let track_color = if checked {
+    let checked_style = resolve_with_selected(theme, node, checked);
+    let track_color = background_color(&checked_style).unwrap_or(if checked {
         theme.colors.btn_bg
     } else {
         theme.colors.strong
-    };
-    let knob_color = if checked {
+    });
+    let knob_color = state_foreground(&checked_style, StyleState::Selected).unwrap_or(if checked {
         theme.colors.btn_ink
     } else {
         theme.colors.canvas
-    };
+    });
     let mut track = div()
         .flex()
         .flex_row()
@@ -1244,18 +1329,23 @@ fn render_switch(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         track.justify_start()
     };
     let track = track.child(div().size(px(16.0)).rounded_full().bg(knob_color.to_gpui()));
+    let track = apply_style(track, &checked_style);
     let mut row = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(theme.spacing.sm))
         .child(track);
+    let label_color = theme.colors.ink;
     if !node.label.is_empty() {
-        row = row.child(styled_text(
-            div().child(SharedString::from(node.label.clone())),
-            theme,
-            TypeScale::Body,
-            theme.colors.ink,
+        row = row.child(apply_label_text_style(
+            styled_text(
+                div().child(SharedString::from(node.label.clone())),
+                theme,
+                TypeScale::Body,
+                label_color,
+            ),
+            &compiled,
         ));
     }
     if let Some(description) = node
@@ -1279,11 +1369,15 @@ fn render_switch(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .children(render_children(node, ctx)),
         );
     }
+    let row = match compiled.opacity {
+        Some(opacity) => row.opacity(opacity.clamp(0.0, 1.0)),
+        None => row,
+    };
     let mut stateful = row.id(node.id.clone());
     if enabled {
         stateful = hoverable(stateful, true, theme.colors.hover);
         stateful = attach_click(stateful, node, ctx, &[Action::Click]);
-    } else {
+    } else if compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     }
     stateful = with_focus(stateful, node, theme);
@@ -1295,21 +1389,27 @@ fn render_switch(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 fn render_tag(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.compile_props();
+    let compiled = theme.resolve_style(node);
     let enabled = node.state.enabled;
     let selected = node.state.selected;
-    let (bg, fg, border) = if selected {
-        (
-            theme.colors.btn_bg,
-            theme.colors.btn_ink,
-            theme.colors.btn_bg,
-        )
+    let fallback_bg = if selected {
+        theme.colors.btn_bg
     } else {
-        (
-            theme.colors.subtle,
-            theme.colors.ink_secondary,
-            theme.colors.hairline,
-        )
+        theme.colors.subtle
     };
+    let fallback_fg = if selected {
+        theme.colors.btn_ink
+    } else {
+        theme.colors.ink_secondary
+    };
+    let fallback_border = if selected {
+        theme.colors.btn_bg
+    } else {
+        theme.colors.hairline
+    };
+    let bg = background_color(&compiled).unwrap_or(fallback_bg);
+    let fg = foreground_color(&compiled, fallback_fg);
+    let border = border_color(&compiled, fallback_border);
     let dot_color = if tokens.has_flag("ink") {
         Some(theme.colors.ink)
     } else if tokens.has_flag("slate") {
@@ -1326,8 +1426,8 @@ fn render_tag(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .flex_row()
         .items_center()
         .gap(px(theme.spacing.xs))
-        .rounded(px(999.0))
-        .border_1()
+        .rounded(px(uniform_radius(&compiled, 999.0)))
+        .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
         .bg(bg.to_gpui())
         .px(px(theme.spacing.sm))
@@ -1340,11 +1440,14 @@ fn render_tag(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     } else {
         node.value.clone().unwrap_or_default()
     };
-    element = element.child(styled_text(
-        div().child(SharedString::from(content)),
-        theme,
-        TypeScale::Caption,
-        fg,
+    element = element.child(apply_text_style(
+        styled_text(
+            div().child(SharedString::from(content)),
+            theme,
+            TypeScale::Caption,
+            fg,
+        ),
+        &compiled,
     ));
     if !node.children.is_empty() {
         element = element.child(
@@ -1355,19 +1458,20 @@ fn render_tag(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .children(render_children(node, ctx)),
         );
     }
+    let element = apply_style(element, &compiled);
     let mut stateful = element.id(node.id.clone());
     if enabled {
         stateful = hoverable(
             stateful,
             true,
-            if selected {
+            state_background(&compiled, StyleState::Hover).unwrap_or(if selected {
                 theme.colors.btn_hover
             } else {
                 theme.colors.hover
-            },
+            }),
         );
         stateful = attach_click(stateful, node, ctx, &[Action::Click, Action::Select]);
-    } else {
+    } else if compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     }
     stateful = with_focus(stateful, node, theme);
@@ -1599,34 +1703,47 @@ fn render_skeleton(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 fn render_card(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.compile_props();
+    let compiled = theme.resolve_style(node);
     let wide = tokens.has_flag("wide");
-    let border = if node.state.selected {
-        theme.colors.accent_dot
-    } else {
-        theme.colors.hairline
-    };
+    let border = border_color(
+        &compiled,
+        if node.state.selected {
+            theme.colors.accent_dot
+        } else {
+            theme.colors.hairline
+        },
+    );
     let mut card = div()
         .flex()
         .flex_col()
         .gap(px(theme.spacing.sm))
-        .rounded(px(theme.radii.lg))
-        .border_1()
+        .rounded(px(uniform_radius(&compiled, theme.radii.lg)))
+        .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(theme.colors.canvas.to_gpui())
+        .bg(background_color(&compiled)
+            .unwrap_or(theme.colors.canvas)
+            .to_gpui())
         .p(px(theme.spacing.lg))
         .shadow(theme.shadows.whisper.to_gpui());
     if wide {
         card = card.w_full();
     }
-    if node.state.selected {
-        card = card.shadow(theme.shadows.focus_halo.to_gpui());
+    card = apply_style(card, &compiled);
+    if node.state.selected && compiled.state(StyleState::Selected).is_none() {
+        card = card
+            .border_color(theme.colors.accent_dot.to_hsla())
+            .shadow(theme.shadows.focus_halo.to_gpui());
     }
+    let fg = foreground_color(&compiled, theme.colors.ink);
     if !node.label.is_empty() {
-        card = card.child(styled_text(
-            div().child(SharedString::from(node.label.clone())),
-            theme,
-            TypeScale::Title,
-            theme.colors.ink,
+        card = card.child(apply_text_style(
+            styled_text(
+                div().child(SharedString::from(node.label.clone())),
+                theme,
+                TypeScale::Title,
+                fg,
+            ),
+            &compiled,
         ));
     }
     if let Some(value) = node.value.as_deref().filter(|value| !value.is_empty()) {
@@ -1651,28 +1768,32 @@ fn render_card(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 fn render_badge(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.compile_props();
+    let compiled = theme.resolve_style(node);
     let accent = tokens.has_flag("accent");
     let muted = tokens.has_flag("muted");
     let dot_flag = tokens.has_flag("dot");
-    let (bg, fg, border) = if accent {
-        (
-            theme.colors.accent_soft,
-            theme.colors.accent_dot,
-            theme.colors.accent_dot.with_alpha(0.25),
-        )
-    } else if muted {
-        (
-            theme.colors.subtle,
-            theme.colors.ink_muted,
-            theme.colors.hairline,
-        )
+    let fallback_bg = if accent {
+        theme.colors.accent_soft
     } else {
-        (
-            theme.colors.subtle,
-            theme.colors.ink_secondary,
-            theme.colors.hairline,
-        )
+        theme.colors.subtle
     };
+    let fallback_fg = if accent {
+        theme.colors.accent_dot
+    } else if muted {
+        theme.colors.ink_muted
+    } else {
+        theme.colors.ink_secondary
+    };
+    let bg = background_color(&compiled).unwrap_or(fallback_bg);
+    let fg = foreground_color(&compiled, fallback_fg);
+    let border = border_color(
+        &compiled,
+        if accent {
+            theme.colors.accent_dot.with_alpha(0.25)
+        } else {
+            theme.colors.hairline
+        },
+    );
     let value_text = node.value.clone().filter(|value| !value.is_empty());
     let text = value_text.or_else(|| {
         if node.children.is_empty() {
@@ -1692,8 +1813,8 @@ fn render_badge(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .flex_row()
         .items_center()
         .gap(px(4.0))
-        .rounded(px(999.0))
-        .border_1()
+        .rounded(px(uniform_radius(&compiled, 999.0)))
+        .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
         .bg(bg.to_gpui())
         .px(px(theme.spacing.sm))
@@ -1707,11 +1828,14 @@ fn render_badge(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         element = element.child(div().size(px(6.0)).rounded_full().bg(dot_color.to_gpui()));
     }
     if let Some(text) = text {
-        element = element.child(styled_text(
-            div().child(SharedString::from(text)),
-            theme,
-            TypeScale::Caption,
-            fg,
+        element = element.child(apply_text_style(
+            styled_text(
+                div().child(SharedString::from(text)),
+                theme,
+                TypeScale::Caption,
+                fg,
+            ),
+            &compiled,
         ));
     }
     if !node.children.is_empty() {
@@ -1724,7 +1848,7 @@ fn render_badge(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .children(render_children(node, ctx)),
         );
     }
-    element.into_any_element()
+    apply_style(element, &compiled).into_any_element()
 }
 
 fn render_icon(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
@@ -1844,13 +1968,17 @@ fn render_list(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let tokens = node.compile_props();
+    let compiled = theme.resolve_style(node);
     let enabled = node.state.enabled;
     let selected = node.state.selected;
-    let background = if selected {
+    let fallback_bg = if selected {
         theme.colors.accent_soft
     } else {
         Color::TRANSPARENT
     };
+    let bg = background_color(&compiled).unwrap_or(fallback_bg);
+    let fg = foreground_color(&compiled, theme.colors.ink);
+    let border = border_color(&compiled, theme.colors.hairline);
     let mut item = div()
         .flex()
         .flex_col()
@@ -1858,18 +1986,21 @@ fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .w_full()
         .px(px(theme.spacing.md))
         .py(px(theme.spacing.sm))
-        .rounded(px(theme.radii.md))
-        .border_b_1()
-        .border_color(theme.colors.hairline.to_hsla())
-        .bg(background.to_gpui());
+        .rounded(px(uniform_radius(&compiled, theme.radii.md)))
+        .border_b(px(border_width(&compiled, 1.0)))
+        .border_color(border.to_hsla())
+        .bg(bg.to_gpui());
     if node.children.is_empty() {
         let text = join_label_value(node);
         if !text.is_empty() {
-            item = item.child(styled_text(
-                div().child(SharedString::from(text)),
-                theme,
-                TypeScale::Body,
-                theme.colors.ink,
+            item = item.child(apply_text_style(
+                styled_text(
+                    div().child(SharedString::from(text)),
+                    theme,
+                    TypeScale::Body,
+                    fg,
+                ),
+                &compiled,
             ));
         }
         let free_text = tokens.free_text();
@@ -1886,12 +2017,13 @@ fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     }
     let clickable = enabled
         && (node.actions.contains(&Action::Click) || node.actions.contains(&Action::Select));
-    let mut stateful = item.id(node.id.clone());
+    let mut stateful = apply_style(item, &compiled).id(node.id.clone());
     if clickable {
-        stateful = hoverable(stateful, true, theme.colors.hover);
+        let hover_bg = state_background(&compiled, StyleState::Hover).unwrap_or(theme.colors.hover);
+        stateful = hoverable(stateful, true, hover_bg);
         stateful = attach_click(stateful, node, ctx, &[Action::Click, Action::Select]);
     }
-    if !enabled {
+    if !enabled && compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     }
     stateful = with_focus(stateful, node, theme);
@@ -1900,17 +2032,23 @@ fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 // ---- Overlays, forms and navigation (static preview path) --------------------
 
-fn overlay_panel<E: ParentElement + Styled>(theme: &ResolvedTheme, element: E) -> E {
-    element
+fn overlay_panel<E: ParentElement + Styled>(node: &Node, theme: &ResolvedTheme, element: E) -> E {
+    let compiled = theme.resolve_style(node);
+    let radius = uniform_radius(&compiled, theme.radii.lg);
+    let border = border_color(&compiled, theme.colors.hairline);
+    let element = element
         .flex()
         .flex_col()
         .gap(px(theme.spacing.sm))
-        .rounded(px(theme.radii.lg))
-        .border_1()
-        .border_color(theme.colors.hairline.to_hsla())
-        .bg(theme.colors.canvas.to_gpui())
+        .rounded(px(radius))
+        .border(px(border_width(&compiled, 1.0)))
+        .border_color(border.to_hsla())
+        .bg(background_color(&compiled)
+            .unwrap_or(theme.colors.canvas)
+            .to_gpui())
         .p(px(theme.spacing.lg))
-        .shadow(theme.shadows.dialog.to_gpui())
+        .shadow(theme.shadows.dialog.to_gpui());
+    apply_style(element, &compiled)
 }
 
 fn overlay_title(node: &Node, theme: &ResolvedTheme, fallback: &str) -> Div {
@@ -1930,6 +2068,7 @@ fn overlay_title(node: &Node, theme: &ResolvedTheme, fallback: &str) -> Div {
 fn render_overlay_shell(node: &Node, ctx: &RenderContext<'_>, max_width: f32) -> AnyElement {
     let theme = ctx.theme;
     let panel = overlay_panel(
+        node,
         theme,
         div()
             .w(px(max_width))
@@ -1962,6 +2101,7 @@ fn render_dialog_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 fn render_drawer_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let panel = overlay_panel(
+        node,
         theme,
         div()
             .w(px(360.0))
@@ -1995,6 +2135,7 @@ fn render_drawer_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 fn render_bottom_sheet_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let panel = overlay_panel(
+        node,
         theme,
         div()
             .w_full()
@@ -2031,6 +2172,7 @@ fn render_bottom_sheet_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElemen
 fn render_confirm_dialog_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let mut panel = overlay_panel(
+        node,
         theme,
         div()
             .w(px(420.0))
@@ -2082,6 +2224,7 @@ fn render_command_palette_static(node: &Node, ctx: &RenderContext<'_>) -> AnyEle
         }
     };
     let panel = overlay_panel(
+        node,
         theme,
         div()
             .w(px(560.0))
@@ -2174,8 +2317,9 @@ fn render_toast_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .children(render_children(node, ctx)),
         );
     }
-    let mut stateful = card.id(node.id.clone());
-    if !node.state.enabled {
+    let compiled = theme.resolve_style(node);
+    let mut stateful = apply_style(card, &compiled).id(node.id.clone());
+    if !node.state.enabled && compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     } else {
         stateful = attach_click(stateful, node, ctx, &[Action::Click]);
@@ -2239,7 +2383,8 @@ fn render_menu_static(node: &Node, ctx: &RenderContext<'_>, context: bool) -> An
     if !node.children.is_empty() {
         menu = menu.children(render_children(node, ctx));
     }
-    menu.into_any_element()
+    let compiled = theme.resolve_style(node);
+    apply_style(menu, &compiled).into_any_element()
 }
 
 fn render_popover_static(node: &Node, ctx: &RenderContext<'_>, hover: bool) -> AnyElement {
@@ -2281,55 +2426,70 @@ fn render_popover_static(node: &Node, ctx: &RenderContext<'_>, hover: bool) -> A
     if !node.children.is_empty() {
         panel = panel.children(render_children(node, ctx));
     }
-    panel.into_any_element()
+    let compiled = theme.resolve_style(node);
+    apply_style(panel, &compiled).into_any_element()
 }
 
 fn tab_strip_item(node: &Node, ctx: &RenderContext<'_>, active: bool, roving: bool) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = theme.resolve_style(node);
     let selected = node.state.selected;
     let enabled = node.state.enabled;
-    let mut tab = div()
+    let fg = if !enabled {
+        theme.colors.ink_muted
+    } else if selected || active {
+        foreground_color(&compiled, theme.colors.ink)
+    } else {
+        theme.colors.ink_secondary
+    };
+    let tab_bg = background_color(&compiled).unwrap_or(if selected {
+        theme.colors.canvas
+    } else {
+        Color::TRANSPARENT
+    });
+    let tab_border = border_color(
+        &compiled,
+        if selected {
+            theme.colors.ink
+        } else {
+            Color::TRANSPARENT
+        },
+    );
+    let tab = div()
         .id(node.id.clone())
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(theme.radii.md))
+        .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .px(px(theme.spacing.md))
         .py(px(6.0))
-        .border_b_1()
-        .border_color(if selected {
-            theme.colors.ink.to_hsla()
-        } else {
-            Color::TRANSPARENT.to_hsla()
-        })
-        .bg(if selected {
-            theme.colors.subtle.to_gpui()
-        } else {
-            Color::TRANSPARENT.to_gpui()
-        })
-        .child(styled_text(
-            div().child(SharedString::from(node.label.clone())),
-            theme,
-            TypeScale::Label,
-            if !enabled {
-                theme.colors.ink_muted
-            } else if selected || active {
-                theme.colors.ink
-            } else {
-                theme.colors.ink_secondary
-            },
+        .border_b(px(border_width(&compiled, 1.0)))
+        .border_color(tab_border.to_hsla())
+        .bg(tab_bg.to_gpui())
+        .child(apply_text_style(
+            styled_text(
+                div().child(SharedString::from(node.label.clone())),
+                theme,
+                TypeScale::Label,
+                fg,
+            ),
+            &compiled,
         ));
+    let mut tab = apply_style(tab, &compiled);
     if enabled {
-        tab = tab.hover(move |style| style.bg(theme.colors.hover.to_gpui()));
+        let hover_bg = state_background(&compiled, StyleState::Hover).unwrap_or(theme.colors.hover);
+        tab = tab.hover(move |style| style.bg(hover_bg.to_gpui()));
         if !roving {
             tab = attach_click(tab, node, ctx, &[Action::Select, Action::Click]);
         }
-    } else {
+    } else if compiled.opacity.is_none() {
         tab = tab.opacity(0.55);
     }
-    if selected {
-        tab = tab.shadow(theme.shadows.whisper.to_gpui());
-    }
+    let tab = if selected && compiled.shadow.is_none() {
+        tab.shadow(theme.shadows.whisper.to_gpui())
+    } else {
+        tab
+    };
     tab.into_any_element()
 }
 
@@ -2367,7 +2527,8 @@ fn render_tab_list_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
             strip = strip.child(render_node(child, ctx));
         }
     }
-    strip.into_any_element()
+    let compiled = theme.resolve_style(node);
+    apply_style(strip, &compiled).into_any_element()
 }
 
 fn render_tab_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
@@ -2379,14 +2540,15 @@ fn render_tab_panel_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         return div().into_any_element();
     }
     let theme = ctx.theme;
-    div()
+    let compiled = theme.resolve_style(node);
+    let panel = div()
         .flex()
         .flex_col()
         .gap(px(theme.spacing.sm))
         .w_full()
         .pt(px(theme.spacing.sm))
-        .children(render_children(node, ctx))
-        .into_any_element()
+        .children(render_children(node, ctx));
+    apply_style(panel, &compiled).into_any_element()
 }
 
 fn render_combobox_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {

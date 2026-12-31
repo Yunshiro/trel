@@ -22,6 +22,376 @@ fn icon_button(
     node
 }
 
+/// Canonical shadcn/ui docs entries showcased by the parity gallery section.
+///
+/// Mirrors `docs/STYLE_SYSTEM_PLAN.md` (67 entries captured 2026-12-31).
+pub const SHADCN_PARITY_ENTRIES: [&str; 67] = [
+    // WP2: basic controls and form components
+    "button",
+    "button-group",
+    "input",
+    "textarea",
+    "input-group",
+    "input-otp",
+    "label",
+    "field",
+    "checkbox",
+    "radio-group",
+    "switch",
+    "slider",
+    "select",
+    "native-select",
+    "combobox",
+    "calendar",
+    "date-picker",
+    "command",
+    "toggle",
+    "toggle-group",
+    // WP3: display, feedback and data components
+    "badge",
+    "avatar",
+    "alert",
+    "card",
+    "separator",
+    "skeleton",
+    "spinner",
+    "progress",
+    "empty",
+    "kbd",
+    "item",
+    "table",
+    "data-table",
+    "chart",
+    "carousel",
+    "code-block",
+    "typography",
+    "direction",
+    "aspect-ratio",
+    // WP4: navigation and layout components
+    "accordion",
+    "collapsible",
+    "tabs",
+    "breadcrumb",
+    "navigation-menu",
+    "menubar",
+    "pagination",
+    "sidebar",
+    "resizable",
+    "scroll-area",
+    // WP5: overlays, menus and feedback
+    "dialog",
+    "alert-dialog",
+    "sheet",
+    "drawer",
+    "popover",
+    "hover-card",
+    "dropdown-menu",
+    "context-menu",
+    "tooltip",
+    "toast",
+    "sonner",
+    // WP6: AI/chat and composite patterns
+    "attachment",
+    "bubble",
+    "marker",
+    "message",
+    "message-scroller",
+    "questionnaire",
+    "trace",
+];
+
+fn shadcn_entry(name: &str, role: Role, label: &str) -> Node {
+    n(&format!("gallery/shadcn/{name}"), role, label)
+}
+
+/// shadcn/ui parity section: one composition node per docs entry, using the primary
+/// mapped Trel role plus representative variants, sizes and states.
+fn shadcn_parity_section() -> Node {
+    let entries = vec![
+        shadcn_entry("button", Role::Button, "Button")
+            .variant("default")
+            .size("md"),
+        shadcn_entry("button-group", Role::Row, "Button group").children(vec![
+            n("gallery/shadcn/button-group/cancel", Role::Button, "Cancel").variant("outline"),
+            n("gallery/shadcn/button-group/save", Role::Button, "Save").variant("default"),
+        ]),
+        shadcn_entry("input", Role::TextInput, "Input")
+            .value("Placeholder")
+            .size("md"),
+        shadcn_entry("textarea", Role::Textarea, "Textarea")
+            .value("Write a message…")
+            .size("md"),
+        shadcn_entry("input-group", Role::Stack, "Input group").children(vec![
+            n(
+                "gallery/shadcn/input-group/input",
+                Role::TextInput,
+                "Search",
+            )
+            .value("Query"),
+            n(
+                "gallery/shadcn/input-group/icon",
+                Role::IconButton,
+                "Search",
+            )
+            .value("search"),
+        ]),
+        shadcn_entry("input-otp", Role::OtpInput, "Verification code").value("123"),
+        shadcn_entry("label", Role::Text, "Label"),
+        shadcn_entry("field", Role::FormField, "Field")
+            .description("Shown to teammates")
+            .child(
+                n("gallery/shadcn/field/input", Role::TextInput, "Email").value("ada@example.com"),
+            ),
+        shadcn_entry("checkbox", Role::Checkbox, "Checkbox").checked(true),
+        shadcn_entry("radio-group", Role::List, "Radio group").children(vec![
+            n("gallery/shadcn/radio-group/a", Role::Radio, "Option A").checked(true),
+            n("gallery/shadcn/radio-group/b", Role::Radio, "Option B").checked(false),
+        ]),
+        shadcn_entry("switch", Role::Switch, "Switch").checked(true),
+        shadcn_entry("slider", Role::Slider, "Slider")
+            .value("40")
+            .description("min=0 max=100 step=5 suffix=%"),
+        shadcn_entry("select", Role::Combobox, "Select")
+            .value("Option A")
+            .description("Options: Option A, Option B"),
+        shadcn_entry("native-select", Role::Combobox, "Native select")
+            .value("One")
+            .description("Options: One, Two"),
+        shadcn_entry("combobox", Role::Combobox, "Combobox")
+            .value("Alpha")
+            .description("Options: Alpha, Beta"),
+        shadcn_entry("calendar", Role::Calendar, "Calendar").value("2026-12-25"),
+        shadcn_entry("date-picker", Role::DatePicker, "Date picker").value("2026-12-25"),
+        shadcn_entry("command", Role::CommandPalette, "Command palette")
+            .description("Type a command…")
+            .children(vec![
+                n("gallery/shadcn/command/create", Role::Button, "Create task").description("⌘N"),
+                n("gallery/shadcn/command/export", Role::Button, "Export CSV").description("⌘E"),
+            ]),
+        shadcn_entry("toggle", Role::Button, "Toggle")
+            .variant("outline")
+            .size("sm"),
+        shadcn_entry("toggle-group", Role::SegmentedButton, "Toggle group").children(vec![
+            n("gallery/shadcn/toggle-group/list", Role::Button, "List").selected(true),
+            n("gallery/shadcn/toggle-group/board", Role::Button, "Board").selected(false),
+        ]),
+        shadcn_entry("badge", Role::Badge, "Badge")
+            .variant("secondary")
+            .size("sm"),
+        shadcn_entry("avatar", Role::Avatar, "Avatar").size("sm"),
+        shadcn_entry("alert", Role::Banner, "Alert").value("Build completed successfully."),
+        shadcn_entry("card", Role::Card, "Card")
+            .variant("outlined")
+            .child(n("gallery/shadcn/card/content", Role::Text, "Card content")),
+        shadcn_entry("separator", Role::Separator, ""),
+        shadcn_entry("skeleton", Role::Skeleton, "Skeleton")
+            .description("title")
+            .value("46%"),
+        shadcn_entry("spinner", Role::Spinner, "Loading"),
+        shadcn_entry("progress", Role::Progress, "Progress").value("60"),
+        shadcn_entry("empty", Role::Empty, "No results")
+            .description("Nothing to show yet.")
+            .child(n("gallery/shadcn/empty/action", Role::Button, "Create")),
+        shadcn_entry("kbd", Role::Tag, "⌘K")
+            .variant("outline")
+            .size("sm"),
+        shadcn_entry("item", Role::ListItem, "List item"),
+        shadcn_entry("table", Role::Table, "Table").children(vec![
+            n("gallery/shadcn/table/header", Role::ColumnHeader, "Name"),
+            n("gallery/shadcn/table/row", Role::Row, "Row")
+                .child(n("gallery/shadcn/table/cell", Role::Cell, "Name").value("Alpha")),
+        ]),
+        shadcn_entry("data-table", Role::Table, "Data table").children(vec![
+            n(
+                "gallery/shadcn/data-table/header",
+                Role::ColumnHeader,
+                "Name",
+            ),
+            n("gallery/shadcn/data-table/row", Role::Row, "Row")
+                .child(n("gallery/shadcn/data-table/cell", Role::Cell, "Name").value("Alpha")),
+        ]),
+        shadcn_entry("chart", Role::Chart, "Chart").value("4,8,6,12"),
+        shadcn_entry("carousel", Role::Carousel, "Carousel")
+            .value("0")
+            .child(n("gallery/shadcn/carousel/slide", Role::Text, "Slide")),
+        shadcn_entry("code-block", Role::CodeViewer, "Code block")
+            .description("lang=rust")
+            .value("fn main() {\n    println!(\"hello\");\n}"),
+        shadcn_entry("typography", Role::Heading, "Typography").child(n(
+            "gallery/shadcn/typography/body",
+            Role::Text,
+            "Lead paragraph",
+        )),
+        shadcn_entry("direction", Role::Stack, "RTL direction").child(n(
+            "gallery/shadcn/direction/text",
+            Role::Text,
+            "مرحبا",
+        )),
+        shadcn_entry("aspect-ratio", Role::Positioned, "Aspect ratio 16:9").child(n(
+            "gallery/shadcn/aspect-ratio/media",
+            Role::Text,
+            "Media",
+        )),
+        shadcn_entry("accordion", Role::ExpansionTile, "Accordion")
+            .expanded(true)
+            .child(n(
+                "gallery/shadcn/accordion/body",
+                Role::Text,
+                "Accordion content",
+            )),
+        shadcn_entry("collapsible", Role::ExpansionTile, "Collapsible")
+            .expanded(false)
+            .child(n(
+                "gallery/shadcn/collapsible/body",
+                Role::Text,
+                "Collapsible content",
+            )),
+        shadcn_entry("tabs", Role::TabList, "Tabs").children(vec![
+            n("gallery/shadcn/tabs/overview", Role::Tab, "Overview").selected(true),
+            n("gallery/shadcn/tabs/activity", Role::Tab, "Activity"),
+            n("gallery/shadcn/tabs/disabled", Role::Tab, "Disabled").enabled(false),
+        ]),
+        shadcn_entry("breadcrumb", Role::Breadcrumb, "Breadcrumb").children(vec![
+            n(
+                "gallery/shadcn/breadcrumb/workspace",
+                Role::Button,
+                "Workspace",
+            ),
+            n("gallery/shadcn/breadcrumb/current", Role::Text, "Tasks"),
+        ]),
+        shadcn_entry("navigation-menu", Role::NavigationBar, "Navigation menu").children(vec![
+            n("gallery/shadcn/navigation-menu/home", Role::Button, "Home"),
+            n("gallery/shadcn/navigation-menu/docs", Role::Button, "Docs"),
+        ]),
+        shadcn_entry("menubar", Role::NavigationBar, "Menubar").children(vec![
+            n("gallery/shadcn/menubar/file", Role::Button, "File"),
+            n("gallery/shadcn/menubar/edit", Role::Button, "Edit"),
+        ]),
+        shadcn_entry("pagination", Role::Pagination, "Pagination")
+            .value("2")
+            .description("pages=5"),
+        shadcn_entry("sidebar", Role::NavigationDrawer, "Sidebar").children(vec![
+            n("gallery/shadcn/sidebar/overview", Role::Button, "Overview"),
+            n("gallery/shadcn/sidebar/settings", Role::Button, "Settings"),
+        ]),
+        shadcn_entry("resizable", Role::Row, "Resizable").children(vec![
+            n("gallery/shadcn/resizable/sidebar", Role::Text, "Sidebar"),
+            n("gallery/shadcn/resizable/separator", Role::Separator, ""),
+            n("gallery/shadcn/resizable/content", Role::Text, "Content"),
+        ]),
+        shadcn_entry("scroll-area", Role::Scroll, "Scroll area")
+            .description("max-h=96")
+            .children(vec![
+                n("gallery/shadcn/scroll-area/one", Role::Tag, "First item"),
+                n("gallery/shadcn/scroll-area/two", Role::Tag, "Second item"),
+            ]),
+        shadcn_entry("dialog", Role::Dialog, "Dialog").child(n(
+            "gallery/shadcn/dialog/body",
+            Role::Text,
+            "Dialog content",
+        )),
+        shadcn_entry("alert-dialog", Role::ConfirmDialog, "Alert dialog").children(vec![
+            n("gallery/shadcn/alert-dialog/cancel", Role::Button, "Cancel"),
+            n(
+                "gallery/shadcn/alert-dialog/continue",
+                Role::Button,
+                "Continue",
+            ),
+        ]),
+        shadcn_entry("sheet", Role::BottomSheet, "Sheet").child(n(
+            "gallery/shadcn/sheet/body",
+            Role::Text,
+            "Sheet content",
+        )),
+        shadcn_entry("drawer", Role::Drawer, "Drawer").child(n(
+            "gallery/shadcn/drawer/body",
+            Role::Text,
+            "Drawer content",
+        )),
+        shadcn_entry("popover", Role::Popover, "Popover")
+            .description("Anchored panel for secondary details."),
+        shadcn_entry("hover-card", Role::HoverCard, "Hover card")
+            .description("Rich preview on hover or focus."),
+        shadcn_entry("dropdown-menu", Role::PopupMenu, "Dropdown menu").children(vec![
+            n("gallery/shadcn/dropdown-menu/edit", Role::Button, "Edit"),
+            n(
+                "gallery/shadcn/dropdown-menu/delete",
+                Role::Button,
+                "Delete",
+            ),
+        ]),
+        shadcn_entry("context-menu", Role::ContextMenu, "Context menu").children(vec![
+            n("gallery/shadcn/context-menu/copy", Role::Button, "Copy"),
+            n("gallery/shadcn/context-menu/paste", Role::Button, "Paste"),
+        ]),
+        shadcn_entry("tooltip", Role::Tooltip, "Tooltip"),
+        shadcn_entry("toast", Role::Toast, "Toast"),
+        shadcn_entry("sonner", Role::Toast, "Sonner toast"),
+        shadcn_entry("attachment", Role::Upload, "Attachment")
+            .description("PNG or PDF up to 10 MB")
+            .child(n(
+                "gallery/shadcn/attachment/browse",
+                Role::Button,
+                "Browse files",
+            )),
+        shadcn_entry("bubble", Role::Text, "Can you summarize the changes?"),
+        shadcn_entry("marker", Role::Timeline, "Marker").child(n(
+            "gallery/shadcn/marker/today",
+            Role::Text,
+            "Today",
+        )),
+        shadcn_entry("message", Role::Row, "Message").children(vec![
+            n(
+                "gallery/shadcn/message/avatar",
+                Role::Avatar,
+                "Ada Lovelace",
+            )
+            .description("sm"),
+            n("gallery/shadcn/message/body", Role::RichText, "").value("Hello **world**"),
+        ]),
+        shadcn_entry("message-scroller", Role::Scroll, "Message scroller")
+            .description("max-h=96")
+            .children(vec![
+                n(
+                    "gallery/shadcn/message-scroller/one",
+                    Role::Text,
+                    "First message",
+                ),
+                n(
+                    "gallery/shadcn/message-scroller/two",
+                    Role::Text,
+                    "Second message",
+                ),
+            ]),
+        shadcn_entry("questionnaire", Role::Form, "Questionnaire").child(
+            n(
+                "gallery/shadcn/questionnaire/field",
+                Role::FormField,
+                "Question",
+            )
+            .description("Choose one")
+            .child(
+                n(
+                    "gallery/shadcn/questionnaire/radio",
+                    Role::Radio,
+                    "Option A",
+                )
+                .checked(true),
+            ),
+        ),
+        shadcn_entry("trace", Role::Timeline, "Trace").children(vec![
+            n("gallery/shadcn/trace/step", Role::Text, "Step 1"),
+            n("gallery/shadcn/trace/code", Role::CodeViewer, "Code")
+                .description("lang=rust")
+                .value("let ok = true;"),
+        ]),
+    ];
+    debug_assert_eq!(entries.len(), SHADCN_PARITY_ENTRIES.len());
+    n("gallery/shadcn", Role::Card, "shadcn/ui parity (67)")
+        .description("wide")
+        .children(entries)
+}
+
 pub fn gallery_tree() -> SemanticTree {
     let buttons = n("gallery/buttons", Role::Card, "Buttons")
         .description("wide")
@@ -683,6 +1053,7 @@ pub fn gallery_tree() -> SemanticTree {
         data_nav,
         p1_controls,
         p1_surfaces,
+        shadcn_parity_section(),
     ]);
     let screen = n("screens.Components", Role::Screen, "Components").children(children);
 

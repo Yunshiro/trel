@@ -454,7 +454,7 @@ fn renders_dark_theme_rtl_and_language_options() {
     assert!(html.contains(r#"<html lang="zh-CN" dir="rtl">"#));
     assert!(html.contains(r#"<body class="trel trel--dark">"#));
     assert!(html.contains("body.trel--dark"));
-    assert!(html.contains("--bg-canvas: #0A0A0A"));
+    assert!(html.contains("--bg-canvas: #09090B"));
 }
 
 #[test]
@@ -504,7 +504,7 @@ fn renders_buttons_with_primary_secondary_and_disabled_states() {
     assert!(html.contains("class=\"btn btn--secondary\" type=\"button\" data-node=\"screens.Demo/toolbar/delete\" disabled"));
     assert!(html.contains("<h1 class=\"display\" data-node=\"screens.Demo/heading\">Demo</h1>"));
     assert!(html.contains("--bg-canvas: #FFFFFF"));
-    assert!(html.contains("--accent-dot: #0070F3"));
+    assert!(html.contains("--accent-dot: #18181B"));
 }
 
 #[test]
@@ -1987,7 +1987,7 @@ fn disabled_and_undeclared_widgets_do_not_expose_interactive_hooks() {
 
     // Disabled Upload drops its action/tabindex/picker input and carries aria-disabled.
     assert!(html.contains(
-        r#"<div class="trel-upload is-disabled" role="group" aria-label="Locked upload" data-node="upload-disabled" data-trel-upload aria-disabled="true">"#
+        r#"<div data-state="disabled" class="trel-upload is-disabled" role="group" aria-label="Locked upload" data-node="upload-disabled" data-trel-upload aria-disabled="true">"#
     ));
     assert!(!html.contains(r#"data-node="upload-disabled" data-trel-upload data-trel-action="#));
     assert!(!html.contains(
@@ -2032,7 +2032,7 @@ fn disabled_and_undeclared_widgets_do_not_expose_interactive_hooks() {
     assert!(!html.contains(r#"data-node="expansion-plain" data-trel-action="#));
     // Disabled Chip/Toast and undeclared Checkbox stay non-requesting.
     assert!(html.contains(
-        r#"button class="trel-chip trel-chip--filter" type="button" data-node="chip-disabled""#
+        r#"<button data-state="disabled" class="trel-chip trel-chip--filter" type="button" data-node="chip-disabled""#
     ));
     assert!(html.contains(r#"data-node="chip-disabled" aria-pressed="false" disabled>"#));
     assert!(!html.contains(r#"data-node="chip-disabled" data-trel-action="#));
@@ -2279,4 +2279,158 @@ fn interactive_client_covers_submit_on_enter_ime_and_textarea_guards() {
     );
     assert!(live.contains("target.matches('textarea.textarea[data-node]')"));
     assert!(live.contains("target.matches('.trel-command-input, .trel-tag-field')"));
+}
+
+#[test]
+fn node_style_renders_inline_css_for_background_radius_padding_and_foreground() {
+    let styled = node("styled", Role::Text, "Styled").style(
+        trel_core::NodeStyle::new()
+            .background(trel_core::ColorRef::hex("#123456"))
+            .foreground(trel_core::ColorRef::hex("#FEDCBA"))
+            .radius(trel_core::Radius::uniform(12.0))
+            .padding(trel_core::Edges::all(trel_core::Dimension::px(16.0))),
+    );
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(node("screen", Role::Screen, "Demo").child(styled)),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html
+        .contains(r#"style="background:#123456;color:#FEDCBA;border-radius:12px;padding:16px;"#));
+}
+
+#[test]
+fn node_variant_and_size_resolve_into_html_hooks_and_styles() {
+    let destructive_lg = node("delete", Role::Button, "Delete")
+        .variant("destructive")
+        .size("lg");
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo")
+            .child(node("screen", Role::Screen, "Demo").child(destructive_lg)),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains(r#"<button data-variant="destructive" data-size="lg" style=""#));
+    assert!(html.contains("background:#EF4444;"));
+    assert!(html.contains("height:40px;"));
+
+    let plain_tree =
+        SemanticTree::new(node("app", Role::Window, "Demo").child(
+            node("screen", Role::Screen, "Demo").child(node("plain", Role::Button, "Plain")),
+        ));
+    let plain_html = render_document(&plain_tree, &RenderOptions::default());
+    assert!(!plain_html.contains(r#"<button data-variant="#));
+    assert!(!plain_html.contains(r#"<button data-size="#));
+}
+
+#[test]
+fn node_style_tokens_resolve_for_light_and_dark_schemes() {
+    let card = node("card", Role::Card, "Card").style(
+        trel_core::NodeStyle::new()
+            .background(trel_core::ColorRef::token("surface.raised"))
+            .foreground(trel_core::ColorRef::token("text.primary")),
+    );
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(node("screen", Role::Screen, "Demo").child(card)),
+    );
+    let light = render_document(&tree, &RenderOptions::default());
+    assert!(light.contains("background:#FFFFFF;color:#09090B;"));
+    let dark = render_document(
+        &tree,
+        &RenderOptions {
+            theme: Some("dark".into()),
+            ..RenderOptions::default()
+        },
+    );
+    assert!(dark.contains(r#"<body class="trel trel--dark">"#));
+    assert!(dark.contains("background:#09090B;color:#FAFAFA;"));
+}
+
+#[test]
+fn default_theme_is_shadcn_zinc() {
+    let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
+    let options = RenderOptions::default();
+    assert!(options.footer_right.contains("shadcn/ui"));
+    let html = render_document(&tree, &options);
+    assert!(html.contains("--bg-canvas: #FFFFFF;"));
+    assert!(html.contains("--text-primary: #09090B;"));
+    assert!(html.contains("--radius-base: 10px;"));
+    assert!(html.contains("--btn-bg: #18181B;"));
+    assert!(html.contains("--accent-dot: #18181B;"));
+    assert!(!html.contains("--accent-dot: #0070F3;"));
+    assert!(html.contains("body.trel--dark"));
+    assert!(html.contains("--bg-canvas: #09090B;"));
+}
+
+#[test]
+fn state_styles_resolve_active_states_and_emit_scoped_rules() {
+    let hovered = node("hovered", Role::Button, "Hover").hovered(true);
+    let declared = node("stated", Role::Button, "Stated").style(trel_core::NodeStyle::new().state(
+        trel_core::StyleState::Hover,
+        trel_core::NodeStyle::new().background(trel_core::ColorRef::hex("#ABCDEF")),
+    ));
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo")
+            .child(node("screen", Role::Screen, "Demo").children(vec![hovered, declared])),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains(r#"<button data-state="hover" style=""#));
+    assert!(html.contains("background:#27272A;"));
+    assert!(html.contains("[data-node='hovered']:hover {"));
+    assert!(html.contains("[data-node='stated']:hover { background:#ABCDEF !important; }"));
+}
+
+#[test]
+fn inline_style_values_escape_html_and_css_metacharacters() {
+    let styled = node("safe", Role::Text, "Safe").style(trel_core::NodeStyle::new().text(
+        trel_core::TextStyle {
+            font_family: Some("Bad\"; background:red; </style><script>".into()),
+            ..trel_core::TextStyle::default()
+        },
+    ));
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(node("screen", Role::Screen, "Demo").child(styled)),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert_eq!(html.matches("</style>").count(), 1);
+    assert!(!html.contains("</style><script>"));
+    assert!(!html.contains("style=\"background:#123456\" onmouseover"));
+    assert!(html.contains("font-family:Bad&quot;"));
+}
+
+#[test]
+fn auto_theme_emits_dark_overrides_for_inline_token_styles() {
+    let card = node("auto-card", Role::Card, "Card").style(
+        trel_core::NodeStyle::new()
+            .background(trel_core::ColorRef::token("surface.raised"))
+            .foreground(trel_core::ColorRef::token("text.primary")),
+    );
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(node("screen", Role::Screen, "Demo").child(card)),
+    );
+    let html = render_document(
+        &tree,
+        &RenderOptions {
+            theme: Some("auto".into()),
+            ..RenderOptions::default()
+        },
+    );
+    assert!(html.contains("style=\"background:#FFFFFF;color:#09090B;"));
+    assert!(html.contains("@media (prefers-color-scheme: dark)"));
+    assert!(html.contains(
+        "[data-node='auto-card'] { background:#09090B !important; color:#FAFAFA !important;"
+    ));
+}
+
+#[test]
+fn persistent_role_states_inject_data_state_for_unstyled_nodes() {
+    let selected = node("selected-item", Role::ListItem, "Item").selected(true);
+    let disabled = node("disabled-check", Role::Checkbox, "Check").enabled(false);
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo")
+            .child(node("screen", Role::Screen, "Demo").children(vec![selected, disabled])),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains(r#"data-state="selected""#));
+    assert!(html.contains("[data-node='selected-item'][data-state~=\"selected\"] {"));
+    assert!(html.contains(r#"data-state="disabled""#));
+    assert!(html.contains("[data-node='disabled-check'][data-state~=\"disabled\"] {"));
 }

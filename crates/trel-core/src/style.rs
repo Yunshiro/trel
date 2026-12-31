@@ -617,8 +617,73 @@ impl NodeStyle {
         self
     }
 
+    pub fn min_width(mut self, width: Dimension) -> Self {
+        self.min_width = Some(width);
+        self
+    }
+
+    pub fn max_width(mut self, width: Dimension) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
+    pub fn min_height(mut self, height: Dimension) -> Self {
+        self.min_height = Some(height);
+        self
+    }
+
+    pub fn max_height(mut self, height: Dimension) -> Self {
+        self.max_height = Some(height);
+        self
+    }
+
     pub fn gap(mut self, gap: Dimension) -> Self {
         self.gap = Some(gap);
+        self
+    }
+
+    pub fn grow(mut self, grow: f32) -> Self {
+        self.grow = Some(grow);
+        self
+    }
+
+    pub fn shrink(mut self, shrink: f32) -> Self {
+        self.shrink = Some(shrink);
+        self
+    }
+
+    pub fn flex_1(mut self, flex_1: bool) -> Self {
+        self.flex_1 = Some(flex_1);
+        self
+    }
+
+    pub fn align_self(mut self, align_self: AlignSelf) -> Self {
+        self.align_self = Some(align_self);
+        self
+    }
+
+    pub fn justify(mut self, justify: Justify) -> Self {
+        self.justify = Some(justify);
+        self
+    }
+
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = Some(align);
+        self
+    }
+
+    pub fn wrap(mut self, wrap: Wrap) -> Self {
+        self.wrap = Some(wrap);
+        self
+    }
+
+    pub fn overflow(mut self, overflow: Overflow) -> Self {
+        self.overflow = Some(overflow);
+        self
+    }
+
+    pub fn cursor(mut self, cursor: Cursor) -> Self {
+        self.cursor = Some(cursor);
         self
     }
 
@@ -1351,7 +1416,7 @@ impl NodeState {
         if self.focused {
             states.push(StyleState::Focused);
         }
-        if self.selected {
+        if self.selected || self.checked == Some(true) {
             states.push(StyleState::Selected);
         }
         if !self.enabled {
@@ -1598,5 +1663,41 @@ mod tests {
                 StyleState::Invalid,
             ]
         );
+
+        // A checked checkbox/switch/radio activates the selected visual state.
+        let checked = NodeState {
+            checked: Some(true),
+            ..NodeState::default()
+        };
+        assert_eq!(checked.active_style_states(), vec![StyleState::Selected]);
+        let unchecked = NodeState {
+            checked: Some(false),
+            ..NodeState::default()
+        };
+        assert!(unchecked.active_style_states().is_empty());
+    }
+
+    #[test]
+    fn every_style_state_is_reachable_from_semantic_flags() {
+        let all = NodeState {
+            enabled: false,
+            focused: true,
+            selected: true,
+            checked: None,
+            expanded: None,
+            required: false,
+            read_only: false,
+            busy: false,
+            invalid: Some("bad".into()),
+            hovered: true,
+            pressed: true,
+            dragging: true,
+            drop_target: true,
+        };
+        let active = all.active_style_states();
+        for state in StyleState::ALL {
+            assert!(active.contains(&state), "missing state {state:?}");
+            assert_eq!(StyleState::parse(state.as_str()), Some(state));
+        }
     }
 }

@@ -11,6 +11,7 @@ pub(crate) mod stateful;
 pub(crate) mod stateful_editor;
 pub(crate) mod stateful_extra;
 pub(crate) mod stateful_more;
+pub(crate) mod style;
 
 use std::path::PathBuf;
 use std::rc::Rc;

@@ -310,7 +310,13 @@ fn windows_style_none_range_ime_updates_replace_the_marked_range() {
     driver.click_node("notes");
     let view = driver.view.clone();
 
-    for (preedit, caret) in [("n", 1..1), ("ni", 2..2), ("ni's", 4..4), ("ni'sh", 5..5), ("ni'shi", 6..6)] {
+    for (preedit, caret) in [
+        ("n", 1..1),
+        ("ni", 2..2),
+        ("ni's", 4..4),
+        ("ni'sh", 5..5),
+        ("ni'shi", 6..6),
+    ] {
         driver.cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.replace_and_mark_text_in_range(None, preedit, Some(caret), window, cx);
@@ -330,6 +336,12 @@ fn windows_style_none_range_ime_updates_replace_the_marked_range() {
     assert_eq!(text_value(&mut driver, "notes").as_deref(), Some("你是"));
     assert_eq!(marked_range(&mut driver), None);
     assert!(changes.borrow().iter().any(|event| event.composing));
-    assert_eq!(changes.borrow().last().map(|event| event.text.as_str()), Some("你是"));
-    assert_eq!(changes.borrow().last().map(|event| event.composing), Some(false));
+    assert_eq!(
+        changes.borrow().last().map(|event| event.text.as_str()),
+        Some("你是")
+    );
+    assert_eq!(
+        changes.borrow().last().map(|event| event.composing),
+        Some(false)
+    );
 }

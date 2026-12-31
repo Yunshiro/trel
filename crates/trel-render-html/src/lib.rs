@@ -1,5 +1,5 @@
 //! `trel-render-html`: a self-contained HTML/CSS preview renderer for the semantic tree,
-//! styled with the built-in Geist Light design tokens from `trel-theme`.
+//! styled with the built-in shadcn/ui Zinc design tokens from `trel-theme`.
 //!
 //! This is the visual preview layer of the MVP: the same semantic tree that agents observe
 //! and tests assert on is rendered into a static, interactive (hover/focus/active) page.
@@ -16,6 +16,9 @@ pub mod highlight;
 mod icons;
 mod js;
 pub mod markdown;
+mod shadcn_css;
+pub mod showcase;
+mod style;
 mod util;
 
 #[cfg(test)]
@@ -24,6 +27,7 @@ mod tests;
 use components::*;
 use css::{BASE_CSS, MARKDOWN_CSS};
 use js::INTERACTIVE_JS;
+use shadcn_css::SHADCN_CSS;
 
 /// Page-level copy for the preview shell. Defaults are generic; callers may override.
 #[derive(Clone, Debug)]
@@ -43,7 +47,7 @@ pub struct RenderOptions {
     /// `None`/`"light"` is the default light mode.
     pub theme: Option<String>,
     /// Parsed custom token set (for example loaded from `app.theme`). When `None` the
-    /// built-in Geist Light tokens are used; `body.trel--dark` (or the auto media
+    /// built-in shadcn/ui Zinc tokens are used; `body.trel--dark` (or the auto media
     /// query) uses this theme's dark tokens, which default to the built-in dark set.
     pub theme_tokens: Option<trel_theme::Theme>,
     /// Extra CSS appended after the base stylesheet, for callers that need to override
@@ -74,9 +78,9 @@ impl Default for RenderOptions {
     fn default() -> Self {
         Self {
             status: "Live preview".into(),
-            subtitle: "Every control on this page is rendered from the same semantic tree that agents observe and tests assert on. Hover, focus and click through the states below.".into(),
+            subtitle: "Every control on this page is rendered from the same semantic tree that agents observe and tests assert on, with the shadcn/ui baseline. Hover, focus and click through the states below.".into(),
             footer_left: "Trel · semantic tree → HTML preview".into(),
-            footer_right: "Geist Light · 1px grid · deterministic snapshot".into(),
+            footer_right: "shadcn/ui Zinc · deterministic snapshot".into(),
             interactive: false,
             preview_token: None,
             theme: None,
@@ -231,6 +235,18 @@ fn submit_actions_json(tree: &SemanticTree) -> String {
 }
 
 fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> String {
+    let theme = options
+        .theme_tokens
+        .clone()
+        .unwrap_or_else(trel_theme::Theme::shadcn_zinc);
+    let dark_theme = matches!(options.theme.as_deref(), Some("dark"));
+    let auto_theme = matches!(options.theme.as_deref(), Some("auto"));
+    let scheme = if dark_theme {
+        trel_theme::ThemeScheme::Dark
+    } else {
+        trel_theme::ThemeScheme::Light
+    };
+    let _style_guard = crate::style::enter_render_context(&theme, scheme);
     let window = &tree.root;
     let screen = window.children.iter().find(|c| c.role == Role::Screen);
     let dialog = window
@@ -281,8 +297,10 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
                 .iter()
                 .filter(|c| c.role == Role::Row && c.state.selected)
                 .count();
-            let toolbar_html = toolbar.map(render_toolbar).unwrap_or_default();
-            let table_html = render_table(table);
+            let toolbar_html = toolbar
+                .map(|node| crate::style::apply_node_style(node, render_toolbar(node)))
+                .unwrap_or_default();
+            let table_html = crate::style::apply_node_style(table, render_table(table));
             let meta = format!(
                 r#"<div class="stage-meta"><span>{rows} {rows_word} · {selected} selected</span><span>semantic tree → html</span></div>"#,
                 rows_word = if rows == 1 { "row" } else { "rows" }
@@ -305,18 +323,14 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
             r#"<div class="toast-stack" role="region" aria-label="Notifications" aria-live="polite" aria-relevant="additions text">{}</div>"#,
             toasts
                 .iter()
-                .map(|toast| render_toast(toast))
+                .map(|toast| render_component(toast))
                 .collect::<String>()
         )
     };
-    let dialog_html = dialog.map(render_dialog).unwrap_or_default();
-    let drawer_html = drawer.map(render_drawer).unwrap_or_default();
-    let sheet_html = bottom_sheet.map(render_bottom_sheet).unwrap_or_default();
-    let confirm_html = confirm_dialog
-        .map(render_confirm_dialog)
-        .unwrap_or_default();
-    let dark_theme = matches!(options.theme.as_deref(), Some("dark"));
-    let auto_theme = matches!(options.theme.as_deref(), Some("auto"));
+    let dialog_html = dialog.map(render_component).unwrap_or_default();
+    let drawer_html = drawer.map(render_component).unwrap_or_default();
+    let sheet_html = bottom_sheet.map(render_component).unwrap_or_default();
+    let confirm_html = confirm_dialog.map(render_component).unwrap_or_default();
     let rtl = matches!(options.direction.as_deref(), Some("rtl"));
     let lang = options.lang.as_deref().unwrap_or("en");
     let mut html = String::with_capacity(32 * 1024);
@@ -360,11 +374,6 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
         );
         let _ = writeln!(html, "<link rel=\"stylesheet\" href=\"{FONTS_HREF}\">");
     }
-    let theme = options
-        .theme_tokens
-        .as_ref()
-        .cloned()
-        .unwrap_or_else(trel_theme::Theme::light);
     html.push_str("<style>\n");
     html.push_str(&theme.css_variables());
     html.push_str(&theme.css_variables_dark());
@@ -373,6 +382,35 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
     }
     html.push_str(BASE_CSS);
     html.push_str(MARKDOWN_CSS);
+    html.push_str(SHADCN_CSS);
+    let state_light = crate::style::state_rules_css(tree, &theme, trel_theme::ThemeScheme::Light);
+    if auto_theme {
+        let state_dark = crate::style::state_rules_css(tree, &theme, trel_theme::ThemeScheme::Dark);
+        let base_dark = crate::style::auto_dark_base_rules_css(tree, &theme);
+        if !state_light.trim().is_empty() {
+            html.push('\n');
+            html.push_str(&state_light);
+        }
+        if !state_dark.trim().is_empty() || !base_dark.trim().is_empty() {
+            html.push_str("@media (prefers-color-scheme: dark) {\n");
+            for line in base_dark.lines().chain(state_dark.lines()) {
+                html.push_str("  ");
+                html.push_str(line);
+                html.push('\n');
+            }
+            html.push_str("}\n");
+        }
+    } else {
+        let state_css = if dark_theme {
+            crate::style::state_rules_css(tree, &theme, trel_theme::ThemeScheme::Dark)
+        } else {
+            state_light
+        };
+        if !state_css.trim().is_empty() {
+            html.push('\n');
+            html.push_str(&state_css);
+        }
+    }
     for css in [
         theme.css_components(),
         theme.css_components_dark(),
@@ -430,11 +468,17 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
     let heading_attr = heading
         .map(|node| format!(r#" data-node="{}""#, escape_html(&node.id)))
         .unwrap_or_default();
-    let _ = writeln!(
-        html,
+    let heading_html = format!(
         "<h1 class=\"display\"{heading_attr}>{}</h1>",
         escape_html(&title)
     );
+    let heading_html = match heading {
+        Some(node) if node.style.is_some() || node.variant.is_some() || node.size.is_some() => {
+            crate::style::apply_node_style(node, heading_html)
+        }
+        _ => heading_html,
+    };
+    let _ = writeln!(html, "{heading_html}");
     let _ = writeln!(
         html,
         "<p class=\"lede\">{}</p>",
