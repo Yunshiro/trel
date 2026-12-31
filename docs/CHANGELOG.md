@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - Unreleased (public alpha)
 
 ### Added
+- Style system WP0 (shadcn/ui visual baseline foundation):
+  - `trel-core::style`: first-class `Node.style: Option<NodeStyle>`, `variant`/`size`,
+    `ColorRef`, `Background`, `Border`, `Radius`, `ShadowRef`, `Dimension`, `Edges`,
+    `TextStyle`, `StateStyles`, JSON contract tests, field-wise merging and structured
+    style diagnostics (`style/unknown-token`, `style/invalid-value`, `style/out-of-range`,
+    `style/warning`) integrated with `Node::validate_props`; incremental `NodeFields`
+    patches carry style/variant/size.
+  - `trel-theme`: semantic surface/text/border/status/accent/chart/sidebar/elevation/
+    syntax/chat tokens plus type scale/weights/line heights and shadcn radius tokens with
+    light/dark overrides; `[token]` alias/derived tokens (`mix`/`alpha`, cycle diagnostics,
+    custom CSS variables); built-in `shadcn-zinc` theme and `Theme::builtin` names accepted
+    by `app.theme` and `trel preview --theme shadcn-zinc`; `StyleResolver`,
+    `CompiledStyle`, `StyleCache`/`StyleCacheKey` with theme-revision fingerprints and
+    theme-backed style validation.
+  - `trel-render-gpui` theme bridge and shared contract tests cover the expanded token
+    registry (including `shadcn-zinc`) consistently across HTML CSS variables and
+    `ResolvedTheme`.
 - Follow-up completion pass (all previously listed gaps except code signing/notarization):
   - macOS P1: `trel-platform-macos` adds `NSStatusItem` tray/menu (`Tray`, `TrayConfig`,
     `TrayMenuEntry`, `TrayEvent`, bounded queue/callback), opt-in

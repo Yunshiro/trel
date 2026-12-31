@@ -27,10 +27,12 @@ Trel — 语义驱动的 Rust UI 组件库与确定性无头运行时：同一�
   - `examples/tasks-sqlite` — 持久化示例应用（`store = "sqlite"`、`store_path = "data/tasks.sqlite3"`，生成存储钩子与跨重启测试）
   - `.github/workflows/ci.yml` — CI（rustfmt / clippy / 三平台测试 / Windows 原生 headless mock-platform 渲染作业（含交互驱动测试与软件快照 golden 校验）/ Linux 真实 GPUI 无头 GPU 快照作业 `native-render-linux-gpu`（lavapipe + `--features gpu-snapshot`）/ macOS 平台与真实 Metal GPU 快照作业 `native-render-macos` / rustdoc / MSRV / 示例与脚手架 e2e）
   - `scripts/check.sh` — 本地统一检查入口（fmt + clippy + 全量测试 + rustdoc + 示例门禁）
-  - `TESTING.md` — 测试分层、跨平台注意事项与新增测试约定
-  - `BENCHMARKS.md` — `trel-bench` 用法、测量口径与基线结果
-  - `NATIVE_RENDERER_GUIDE.md` — `trel-render-gpui` 用法、角色矩阵引用与从 HTML 预览迁移的说明
-  - `VERSIONING.md` — 0.1.0 未稳定 API 的版本/兼容/MSRV/发布与弃用策略
+  - `docs/` — 用户文档目录：`docs/README.md`、`docs/HANDWRITTEN_APP.md`、`docs/CHANGELOG.md` 等（根目录仅保留 `AGENTS.md` 与 `REVIEW.md`）
+  - `docs/TESTING.md` — 测试分层、跨平台注意事项与新增测试约定
+  - `docs/BENCHMARKS.md` — `trel-bench` 用法、测量口径与基线结果
+  - `docs/NATIVE_RENDERER_GUIDE.md` — `trel-render-gpui` 用法、角色矩阵引用与从 HTML 预览迁移的说明
+  - `docs/VERSIONING.md` — 0.1.0 未稳定 API 的版本/兼容/MSRV/发布与弃用策略
+  - `docs/STYLE_SYSTEM_PLAN.md` — 样式系统 epic 计划（含 shadcn/ui 1:1 对标）
 
 ## Commands
 
@@ -49,7 +51,7 @@ cargo build -p trel-cli --locked       # 构建 CLI → target/debug/trel
 (cd examples/tasks && ../../target/debug/trel check && ../../target/debug/trel test)
 
 cargo test -p trel-contract-tests --locked   # HTML/native 契约一致性
-cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 BENCHMARKS.md
+cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 docs/BENCHMARKS.md
 ```
 
 说明：`examples/tasks` 含必须与 `trel gen` 逐字节一致的生成代码，因此 rustfmt 只检查库/CLI crate（与 CI 一致），不要对生成文件跑 rustfmt。
@@ -61,19 +63,19 @@ cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 BE
 - 交互式预览：`trel run --headless --detach --seed 7` 后 `trel preview --serve --open --port 4173`（Windows 与 Unix 均可用；Windows 会话传输为仅回环 TCP）。
 - MSRV（Rust 1.85）与 `trel new` 脚手架 e2e 目前只在 CI 对应 job 运行；本地未安装 1.85 工具链时可跳过 MSRV（`trel-render-gpui` 依赖 GPUI 0.3.0，需 Rust 1.100+；`trel-contract-tests` 与 `trel-bench` 依赖它，MSRV job 用 `--exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench` 跳过）。
 - 原生 GPUI 渲染 T0 验证：`cargo test -p trel-render-gpui --locked`（含 `tests/interaction_driver.rs` 与 `tests/snapshots.rs`）与 `cargo test -p trel-contract-tests --locked`；软件快照 golden 可用 `cargo run -p trel-render-gpui --example snapshots --locked` 校验，更新先审阅 diff 再运行 `UPDATE_SNAPSHOTS=1 cargo test -p trel-render-gpui --test snapshots --locked` 或 `--example snapshots -- --update`。真实 GPUI 无头 GPU 快照（仅 Linux/macOS）：`cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked`、`cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked`、`cargo test -p trel-render-gpui --features gpu-snapshot --lib --locked`；更新用 `UPDATE_GPU_SNAPSHOTS=1` 或 `-- --update`（先审阅；update 先两次渲染确认确定性；初始 `tests/gpu_snapshots/` 只有 README、不可伪造 golden，Linux CI 首次生成 artifact 供提交，之后字节校验）。Windows CI 的 `native-render-windows` 作业在 `UPDATE_SNAPSHOTS=0` 下运行 mock-platform 布局/绘制与交互测试、`interaction_driver`、软件快照 golden 校验、契约一致性测试与 `trel-bench --quick --only native` 冒烟。该作业不创建 GPU 设备或真实窗口，只做 headless mock-platform 布局/绘制记录；`tests/snapshots/` 是确定性 CPU 软件回退光栅化快照（不是 GPUI/GPU 帧捕获，文本为固定点阵/占位块），Windows 上仍无真实 GPU 像素帧捕获（GPUI 0.3.0 不提供 `PlatformHeadlessRenderer`），不要宣称 Windows 真实 GPU 像素渲染。Linux CI 的 `native-render-linux-gpu` 作业在 `ubuntu-latest` 安装 Mesa lavapipe 等依赖后运行真实 `WgpuHeadlessRenderer` 快照；本机（Windows）无法运行 Linux/macOS 真实捕获，Linux 目标仅可做 `cargo check --target x86_64-unknown-linux-gnu --features gpu-snapshot`，不要宣称已本地捕获。
-- 基准：`cargo run -p trel-bench --release --`（可选 `--quick` / `--large` / `--only <子串>`），基线见 `BENCHMARKS.md`；基准不纳入默认 `cargo test`。
+- 基准：`cargo run -p trel-bench --release --`（可选 `--quick` / `--large` / `--only <子串>`），基线见 `docs/BENCHMARKS.md`；基准不纳入默认 `cargo test`。
 - Windows/macOS/Linux 平台原语验证：`cargo test -p trel-platform-windows --locked`、`cargo test -p trel-platform-macos --locked`、`cargo test -p trel-platform-linux --locked`，以及 `cargo check -p trel-platform-windows --target x86_64-unknown-linux-gnu --all-targets --locked`、`cargo check -p trel-platform-macos --target x86_64-unknown-linux-gnu --all-targets --locked`、`cargo check -p trel-platform-linux --target x86_64-unknown-linux-gnu --all-targets --locked` 验证非目标平台的 `Unsupported` 桩可编译；Linux 上运行 `cargo test -p trel-platform-linux --locked` 覆盖真实 `flock`+Unix socket 与工具桥（缺失桌面服务返回结构化 `Unavailable`）；macOS GPU 快照作业 `native-render-macos` 以 `--features gpu-snapshot` 运行真实 Metal 无头捕获（本地已验证 5 个 fixture，golden 环境绑定不默认提交）。
 
 ## 约定与非目标
 
-- 文档语言：根目录用户文档（README、HANDWRITTEN_APP、BENCHMARKS、NATIVE_RENDERER_GAP、NATIVE_RENDERER_GUIDE、VERSIONING、本文件、`CONTRIBUTING.md`、`REVIEW.md`）使用中文；代码注释/doc comment、`CHANGELOG.md`、`examples/tasks/AGENTS.md` 使用英文。
+- 文档语言：用户文档（`docs/README.md`、`docs/HANDWRITTEN_APP.md`、`docs/BENCHMARKS.md`、`docs/NATIVE_RENDERER_GAP.md`、`docs/NATIVE_RENDERER_GUIDE.md`、`docs/VERSIONING.md`、`docs/CONTRIBUTING.md`、`docs/STYLE_SYSTEM_PLAN.md` 等 `docs/` 下文档）、根目录 `AGENTS.md` 与 `REVIEW.md` 使用中文；代码注释/doc comment、`docs/CHANGELOG.md`、`examples/tasks/AGENTS.md` 使用英文。
 - `app.toml` 只声明事实（类型、枚举、表格列、表单字段、意图元信息）；逻辑放在 `src/rules.rs` 钩子中。不要绕过 intent 在钩子里写副作用。
 - 检查点恢复不采纳检查点声明的 `actor`/`principal`：已有会话保留当前身份并合并 taint（undo/redo 帧也不能清除已有 taint），新会话用 `from_checkpoint_*` 显式身份或安全默认；协议 `restore`/`restore_commit` 复用同一安全路径；`trel restore FILE` 自动分块上传（每块 ≤128 KiB、总量 ≤64 MiB、空闲 60s 清理）。
 - 不要手改生成文件：`examples/tasks/src/generated/**` 与 `examples/tasks/tests/generated_tasks.rs` 带有 `// @generated by trel-codegen ... do not edit by hand` 头；`examples/tasks/previews/**` 由 gallery/`trel preview` 生成。改动规格或生成器后运行 `trel gen`；`trel check` 会报告漂移（`TREL-GEN-0001/0002`）。
 - `Cargo.lock` 仅在 manifest 变更时更新；所有检查命令使用 `--locked`。
 - 生成代码必须可读且 clippy-clean；Windows 上注意 CRLF/LF 归一化（漂移检查、语义快照与规格测试已处理）。Windows 上静态与会话 CLI 命令均可用：会话协议在 Unix 使用用户私有 Unix domain socket，在 Windows 使用仅绑定 `127.0.0.1` 的回环 TCP 与临时端点 discovery 文件；两平台都保留每会话 token 鉴权、1 MiB 请求行、30 秒超时与分批恢复上限。
 - 高风险路径统一列在 `REVIEW.md`。
-- 非目标/已知边界：0.x 默认仍交付语义树 → HTML/CSS 预览层；`trel-render-gpui` 是独立的实验性 T0/T1/T2 原生 GPUI 渲染器（94 个原生 Role、原生可编辑输入/IME 路径、焦点/浮层、虚拟滚动/拖拽状态机、内联 SVG 图标、mock-platform 测试与确定性 CPU 软件回退快照、依赖需 Rust 1.100+），不做完整原生文本整形/多光标引擎、真实 GPU 帧捕获/PNG 离屏截图流水线；`trel-platform-windows` 的 OLE 拖入仅处理 `CF_HDROP` 文件（复制语义），OLE 拖出源支持 `CF_HDROP`/`CF_UNICODETEXT` 但不提供虚拟文件/立即渲染图像且交互式 `DoDragDrop` 需桌面 STA 与消息泵、WinRT toast 的 COM 激活器/注册/参数解析/队列已实现但 Explorer 跨进程真实点击需桌面验证、命名管道仅在 `acquire_with_pipe`/`forward_activation_auto` 中启用（默认 API 保持 `WM_COPYDATA`）、IME 仅提供 IMM32 辅助而不实现完整 TSF/候选 UI；`trel-platform-macos` 是独立 macOS 平台原语 crate（NSWindow 窗口标志/可见性/hidesOnDeactivate、Dock badge/attention、NSStatusItem 托盘/菜单、通知校验/展示与点击激活 delegate、GPUI 安全 Dock reopen 观察器、Carbon 快捷键、flock+Unix socket 单实例、钥匙串、bundle 字体路径；真实通知横幅/点击需已打包签名 `.app`，代码签名/公证流水线不在仓库内），`trel-platform-linux` 是零依赖 Linux 平台 crate（真实单实例/EWMH 窗口标志/`notify-send`/`secret-tool`/XDG 路径/快捷键解析/托盘模型；Linux 全局快捷键与 StatusNotifierItem 托盘后端仍为明确 `Unsupported` 边界），GPUI 窗口标志/可见性/失焦隐藏在 Windows（HWND）与 macOS（NSWindow）接线，但 mock 平台无原生句柄，真实 GPUI 窗口/桌面交互/候选窗仍需桌面验证；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 支持 `memory`（默认，生成 `ViewCache` 增量视图代码）与 `sqlite`（`trel-store`/`trel-store-sqlite`，安全项目相对 `store_path`，`TREL_STORE_PATH` 覆盖；仅持久化记录行、整集合事务替换、无迁移/加密），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 README「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
+- 非目标/已知边界：0.x 默认仍交付语义树 → HTML/CSS 预览层；`trel-render-gpui` 是独立的实验性 T0/T1/T2 原生 GPUI 渲染器（94 个原生 Role、原生可编辑输入/IME 路径、焦点/浮层、虚拟滚动/拖拽状态机、内联 SVG 图标、mock-platform 测试与确定性 CPU 软件回退快照、依赖需 Rust 1.100+），不做完整原生文本整形/多光标引擎、真实 GPU 帧捕获/PNG 离屏截图流水线；`trel-platform-windows` 的 OLE 拖入仅处理 `CF_HDROP` 文件（复制语义），OLE 拖出源支持 `CF_HDROP`/`CF_UNICODETEXT` 但不提供虚拟文件/立即渲染图像且交互式 `DoDragDrop` 需桌面 STA 与消息泵、WinRT toast 的 COM 激活器/注册/参数解析/队列已实现但 Explorer 跨进程真实点击需桌面验证、命名管道仅在 `acquire_with_pipe`/`forward_activation_auto` 中启用（默认 API 保持 `WM_COPYDATA`）、IME 仅提供 IMM32 辅助而不实现完整 TSF/候选 UI；`trel-platform-macos` 是独立 macOS 平台原语 crate（NSWindow 窗口标志/可见性/hidesOnDeactivate、Dock badge/attention、NSStatusItem 托盘/菜单、通知校验/展示与点击激活 delegate、GPUI 安全 Dock reopen 观察器、Carbon 快捷键、flock+Unix socket 单实例、钥匙串、bundle 字体路径；真实通知横幅/点击需已打包签名 `.app`，代码签名/公证流水线不在仓库内），`trel-platform-linux` 是零依赖 Linux 平台 crate（真实单实例/EWMH 窗口标志/`notify-send`/`secret-tool`/XDG 路径/快捷键解析/托盘模型；Linux 全局快捷键与 StatusNotifierItem 托盘后端仍为明确 `Unsupported` 边界），GPUI 窗口标志/可见性/失焦隐藏在 Windows（HWND）与 macOS（NSWindow）接线，但 mock 平台无原生句柄，真实 GPUI 窗口/桌面交互/候选窗仍需桌面验证；生成器仅支持单个 `table` 屏 + 至多一个 `form` 对话框，`app.store` 支持 `memory`（默认，生成 `ViewCache` 增量视图代码）与 `sqlite`（`trel-store`/`trel-store-sqlite`，安全项目相对 `store_path`，`TREL_STORE_PATH` 覆盖；仅持久化记录行、整集合事务替换、无迁移/加密），`app.theme` 接受项目内相对 `.toml` 主题路径（内置 `design/tokens.toml` 或自定义；拒绝绝对路径、`..` 与逃逸符号链接，`TREL-SPEC-0013`），主题可声明 `[dark.*]` 暗色 token、`[css]` 自定义变量与 `[component.<key>]` 白名单组件覆盖；Map/WebView/Video 为占位或受限嵌入。详见 `docs/README.md`「当前状态与边界」。不要顺手引入无关依赖、前端打包链或平台级功能。
 
 ## Lightweight workflow
 
@@ -83,7 +85,7 @@ cargo run -p trel-bench --release -- --quick # 基准冒烟；完整用法见 BE
 - 缺陷修复先写一个失败的回归测试。不做无关重构；新想法另开任务/Issue。
 - 同一评审意见重复出现时，将其固化到 `REVIEW.md`、lint 规则或测试中。
 - 单人维护仓库不要求 1 个 approval（GitHub 不允许自我 approve）；外部贡献者 PR 必须有人类评审，AI 评审不能替代人类批准。
-- 发布：更新 `CHANGELOG.md`，按需升级 workspace 版本并刷新 `Cargo.lock`，打 tag 并通过 GitHub Release 发布说明（项目尚未发布到 crates.io）。高风险改动先预发布。
+- 发布：更新 `docs/CHANGELOG.md`，按需升级 workspace 版本并刷新 `Cargo.lock`，打 tag 并通过 GitHub Release 发布说明（项目尚未发布到 crates.io）。高风险改动先预发布。
 
 ## Risk levels
 

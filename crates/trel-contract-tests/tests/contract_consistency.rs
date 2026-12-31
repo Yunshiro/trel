@@ -342,6 +342,203 @@ fn assert_theme_matches_css(theme: &ResolvedTheme, css: &BTreeMap<String, String
         color_in(css, "--ink-soft"),
         "{label}: ink_soft"
     );
+    let sem = &colors.semantic;
+    let color = |var: &str| color_in(css, var);
+    for (actual, var, name) in [
+        (sem.surface.canvas, "--surface-canvas", "surface.canvas"),
+        (sem.surface.subtle, "--surface-subtle", "surface.subtle"),
+        (sem.surface.sunken, "--surface-sunken", "surface.sunken"),
+        (sem.surface.raised, "--surface-raised", "surface.raised"),
+        (sem.surface.overlay, "--surface-overlay", "surface.overlay"),
+        (sem.surface.hover, "--surface-hover", "surface.hover"),
+        (sem.surface.active, "--surface-active", "surface.active"),
+        (
+            sem.surface.selected,
+            "--surface-selected",
+            "surface.selected",
+        ),
+        (sem.text.primary, "--text-primary", "text.primary"),
+        (sem.text.secondary, "--text-secondary", "text.secondary"),
+        (sem.text.tertiary, "--text-tertiary", "text.tertiary"),
+        (sem.text.muted, "--text-muted", "text.muted"),
+        (sem.text.inverse, "--text-inverse", "text.inverse"),
+        (sem.text.accent, "--text-accent", "text.accent"),
+        (sem.text.link, "--text-link", "text.link"),
+        (sem.border.default, "--border-default", "border.default"),
+        (sem.border.focus, "--border-focus", "border.focus"),
+        (sem.accent.default, "--accent-default", "accent.default"),
+        (sem.accent.soft, "--accent-soft-color", "accent.soft"),
+        (sem.accent.hover, "--accent-hover", "accent.hover"),
+        (sem.accent.ink, "--accent-ink-color", "accent.ink"),
+        (sem.chart[0], "--chart-1", "chart.1"),
+        (sem.chart[1], "--chart-2", "chart.2"),
+        (sem.chart[2], "--chart-3", "chart.3"),
+        (sem.chart[3], "--chart-4", "chart.4"),
+        (sem.chart[4], "--chart-5", "chart.5"),
+        (sem.sidebar.bg, "--sidebar-bg", "sidebar.bg"),
+        (sem.sidebar.fg, "--sidebar-fg", "sidebar.fg"),
+        (sem.sidebar.primary, "--sidebar-primary", "sidebar.primary"),
+        (
+            sem.sidebar.primary_fg,
+            "--sidebar-primary-fg",
+            "sidebar.primary_fg",
+        ),
+        (sem.sidebar.accent, "--sidebar-accent", "sidebar.accent"),
+        (
+            sem.sidebar.accent_fg,
+            "--sidebar-accent-fg",
+            "sidebar.accent_fg",
+        ),
+        (sem.sidebar.border, "--sidebar-border", "sidebar.border"),
+        (sem.sidebar.ring, "--sidebar-ring", "sidebar.ring"),
+        (sem.syntax.bg, "--syntax-bg", "syntax.bg"),
+        (
+            sem.syntax.line_number,
+            "--syntax-line-number",
+            "syntax.line_number",
+        ),
+        (sem.syntax.keyword, "--syntax-keyword", "syntax.keyword"),
+        (sem.syntax.string, "--syntax-string", "syntax.string"),
+        (sem.syntax.comment, "--syntax-comment", "syntax.comment"),
+        (sem.syntax.diff_add, "--syntax-diff-add", "syntax.diff_add"),
+        (sem.syntax.diff_del, "--syntax-diff-del", "syntax.diff_del"),
+        (
+            sem.chat.user_bubble_bg,
+            "--chat-user-bubble-bg",
+            "chat.user_bubble_bg",
+        ),
+        (
+            sem.chat.user_bubble_fg,
+            "--chat-user-bubble-fg",
+            "chat.user_bubble_fg",
+        ),
+        (
+            sem.chat.assistant_surface,
+            "--chat-assistant-surface",
+            "chat.assistant_surface",
+        ),
+        (
+            sem.chat.reasoning_bg,
+            "--chat-reasoning-bg",
+            "chat.reasoning_bg",
+        ),
+        (
+            sem.chat.tool_card_bg,
+            "--chat-tool-card-bg",
+            "chat.tool_card_bg",
+        ),
+        (
+            sem.chat.status_running,
+            "--chat-status-running",
+            "chat.status_running",
+        ),
+        (
+            sem.chat.status_done,
+            "--chat-status-done",
+            "chat.status_done",
+        ),
+        (
+            sem.chat.status_error,
+            "--chat-status-error",
+            "chat.status_error",
+        ),
+    ] {
+        assert_eq!(actual, color(var), "{label}: {name}");
+    }
+    for (palette, prefix) in [
+        (&sem.status.info, "info"),
+        (&sem.status.success, "success"),
+        (&sem.status.warning, "warning"),
+        (&sem.status.danger, "danger"),
+    ] {
+        assert_eq!(
+            palette.bg,
+            color(&format!("--status-{prefix}-bg")),
+            "{label}: status.{prefix}.bg"
+        );
+        assert_eq!(
+            palette.fg,
+            color(&format!("--status-{prefix}-fg")),
+            "{label}: status.{prefix}.fg"
+        );
+        assert_eq!(
+            palette.border,
+            color(&format!("--status-{prefix}-border")),
+            "{label}: status.{prefix}.border"
+        );
+        assert_eq!(
+            palette.solid,
+            color(&format!("--status-{prefix}-solid")),
+            "{label}: status.{prefix}.solid"
+        );
+        assert_eq!(
+            palette.on_solid,
+            color(&format!("--status-{prefix}-on-solid")),
+            "{label}: status.{prefix}.on_solid"
+        );
+    }
+    assert_eq!(
+        theme.font_sizes.xs,
+        px_in(css, "--font-size-xs"),
+        "{label}: font-size xs"
+    );
+    assert_eq!(
+        theme.font_sizes.sm,
+        px_in(css, "--font-size-sm"),
+        "{label}: font-size sm"
+    );
+    assert_eq!(
+        theme.font_sizes.base,
+        px_in(css, "--font-size-base"),
+        "{label}: font-size base"
+    );
+    assert_eq!(
+        theme.font_sizes.lg,
+        px_in(css, "--font-size-lg"),
+        "{label}: font-size lg"
+    );
+    assert_eq!(
+        theme.font_sizes.xl,
+        px_in(css, "--font-size-xl"),
+        "{label}: font-size xl"
+    );
+    assert_eq!(
+        theme.font_sizes.xxl,
+        px_in(css, "--font-size-2xl"),
+        "{label}: font-size 2xl"
+    );
+    let number_f32 = |var: &str| -> f32 {
+        css.get(var)
+            .unwrap_or_else(|| panic!("{label}: missing {var}"))
+            .trim()
+            .parse::<f32>()
+            .unwrap_or_else(|_| panic!("{label}: cannot parse {var}"))
+    };
+    assert_eq!(
+        theme.font_weights.regular,
+        number_f32("--font-weight-regular") as u16
+    );
+    assert_eq!(
+        theme.font_weights.medium,
+        number_f32("--font-weight-medium") as u16
+    );
+    assert_eq!(
+        theme.font_weights.semibold,
+        number_f32("--font-weight-semibold") as u16
+    );
+    assert_eq!(
+        theme.font_weights.bold,
+        number_f32("--font-weight-bold") as u16
+    );
+    assert_eq!(theme.line_heights.tight, number_f32("--line-height-tight"));
+    assert_eq!(
+        theme.line_heights.normal,
+        number_f32("--line-height-normal")
+    );
+    assert_eq!(
+        theme.line_heights.relaxed,
+        number_f32("--line-height-relaxed")
+    );
 
     assert_eq!(
         theme.fonts.display,
@@ -359,10 +556,18 @@ fn assert_theme_matches_css(theme: &ResolvedTheme, css: &BTreeMap<String, String
         "{label}: mono font"
     );
 
-    let Radii { sm, md, lg } = theme.radii;
+    let Radii {
+        sm,
+        md,
+        lg,
+        base,
+        xl,
+    } = theme.radii;
     assert_eq!(sm, px_in(css, "--radius-sm"), "{label}: radius sm");
     assert_eq!(md, px_in(css, "--radius-md"), "{label}: radius md");
     assert_eq!(lg, px_in(css, "--radius-lg"), "{label}: radius lg");
+    assert_eq!(base, px_in(css, "--radius-base"), "{label}: radius base");
+    assert_eq!(xl, px_in(css, "--radius-xl"), "{label}: radius xl");
 
     let Spacing {
         xxs,
@@ -394,6 +599,7 @@ fn assert_theme_matches_css(theme: &ResolvedTheme, css: &BTreeMap<String, String
         drawer_left,
         sheet,
         knob,
+        elevation,
     } = &theme.shadows;
     assert_eq!(
         *whisper,
@@ -429,6 +635,13 @@ fn assert_theme_matches_css(theme: &ResolvedTheme, css: &BTreeMap<String, String
     );
     assert_eq!(*sheet, shadow_in(css, "--shadow-sheet"), "{label}: sheet");
     assert_eq!(*knob, shadow_in(css, "--shadow-knob"), "{label}: knob");
+    for (index, shadow) in elevation.iter().enumerate() {
+        assert_eq!(
+            *shadow,
+            shadow_in(css, &format!("--elevation-{index}")),
+            "{label}: elevation {index}"
+        );
+    }
 
     assert_eq!(
         theme.motion.duration_fast,
@@ -519,6 +732,94 @@ fn assert_theme_matches_css(theme: &ResolvedTheme, css: &BTreeMap<String, String
         "--motion-spring-stiffness",
         "--motion-spring-damping",
         "--ease",
+        "--surface-canvas",
+        "--surface-subtle",
+        "--surface-sunken",
+        "--surface-raised",
+        "--surface-overlay",
+        "--surface-hover",
+        "--surface-active",
+        "--surface-selected",
+        "--text-primary",
+        "--text-secondary",
+        "--text-tertiary",
+        "--text-muted",
+        "--text-inverse",
+        "--text-accent",
+        "--text-link",
+        "--border-default",
+        "--border-focus",
+        "--status-info-bg",
+        "--status-info-fg",
+        "--status-info-border",
+        "--status-info-solid",
+        "--status-info-on-solid",
+        "--status-success-bg",
+        "--status-success-fg",
+        "--status-success-border",
+        "--status-success-solid",
+        "--status-success-on-solid",
+        "--status-warning-bg",
+        "--status-warning-fg",
+        "--status-warning-border",
+        "--status-warning-solid",
+        "--status-warning-on-solid",
+        "--status-danger-bg",
+        "--status-danger-fg",
+        "--status-danger-border",
+        "--status-danger-solid",
+        "--status-danger-on-solid",
+        "--accent-default",
+        "--accent-soft-color",
+        "--accent-hover",
+        "--accent-ink-color",
+        "--chart-1",
+        "--chart-2",
+        "--chart-3",
+        "--chart-4",
+        "--chart-5",
+        "--sidebar-bg",
+        "--sidebar-fg",
+        "--sidebar-primary",
+        "--sidebar-primary-fg",
+        "--sidebar-accent",
+        "--sidebar-accent-fg",
+        "--sidebar-border",
+        "--sidebar-ring",
+        "--elevation-0",
+        "--elevation-1",
+        "--elevation-2",
+        "--elevation-3",
+        "--syntax-bg",
+        "--syntax-line-number",
+        "--syntax-keyword",
+        "--syntax-string",
+        "--syntax-comment",
+        "--syntax-diff-add",
+        "--syntax-diff-del",
+        "--chat-user-bubble-bg",
+        "--chat-user-bubble-fg",
+        "--chat-assistant-surface",
+        "--chat-reasoning-bg",
+        "--chat-tool-card-bg",
+        "--chat-status-running",
+        "--chat-status-done",
+        "--chat-status-error",
+        "--font-size-xs",
+        "--font-size-sm",
+        "--font-size-base",
+        "--font-size-lg",
+        "--font-size-xl",
+        "--font-size-2xl",
+        "--font-weight-regular",
+        "--font-weight-medium",
+        "--font-weight-semibold",
+        "--font-weight-bold",
+        "--line-height-tight",
+        "--line-height-normal",
+        "--line-height-relaxed",
+        "--radius-base",
+        "--radius-xl",
     ];
     let mapped_set: BTreeSet<&str> = mapped.into_iter().collect();
     let registry: BTreeSet<&str> = trel_theme::tokens()
@@ -600,6 +901,9 @@ fn builtin_theme_resolves_consistently_in_html_and_gpui() {
     assert_scheme_consistency(&light, ColorScheme::Dark, "builtin light theme dark set");
     assert_scheme_consistency(&dark, ColorScheme::Light, "builtin dark theme light set");
     assert_scheme_consistency(&dark, ColorScheme::Dark, "builtin dark");
+    let shadcn = Theme::builtin("shadcn-zinc").expect("builtin shadcn theme");
+    assert_scheme_consistency(&shadcn, ColorScheme::Light, "builtin shadcn-zinc light");
+    assert_scheme_consistency(&shadcn, ColorScheme::Dark, "builtin shadcn-zinc dark");
 }
 
 const CUSTOM_THEME: &str = r##"

@@ -1,6 +1,6 @@
 //! Windows desktop platform integration primitives for native Trel hosts.
 //!
-//! The crate covers the Windows platform gaps from `NATIVE_RENDERER_GAP.md`
+//! The crate covers the Windows platform gaps from `docs/NATIVE_RENDERER_GAP.md`
 //! section 5 while staying portable to compile everywhere:
 //!
 //! - **Tray icon and context menu** ([`TrayIcon`], [`TrayMenu`]): raw

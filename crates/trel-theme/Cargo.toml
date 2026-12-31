@@ -12,6 +12,7 @@ categories = ["gui"]
 
 [dependencies]
 toml.workspace = true
+trel-core.workspace = true
 
 [lints]
 workspace = true

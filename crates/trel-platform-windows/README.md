@@ -2,7 +2,7 @@
 
 Windows desktop platform integration primitives for native Trel hosts. This is an
 independent workspace crate (not part of the `trel` facade or the HTML preview
-path) that closes the Windows platform items in `NATIVE_RENDERER_GAP.md` section 5.
+path) that closes the Windows platform items in `docs/NATIVE_RENDERER_GAP.md` section 5.
 
 The crate compiles on every target: parsing, models, the semantic-tree → AccessKit
 mapping and all validation run cross-platform, while Win32 calls are compiled

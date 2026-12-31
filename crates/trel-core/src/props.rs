@@ -1178,6 +1178,23 @@ pub enum PropDiagnosticKind {
     UnsupportedAction {
         action: Action,
     },
+    UnknownStyleToken {
+        key: String,
+        token: String,
+    },
+    InvalidStyleValue {
+        key: String,
+        value: String,
+        expected: String,
+    },
+    StyleOutOfRange {
+        key: String,
+        value: String,
+        expected: String,
+    },
+    StyleWarning {
+        key: String,
+    },
 }
 
 impl PropDiagnosticKind {
@@ -1190,6 +1207,10 @@ impl PropDiagnosticKind {
             PropDiagnosticKind::MissingField { .. } => "props/missing-field",
             PropDiagnosticKind::UnsupportedState { .. } => "props/unsupported-state",
             PropDiagnosticKind::UnsupportedAction { .. } => "props/unsupported-action",
+            PropDiagnosticKind::UnknownStyleToken { .. } => "style/unknown-token",
+            PropDiagnosticKind::InvalidStyleValue { .. } => "style/invalid-value",
+            PropDiagnosticKind::StyleOutOfRange { .. } => "style/out-of-range",
+            PropDiagnosticKind::StyleWarning { .. } => "style/warning",
         }
     }
 }
@@ -1518,6 +1539,7 @@ fn validate_node_with_schema(schema: &ComponentSchema, node: &Node) -> Vec<PropD
             });
         }
     }
+    diagnostics.extend(node.validate_style(None));
     diagnostics
 }
 

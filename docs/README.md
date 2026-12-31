@@ -2,7 +2,7 @@
 
 Trel 是一个用 Rust 编写的**语义驱动 UI 组件库**：每个组件都是语义树上的一个节点，同一份定义同时驱动界面渲染、无障碍属性、测试断言和交互行为。它内置 Geist Light 黑白网格设计系统，并提供从 `app.toml` 生成确定性无头应用的 CLI 工具链。
 
-![组件画廊](examples/tasks/previews/components.png)
+![组件画廊](../examples/tasks/previews/components.png)
 
 ## 特性
 
@@ -22,7 +22,7 @@ Trel 是一个用 Rust 编写的**语义驱动 UI 组件库**：每个组件都�
 
 | 组件画廊 | Tasks + Drawer |
 |---|---|
-| ![组件画廊](examples/tasks/previews/components.png) | ![Tasks 与 Drawer](examples/tasks/previews/tasks-drawer.png) |
+| ![组件画廊](../examples/tasks/previews/components.png) | ![Tasks 与 Drawer](../examples/tasks/previews/tasks-drawer.png) |
 
 更多静态预览在 `examples/tasks/previews/`（浏览器直接打开即可）：
 

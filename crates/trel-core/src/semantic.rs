@@ -475,6 +475,15 @@ pub struct Node {
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// First-class style overrides resolved through the active theme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<crate::style::NodeStyle>,
+    /// Component variant name (for example `primary`, `outlined`, `ghost`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Component size name (`xs`, `sm`, `md`, `lg`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
     pub state: NodeState,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
@@ -493,6 +502,9 @@ impl Node {
             label: label.into(),
             value: None,
             description: None,
+            style: None,
+            variant: None,
+            size: None,
             state: NodeState::default(),
             actions: Vec::new(),
             children: Vec::new(),

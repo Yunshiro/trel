@@ -114,8 +114,10 @@ pub use text::{
     ellipsize, font_resource_policy, FontKind, FontStack, Fonts, TypeScale, TypeSpec, Typography,
 };
 pub use theme::{
-    Color, ColorScheme, Colors, Easing, Motion, Radii, ResolvedTheme, Shadow, ShadowLayer, Shadows,
-    Spacing,
+    AccentColors, BorderColors, ChatColors, Color, ColorScheme, Colors, Easing, FontSizes,
+    FontWeights, LineHeights, Motion, Radii, ResolvedTheme, SemanticColors, Shadow, ShadowLayer,
+    Shadows, SidebarColors, Spacing, StatusColors, StatusPalette, SurfaceColors, SyntaxColors,
+    TextColors,
 };
 pub use view::{open_window, run, RenderOptions, TrelView};
 pub use virtual_scroll::{

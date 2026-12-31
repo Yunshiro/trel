@@ -370,6 +370,26 @@ fn example_app_theme_file_loads_and_aligns_with_builtin_light() {
 }
 
 #[test]
+fn builtin_theme_names_are_accepted_for_app_theme() {
+    for name in ["shadcn-zinc", "geist-light", "geist-dark", "light", "dark"] {
+        let theme_spec = tasks_spec().replace(
+            "theme   = \"design/tokens.toml\"",
+            &format!("theme   = \"{name}\""),
+        );
+        // Parsing validates the name without requiring a theme file on disk.
+        let parsed = parse_str(&theme_spec, "app.toml").expect("built-in theme name must parse");
+        assert_eq!(parsed.app.theme.as_deref(), Some(name));
+        let project = temp_project(&format!("builtin-{}", name.replace('-', "_")));
+        std::fs::write(project.join("app.toml"), &theme_spec).unwrap();
+        let loaded = trel_spec::load(&project.join("app.toml")).expect("built-in theme must load");
+        let theme = trel_spec::load_theme_file(&project, loaded.app.theme.as_deref().unwrap())
+            .expect("built-in theme resolves");
+        assert!(theme.css_variables().contains("--surface-raised:"));
+        let _ = std::fs::remove_dir_all(&project);
+    }
+}
+
+#[test]
 fn load_validates_theme_file_readability_and_contents() {
     let project = temp_project("load");
     let app = tasks_spec().replace(

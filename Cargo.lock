@@ -5555,6 +5555,7 @@ name = "trel-theme"
 version = "0.1.0"
 dependencies = [
  "toml 0.8.23",
+ "trel-core",
 ]
 
 [[package]]

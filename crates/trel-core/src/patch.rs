@@ -119,7 +119,7 @@ impl NodeLocation {
 }
 
 /// Owned non-state, non-child fields of a [`Node`], carried by [`NodePatch::UpdateFields`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeFields {
     pub role: Role,
     pub label: String,
@@ -127,6 +127,12 @@ pub struct NodeFields {
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<crate::NodeStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
     pub origin: Origin,
@@ -141,6 +147,9 @@ impl NodeFields {
             label: node.label.clone(),
             value: node.value.clone(),
             description: node.description.clone(),
+            style: node.style.clone(),
+            variant: node.variant.clone(),
+            size: node.size.clone(),
             actions: node.actions.clone(),
             origin: node.origin.clone(),
             source: node.source.clone(),
@@ -153,6 +162,9 @@ impl NodeFields {
         node.label = self.label.clone();
         node.value = self.value.clone();
         node.description = self.description.clone();
+        node.style = self.style.clone();
+        node.variant = self.variant.clone();
+        node.size = self.size.clone();
         node.actions = self.actions.clone();
         node.origin = self.origin.clone();
         node.source = self.source.clone();

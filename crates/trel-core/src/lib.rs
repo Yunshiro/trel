@@ -13,6 +13,7 @@ pub mod params;
 pub mod patch;
 pub mod props;
 pub mod semantic;
+pub mod style;
 
 pub use action::Action;
 pub use builders::*;
@@ -30,6 +31,7 @@ pub use patch::{
 };
 pub use props::*;
 pub use semantic::{Node, NodeState, Origin, Role, SemanticTree, Source, Trust};
+pub use style::*;
 
 /// Sort direction shared by generated table states.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

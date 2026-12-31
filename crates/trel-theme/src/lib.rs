@@ -22,9 +22,18 @@
 //!   remote/protocol-relative URLs, markup, comments, unbalanced quotes/brackets
 //!   and declaration-breaking characters.
 
+pub mod style;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
+
+pub use style::{
+    validate_node_style, validate_style, validate_tree_style, CompiledBackground, CompiledBorder,
+    CompiledFontSize, CompiledGradientStop, CompiledRadius, CompiledStyle, CompiledTextStyle,
+    ResolvedColor, ResolvedDimension, ResolvedShadow, StyleCache, StyleCacheKey, StyleResolver,
+    ThemeScheme,
+};
 
 /// Human-readable name of the active design language.
 pub const THEME_NAME: &str = "Vercel Geist Light";
@@ -73,6 +82,267 @@ pub const MOTION_DURATION_BASE: &str = "220ms";
 pub const MOTION_SPRING_STIFFNESS: &str = "240";
 pub const MOTION_SPRING_DAMPING: &str = "28";
 pub const EASE: &str = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+
+/// Built-in shadcn/ui Zinc theme (light + paired dark overrides).
+///
+/// Visual baseline: shadcn/ui New York + Zinc palette, `--radius: 0.625rem`
+/// (`10px`), border/input/ring semantics, primary/destructive accents, chart and
+/// sidebar tokens. Colors use equivalent hex values so CSS and GPUI resolve the
+/// exact same RGBA without an extra color-function parser.
+pub const SHADCN_ZINC_TOML: &str = r##"
+extends = "light"
+
+[color]
+canvas = "#FFFFFF"
+subtle = "#F4F4F5"
+hover = "#F4F4F5"
+ink = "#09090B"
+secondary = "#52525B"
+muted = "#71717A"
+hairline = "#E4E4E7"
+strong = "#D4D4D8"
+btn_bg = "#18181B"
+btn_ink = "#FAFAFA"
+btn_hover = "#27272A"
+accent_dot = "#18181B"
+accent_ink = "#FAFAFA"
+
+[surface]
+canvas = "#FFFFFF"
+subtle = "#F4F4F5"
+sunken = "#F4F4F5"
+raised = "#FFFFFF"
+overlay = "#FFFFFF"
+hover = "#F4F4F5"
+active = "#E4E4E7"
+selected = "#F4F4F5"
+
+[text]
+primary = "#09090B"
+secondary = "#52525B"
+tertiary = "#71717A"
+muted = "#A1A1AA"
+inverse = "#FAFAFA"
+accent = "#18181B"
+link = "#2563EB"
+
+[border]
+default = "#E4E4E7"
+focus = "#A1A1AA"
+
+[status.info]
+bg = "#EFF6FF"
+fg = "#1D4ED8"
+border = "#BFDBFE"
+solid = "#2563EB"
+on_solid = "#FFFFFF"
+
+[status.success]
+bg = "#F0FDF4"
+fg = "#15803D"
+border = "#BBF7D0"
+solid = "#16A34A"
+on_solid = "#FFFFFF"
+
+[status.warning]
+bg = "#FFFBEB"
+fg = "#B45309"
+border = "#FDE68A"
+solid = "#D97706"
+on_solid = "#FFFFFF"
+
+[status.danger]
+bg = "#FEF2F2"
+fg = "#B91C1C"
+border = "#FECACA"
+solid = "#EF4444"
+on_solid = "#FAFAFA"
+
+[accent]
+default = "#18181B"
+soft = "#F4F4F5"
+hover = "#27272A"
+ink = "#FAFAFA"
+
+[chart]
+"1" = "#E76E50"
+"2" = "#2A9D90"
+"3" = "#274754"
+"4" = "#E8C468"
+"5" = "#F4A261"
+
+[sidebar]
+bg = "#FAFAFA"
+fg = "#09090B"
+primary = "#18181B"
+primary_fg = "#FAFAFA"
+accent = "#F4F4F5"
+accent_fg = "#09090B"
+border = "#E4E4E7"
+ring = "#A1A1AA"
+
+[syntax]
+bg = "#FAFAFA"
+line_number = "#A1A1AA"
+keyword = "#7C3AED"
+string = "#16A34A"
+comment = "#71717A"
+diff_add = "#16A34A"
+diff_del = "#DC2626"
+
+[chat]
+user_bubble_bg = "#18181B"
+user_bubble_fg = "#FAFAFA"
+assistant_surface = "#FFFFFF"
+reasoning_bg = "#F4F4F5"
+tool_card_bg = "#FAFAFA"
+status_running = "#2563EB"
+status_done = "#16A34A"
+status_error = "#DC2626"
+
+[elevation]
+"0" = "0 0 0 0 rgba(0, 0, 0, 0)"
+"1" = "0 1px 2px 0 rgba(0, 0, 0, 0.05)"
+"2" = "0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 4px 12px 0 rgba(0, 0, 0, 0.08)"
+"3" = "0 2px 4px 0 rgba(0, 0, 0, 0.05), 0 12px 32px 0 rgba(0, 0, 0, 0.12)"
+
+[shadow]
+whisper = "0 1px 2px 0 rgba(0, 0, 0, 0.05)"
+dialog = "0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 4px 12px 0 rgba(0, 0, 0, 0.08)"
+focus_halo = "0 0 0 3px rgba(161, 161, 170, 0.5)"
+toast = "0 2px 4px 0 rgba(0, 0, 0, 0.05), 0 12px 32px 0 rgba(0, 0, 0, 0.12)"
+tooltip = "0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 4px 12px 0 rgba(0, 0, 0, 0.08)"
+float = "0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 4px 12px 0 rgba(0, 0, 0, 0.08)"
+
+[radius]
+base = 10
+sm = 6
+md = 8
+lg = 10
+xl = 14
+
+[dark.color]
+canvas = "#09090B"
+subtle = "#18181B"
+hover = "#27272A"
+ink = "#FAFAFA"
+secondary = "#D4D4D8"
+muted = "#71717A"
+hairline = "#27272A"
+strong = "#3F3F46"
+btn_bg = "#FAFAFA"
+btn_ink = "#18181B"
+btn_hover = "#D4D4D8"
+accent_dot = "#FAFAFA"
+accent_ink = "#18181B"
+
+[dark.surface]
+canvas = "#09090B"
+subtle = "#18181B"
+sunken = "#09090B"
+raised = "#09090B"
+overlay = "#09090B"
+hover = "#27272A"
+active = "#3F3F46"
+selected = "#27272A"
+
+[dark.text]
+primary = "#FAFAFA"
+secondary = "#D4D4D8"
+tertiary = "#A1A1AA"
+muted = "#71717A"
+inverse = "#09090B"
+accent = "#FAFAFA"
+link = "#60A5FA"
+
+[dark.border]
+default = "#27272A"
+focus = "#D4D4D8"
+
+[dark.status.info]
+bg = "#172554"
+fg = "#93C5FD"
+border = "#1E40AF"
+solid = "#3B82F6"
+on_solid = "#FFFFFF"
+
+[dark.status.success]
+bg = "#052E16"
+fg = "#86EFAC"
+border = "#166534"
+solid = "#22C55E"
+on_solid = "#052E16"
+
+[dark.status.warning]
+bg = "#451A03"
+fg = "#FCD34D"
+border = "#92400E"
+solid = "#F59E0B"
+on_solid = "#1C1404"
+
+[dark.status.danger]
+bg = "#450A0A"
+fg = "#FCA5A5"
+border = "#991B1B"
+solid = "#EF4444"
+on_solid = "#FAFAFA"
+
+[dark.accent]
+default = "#FAFAFA"
+soft = "#27272A"
+hover = "#3F3F46"
+ink = "#18181B"
+
+[dark.chart]
+"1" = "#60A5FA"
+"2" = "#34D399"
+"3" = "#FBBF24"
+"4" = "#F87171"
+"5" = "#A78BFA"
+
+[dark.sidebar]
+bg = "#09090B"
+fg = "#FAFAFA"
+primary = "#FAFAFA"
+primary_fg = "#18181B"
+accent = "#27272A"
+accent_fg = "#FAFAFA"
+border = "#27272A"
+ring = "#D4D4D8"
+
+[dark.syntax]
+bg = "#09090B"
+line_number = "#52525B"
+keyword = "#C084FC"
+string = "#4ADE80"
+comment = "#71717A"
+diff_add = "#22C55E"
+diff_del = "#F87171"
+
+[dark.chat]
+user_bubble_bg = "#FAFAFA"
+user_bubble_fg = "#18181B"
+assistant_surface = "#09090B"
+reasoning_bg = "#18181B"
+tool_card_bg = "#18181B"
+status_running = "#60A5FA"
+status_done = "#4ADE80"
+status_error = "#F87171"
+
+[dark.elevation]
+"0" = "0 0 0 0 rgba(0, 0, 0, 0)"
+"1" = "0 1px 2px 0 rgba(0, 0, 0, 0.3)"
+"2" = "0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 4px 12px 0 rgba(0, 0, 0, 0.4)"
+"3" = "0 2px 4px 0 rgba(0, 0, 0, 0.35), 0 12px 32px 0 rgba(0, 0, 0, 0.5)"
+
+[dark.shadow]
+whisper = "0 1px 2px 0 rgba(0, 0, 0, 0.3)"
+dialog = "0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 4px 12px 0 rgba(0, 0, 0, 0.4)"
+focus_halo = "0 0 0 3px rgba(212, 212, 216, 0.35)"
+toast = "0 2px 4px 0 rgba(0, 0, 0, 0.35), 0 12px 32px 0 rgba(0, 0, 0, 0.5)"
+tooltip = "0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 4px 12px 0 rgba(0, 0, 0, 0.4)"
+float = "0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 4px 12px 0 rgba(0, 0, 0, 0.4)"
+"##;
 
 #[derive(Clone, Copy)]
 enum TokenKind {
@@ -180,7 +450,23 @@ const fn optional(
 
 /// All sections accepted inside a theme document (light tokens and `[dark.<section>]`).
 pub const SECTIONS: &[&str] = &[
-    "color", "font", "radius", "space", "shadow", "motion", "effect",
+    "color",
+    "font",
+    "radius",
+    "space",
+    "shadow",
+    "motion",
+    "effect",
+    "surface",
+    "text",
+    "border",
+    "status",
+    "accent",
+    "chart",
+    "sidebar",
+    "elevation",
+    "syntax",
+    "chat",
 ];
 
 /// Stable component keys accepted by `[component.<key>]` and their CSS selectors.
@@ -496,6 +782,720 @@ const TOKEN_SPECS: &[TokenSpec] = &[
         dark: EASE,
         required: true,
     },
+    // ---- Semantic surface scale ---------------------------------------------------------
+    optional(
+        "surface",
+        "canvas",
+        "--surface-canvas",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#0A0A0A",
+    ),
+    optional(
+        "surface",
+        "subtle",
+        "--surface-subtle",
+        TokenKind::Color,
+        "#FAFAFA",
+        "#111111",
+    ),
+    optional(
+        "surface",
+        "sunken",
+        "--surface-sunken",
+        TokenKind::Color,
+        "#F5F5F5",
+        "#050505",
+    ),
+    optional(
+        "surface",
+        "raised",
+        "--surface-raised",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#141414",
+    ),
+    optional(
+        "surface",
+        "overlay",
+        "--surface-overlay",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#1C1C1C",
+    ),
+    optional(
+        "surface",
+        "hover",
+        "--surface-hover",
+        TokenKind::Color,
+        "#F5F5F5",
+        "#1C1C1C",
+    ),
+    optional(
+        "surface",
+        "active",
+        "--surface-active",
+        TokenKind::Color,
+        "#EBEBEB",
+        "#262626",
+    ),
+    optional(
+        "surface",
+        "selected",
+        "--surface-selected",
+        TokenKind::Color,
+        "#F0F0F0",
+        "#222222",
+    ),
+    // ---- Semantic text scale ------------------------------------------------------------
+    optional(
+        "text",
+        "primary",
+        "--text-primary",
+        TokenKind::Color,
+        "#171717",
+        "#EDEDED",
+    ),
+    optional(
+        "text",
+        "secondary",
+        "--text-secondary",
+        TokenKind::Color,
+        "#666666",
+        "#A1A1A1",
+    ),
+    optional(
+        "text",
+        "tertiary",
+        "--text-tertiary",
+        TokenKind::Color,
+        "#737373",
+        "#8A8A8A",
+    ),
+    optional(
+        "text",
+        "muted",
+        "--text-muted",
+        TokenKind::Color,
+        "#8F8F8F",
+        "#737373",
+    ),
+    optional(
+        "text",
+        "inverse",
+        "--text-inverse",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#0A0A0A",
+    ),
+    optional(
+        "text",
+        "accent",
+        "--text-accent",
+        TokenKind::Color,
+        "#0070F3",
+        "#3B9EFF",
+    ),
+    optional(
+        "text",
+        "link",
+        "--text-link",
+        TokenKind::Color,
+        "#0070F3",
+        "#3B9EFF",
+    ),
+    // ---- Semantic border scale (hairline/strong alias the legacy color tokens) ---------
+    optional(
+        "border",
+        "default",
+        "--border-default",
+        TokenKind::Color,
+        "#EAEAEA",
+        "#262626",
+    ),
+    optional(
+        "border",
+        "focus",
+        "--border-focus",
+        TokenKind::Color,
+        "#171717",
+        "#EDEDED",
+    ),
+    // ---- Status scale -------------------------------------------------------------------
+    optional(
+        "status",
+        "info.bg",
+        "--status-info-bg",
+        TokenKind::Color,
+        "#EAF4FF",
+        "#0F2238",
+    ),
+    optional(
+        "status",
+        "info.fg",
+        "--status-info-fg",
+        TokenKind::Color,
+        "#0B5CAD",
+        "#8CC8FF",
+    ),
+    optional(
+        "status",
+        "info.border",
+        "--status-info-border",
+        TokenKind::Color,
+        "#B9DAFF",
+        "#1E4A7A",
+    ),
+    optional(
+        "status",
+        "info.solid",
+        "--status-info-solid",
+        TokenKind::Color,
+        "#0070F3",
+        "#3B9EFF",
+    ),
+    optional(
+        "status",
+        "info.on_solid",
+        "--status-info-on-solid",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#0A0A0A",
+    ),
+    optional(
+        "status",
+        "success.bg",
+        "--status-success-bg",
+        TokenKind::Color,
+        "#ECFDF3",
+        "#0D2818",
+    ),
+    optional(
+        "status",
+        "success.fg",
+        "--status-success-fg",
+        TokenKind::Color,
+        "#166534",
+        "#86EFAC",
+    ),
+    optional(
+        "status",
+        "success.border",
+        "--status-success-border",
+        TokenKind::Color,
+        "#BBF7D0",
+        "#1E5A3A",
+    ),
+    optional(
+        "status",
+        "success.solid",
+        "--status-success-solid",
+        TokenKind::Color,
+        "#16A34A",
+        "#22C55E",
+    ),
+    optional(
+        "status",
+        "success.on_solid",
+        "--status-success-on-solid",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#052E16",
+    ),
+    optional(
+        "status",
+        "warning.bg",
+        "--status-warning-bg",
+        TokenKind::Color,
+        "#FFFBEB",
+        "#2E2105",
+    ),
+    optional(
+        "status",
+        "warning.fg",
+        "--status-warning-fg",
+        TokenKind::Color,
+        "#92400E",
+        "#FCD34D",
+    ),
+    optional(
+        "status",
+        "warning.border",
+        "--status-warning-border",
+        TokenKind::Color,
+        "#FDE68A",
+        "#6B4E12",
+    ),
+    optional(
+        "status",
+        "warning.solid",
+        "--status-warning-solid",
+        TokenKind::Color,
+        "#D97706",
+        "#F59E0B",
+    ),
+    optional(
+        "status",
+        "warning.on_solid",
+        "--status-warning-on-solid",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#1C1404",
+    ),
+    optional(
+        "status",
+        "danger.bg",
+        "--status-danger-bg",
+        TokenKind::Color,
+        "#FEF2F2",
+        "#2E0D0D",
+    ),
+    optional(
+        "status",
+        "danger.fg",
+        "--status-danger-fg",
+        TokenKind::Color,
+        "#B91C1C",
+        "#FCA5A5",
+    ),
+    optional(
+        "status",
+        "danger.border",
+        "--status-danger-border",
+        TokenKind::Color,
+        "#FECACA",
+        "#6B1E1E",
+    ),
+    optional(
+        "status",
+        "danger.solid",
+        "--status-danger-solid",
+        TokenKind::Color,
+        "#DC2626",
+        "#EF4444",
+    ),
+    optional(
+        "status",
+        "danger.on_solid",
+        "--status-danger-on-solid",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#2E0D0D",
+    ),
+    // ---- Accent / charts / sidebar -------------------------------------------------------
+    optional(
+        "accent",
+        "default",
+        "--accent-default",
+        TokenKind::Color,
+        "#171717",
+        "#EDEDED",
+    ),
+    optional(
+        "accent",
+        "soft",
+        "--accent-soft-color",
+        TokenKind::Color,
+        "#F0F0F0",
+        "#262626",
+    ),
+    optional(
+        "accent",
+        "hover",
+        "--accent-hover",
+        TokenKind::Color,
+        "#383838",
+        "#D4D4D4",
+    ),
+    optional(
+        "accent",
+        "ink",
+        "--accent-ink-color",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#0A0A0A",
+    ),
+    optional(
+        "chart",
+        "1",
+        "--chart-1",
+        TokenKind::Color,
+        "#E76E50",
+        "#60A5FA",
+    ),
+    optional(
+        "chart",
+        "2",
+        "--chart-2",
+        TokenKind::Color,
+        "#2A9D90",
+        "#34D399",
+    ),
+    optional(
+        "chart",
+        "3",
+        "--chart-3",
+        TokenKind::Color,
+        "#274754",
+        "#FBBF24",
+    ),
+    optional(
+        "chart",
+        "4",
+        "--chart-4",
+        TokenKind::Color,
+        "#E8C468",
+        "#F87171",
+    ),
+    optional(
+        "chart",
+        "5",
+        "--chart-5",
+        TokenKind::Color,
+        "#F4A261",
+        "#A78BFA",
+    ),
+    optional(
+        "sidebar",
+        "bg",
+        "--sidebar-bg",
+        TokenKind::Color,
+        "#FAFAFA",
+        "#090909",
+    ),
+    optional(
+        "sidebar",
+        "fg",
+        "--sidebar-fg",
+        TokenKind::Color,
+        "#171717",
+        "#EDEDED",
+    ),
+    optional(
+        "sidebar",
+        "primary",
+        "--sidebar-primary",
+        TokenKind::Color,
+        "#171717",
+        "#EDEDED",
+    ),
+    optional(
+        "sidebar",
+        "primary_fg",
+        "--sidebar-primary-fg",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#0A0A0A",
+    ),
+    optional(
+        "sidebar",
+        "accent",
+        "--sidebar-accent",
+        TokenKind::Color,
+        "#F5F5F5",
+        "#1C1C1C",
+    ),
+    optional(
+        "sidebar",
+        "accent_fg",
+        "--sidebar-accent-fg",
+        TokenKind::Color,
+        "#171717",
+        "#EDEDED",
+    ),
+    optional(
+        "sidebar",
+        "border",
+        "--sidebar-border",
+        TokenKind::Color,
+        "#EAEAEA",
+        "#262626",
+    ),
+    optional(
+        "sidebar",
+        "ring",
+        "--sidebar-ring",
+        TokenKind::Color,
+        "#171717",
+        "#EDEDED",
+    ),
+    // ---- Elevation shadows --------------------------------------------------------------
+    optional(
+        "elevation",
+        "0",
+        "--elevation-0",
+        TokenKind::Shadow,
+        "0 0 0 0 rgba(0, 0, 0, 0)",
+        "0 0 0 0 rgba(0, 0, 0, 0)",
+    ),
+    optional(
+        "elevation",
+        "1",
+        "--elevation-1",
+        TokenKind::Shadow,
+        "0 1px 2px 0 rgba(0, 0, 0, 0.05)",
+        "0 1px 2px 0 rgba(0, 0, 0, 0.3)",
+    ),
+    optional(
+        "elevation",
+        "2",
+        "--elevation-2",
+        TokenKind::Shadow,
+        "0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 4px 12px 0 rgba(0, 0, 0, 0.08)",
+        "0 1px 2px 0 rgba(0, 0, 0, 0.3), 0 4px 12px 0 rgba(0, 0, 0, 0.4)",
+    ),
+    optional(
+        "elevation",
+        "3",
+        "--elevation-3",
+        TokenKind::Shadow,
+        "0 2px 4px 0 rgba(0, 0, 0, 0.05), 0 12px 32px 0 rgba(0, 0, 0, 0.12)",
+        "0 2px 4px 0 rgba(0, 0, 0, 0.35), 0 12px 32px 0 rgba(0, 0, 0, 0.5)",
+    ),
+    // ---- Syntax highlighting ------------------------------------------------------------
+    optional(
+        "syntax",
+        "bg",
+        "--syntax-bg",
+        TokenKind::Color,
+        "#FAFAFA",
+        "#0A0A0A",
+    ),
+    optional(
+        "syntax",
+        "line_number",
+        "--syntax-line-number",
+        TokenKind::Color,
+        "#8F8F8F",
+        "#737373",
+    ),
+    optional(
+        "syntax",
+        "keyword",
+        "--syntax-keyword",
+        TokenKind::Color,
+        "#7C3AED",
+        "#C084FC",
+    ),
+    optional(
+        "syntax",
+        "string",
+        "--syntax-string",
+        TokenKind::Color,
+        "#16A34A",
+        "#4ADE80",
+    ),
+    optional(
+        "syntax",
+        "comment",
+        "--syntax-comment",
+        TokenKind::Color,
+        "#71717A",
+        "#71717A",
+    ),
+    optional(
+        "syntax",
+        "diff_add",
+        "--syntax-diff-add",
+        TokenKind::Color,
+        "#16A34A",
+        "#22C55E",
+    ),
+    optional(
+        "syntax",
+        "diff_del",
+        "--syntax-diff-del",
+        TokenKind::Color,
+        "#DC2626",
+        "#EF4444",
+    ),
+    // ---- Chat / agent workspace tokens --------------------------------------------------
+    optional(
+        "chat",
+        "user_bubble_bg",
+        "--chat-user-bubble-bg",
+        TokenKind::Color,
+        "#171717",
+        "#EDEDED",
+    ),
+    optional(
+        "chat",
+        "user_bubble_fg",
+        "--chat-user-bubble-fg",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#0A0A0A",
+    ),
+    optional(
+        "chat",
+        "assistant_surface",
+        "--chat-assistant-surface",
+        TokenKind::Color,
+        "#FFFFFF",
+        "#141414",
+    ),
+    optional(
+        "chat",
+        "reasoning_bg",
+        "--chat-reasoning-bg",
+        TokenKind::Color,
+        "#FAFAFA",
+        "#111111",
+    ),
+    optional(
+        "chat",
+        "tool_card_bg",
+        "--chat-tool-card-bg",
+        TokenKind::Color,
+        "#FAFAFA",
+        "#141414",
+    ),
+    optional(
+        "chat",
+        "status_running",
+        "--chat-status-running",
+        TokenKind::Color,
+        "#0070F3",
+        "#3B9EFF",
+    ),
+    optional(
+        "chat",
+        "status_done",
+        "--chat-status-done",
+        TokenKind::Color,
+        "#16A34A",
+        "#22C55E",
+    ),
+    optional(
+        "chat",
+        "status_error",
+        "--chat-status-error",
+        TokenKind::Color,
+        "#DC2626",
+        "#EF4444",
+    ),
+    // ---- Type scale ---------------------------------------------------------------------
+    optional(
+        "font",
+        "size_xs",
+        "--font-size-xs",
+        TokenKind::Pixels,
+        "12px",
+        "12px",
+    ),
+    optional(
+        "font",
+        "size_sm",
+        "--font-size-sm",
+        TokenKind::Pixels,
+        "14px",
+        "14px",
+    ),
+    optional(
+        "font",
+        "size_base",
+        "--font-size-base",
+        TokenKind::Pixels,
+        "16px",
+        "16px",
+    ),
+    optional(
+        "font",
+        "size_lg",
+        "--font-size-lg",
+        TokenKind::Pixels,
+        "18px",
+        "18px",
+    ),
+    optional(
+        "font",
+        "size_xl",
+        "--font-size-xl",
+        TokenKind::Pixels,
+        "20px",
+        "20px",
+    ),
+    optional(
+        "font",
+        "size_2xl",
+        "--font-size-2xl",
+        TokenKind::Pixels,
+        "24px",
+        "24px",
+    ),
+    optional(
+        "font",
+        "weight_regular",
+        "--font-weight-regular",
+        TokenKind::Number,
+        "400",
+        "400",
+    ),
+    optional(
+        "font",
+        "weight_medium",
+        "--font-weight-medium",
+        TokenKind::Number,
+        "500",
+        "500",
+    ),
+    optional(
+        "font",
+        "weight_semibold",
+        "--font-weight-semibold",
+        TokenKind::Number,
+        "600",
+        "600",
+    ),
+    optional(
+        "font",
+        "weight_bold",
+        "--font-weight-bold",
+        TokenKind::Number,
+        "700",
+        "700",
+    ),
+    optional(
+        "font",
+        "line_height_tight",
+        "--line-height-tight",
+        TokenKind::CssValue,
+        "1.25",
+        "1.25",
+    ),
+    optional(
+        "font",
+        "line_height_normal",
+        "--line-height-normal",
+        TokenKind::CssValue,
+        "1.5",
+        "1.5",
+    ),
+    optional(
+        "font",
+        "line_height_relaxed",
+        "--line-height-relaxed",
+        TokenKind::CssValue,
+        "1.6",
+        "1.6",
+    ),
+    // ---- Shadcn radius scale ------------------------------------------------------------
+    optional(
+        "radius",
+        "base",
+        "--radius-base",
+        TokenKind::Pixels,
+        "10px",
+        "10px",
+    ),
+    optional(
+        "radius",
+        "xl",
+        "--radius-xl",
+        TokenKind::Pixels,
+        "14px",
+        "14px",
+    ),
 ];
 
 /// All built-in light tokens as `(css-variable, value)` pairs, in stable `:root` order.
@@ -515,17 +1515,562 @@ pub fn tokens_dark() -> Vec<(&'static str, &'static str)> {
 }
 
 fn spec_from_table(section: &str, key: &str) -> Option<&'static TokenSpec> {
+    // `border.hairline` / `border.strong` are semantic aliases of the legacy
+    // `color.hairline` / `color.strong` tokens so existing themes keep one source of truth.
+    if section == "border" {
+        match key {
+            "hairline" => return spec_from_table("color", "hairline"),
+            "strong" => return spec_from_table("color", "strong"),
+            _ => {}
+        }
+    }
     TOKEN_SPECS
         .iter()
         .find(|spec| spec.section == section && spec.key == key)
 }
 
 fn section_keys(section: &str) -> Vec<&'static str> {
-    TOKEN_SPECS
+    let mut keys: Vec<&'static str> = TOKEN_SPECS
         .iter()
         .filter(|spec| spec.section == section)
         .map(|spec| spec.key)
-        .collect()
+        .collect();
+    if section == "border" {
+        keys.extend(["hairline", "strong"]);
+    }
+    keys
+}
+
+/// Resolves a semantic token name such as `surface.raised`, `status.danger.solid`,
+/// `elevation.2` or legacy bare color keys such as `canvas`.
+fn spec_from_name(name: &str) -> Option<&'static TokenSpec> {
+    if let Some((section, key)) = name.split_once('.') {
+        if let Some(spec) = spec_from_table(section, key) {
+            return Some(spec);
+        }
+        return None;
+    }
+    TOKEN_SPECS
+        .iter()
+        .find(|spec| spec.section == "color" && spec.key == name)
+}
+
+fn is_custom_token_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 96 {
+        return false;
+    }
+    let segments: Vec<&str> = name.split('.').collect();
+    !segments.is_empty()
+        && segments.iter().all(|segment| {
+            let mut chars = segment.chars();
+            let Some(first) = chars.next() else {
+                return false;
+            };
+            first.is_ascii_lowercase()
+                && chars.all(|ch| {
+                    ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-'
+                })
+        })
+}
+
+fn custom_token_css_var(name: &str) -> String {
+    if let Some(spec) = spec_from_name(name) {
+        return spec.css_var.to_string();
+    }
+    format!("--trel-token-{}", name.replace(['.', '_'], "-"))
+}
+
+fn parse_custom_tokens(
+    value: &toml::Value,
+    pointer_prefix: &str,
+    out: &mut BTreeMap<String, String>,
+    diagnostics: &mut Vec<ThemeDiagnostic>,
+) {
+    let Some(table) = value.as_table() else {
+        diagnostics.push(ThemeDiagnostic::new(
+            pointer_prefix,
+            format!(
+                "theme section `token` must be a table, found {}",
+                toml_type_name(value)
+            ),
+            "a table such as [token] or [token.surface]",
+        ));
+        return;
+    };
+    flatten_custom_table(table, "", pointer_prefix, out, diagnostics);
+}
+
+fn flatten_custom_table(
+    table: &toml::Table,
+    name_prefix: &str,
+    pointer_prefix: &str,
+    out: &mut BTreeMap<String, String>,
+    diagnostics: &mut Vec<ThemeDiagnostic>,
+) {
+    for (key, value) in table {
+        let name = if name_prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{name_prefix}.{key}")
+        };
+        let pointer = format!(
+            "{}/{}",
+            pointer_prefix,
+            name.split('.').map(ptr_key).collect::<Vec<_>>().join("/")
+        );
+        if let Some(nested) = value.as_table() {
+            flatten_custom_table(nested, &name, pointer_prefix, out, diagnostics);
+            continue;
+        }
+        if !is_custom_token_name(&name) {
+            diagnostics.push(ThemeDiagnostic::new(
+                pointer,
+                format!("invalid custom token name `{name}`"),
+                "lowercase ASCII segments separated by `.` (letters, digits, `_`, `-`)",
+            ));
+            continue;
+        }
+        let Some(raw) = value.as_str() else {
+            diagnostics.push(ThemeDiagnostic::new(
+                pointer,
+                format!(
+                    "custom token `{name}` must be a string, found {}",
+                    toml_type_name(value)
+                ),
+                "a token reference or `mix(a, b, pct)` / `alpha(a, pct)` expression",
+            ));
+            continue;
+        };
+        if raw.trim().is_empty() || raw.len() > 256 {
+            diagnostics.push(ThemeDiagnostic::new(
+                pointer,
+                format!("custom token `{name}` must be a non-empty value (max 256 chars)"),
+                "a token reference or `mix(a, b, pct)` / `alpha(a, pct)` expression",
+            ));
+            continue;
+        }
+        out.insert(name, raw.trim().to_string());
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ParsedColor {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: f32,
+}
+
+fn parse_px_value(raw: &str) -> Option<f32> {
+    let raw = raw.trim();
+    let number = raw.strip_suffix("px").unwrap_or(raw).trim();
+    let value = number.parse::<f32>().ok()?;
+    value.is_finite().then_some(value)
+}
+
+fn parse_dimension_value(raw: &str) -> Option<ResolvedDimension> {
+    let raw = raw.trim();
+    if let Some(percent) = raw.strip_suffix('%') {
+        let value = percent.trim().parse::<f32>().ok()?;
+        return value
+            .is_finite()
+            .then_some(ResolvedDimension::Percent(value));
+    }
+    parse_px_value(raw).map(ResolvedDimension::Px)
+}
+
+fn parse_theme_color(raw: &str) -> Option<ParsedColor> {
+    let raw = raw.trim();
+    if let Some(hex) = raw.strip_prefix('#') {
+        let digits: Vec<u8> = hex
+            .bytes()
+            .map(|byte| (byte as char).to_digit(16).map(|v| v as u8))
+            .collect::<Option<Vec<u8>>>()?;
+        return match digits.len() {
+            3 => Some(ParsedColor {
+                r: digits[0] * 17,
+                g: digits[1] * 17,
+                b: digits[2] * 17,
+                a: 1.0,
+            }),
+            4 => Some(ParsedColor {
+                r: digits[0] * 17,
+                g: digits[1] * 17,
+                b: digits[2] * 17,
+                a: (digits[3] * 17) as f32 / 255.0,
+            }),
+            6 => Some(ParsedColor {
+                r: digits[0] * 16 + digits[1],
+                g: digits[2] * 16 + digits[3],
+                b: digits[4] * 16 + digits[5],
+                a: 1.0,
+            }),
+            8 => Some(ParsedColor {
+                r: digits[0] * 16 + digits[1],
+                g: digits[2] * 16 + digits[3],
+                b: digits[4] * 16 + digits[5],
+                a: (digits[6] * 16 + digits[7]) as f32 / 255.0,
+            }),
+            _ => None,
+        };
+    }
+    let lower = raw.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("rgb(")
+        .or_else(|| lower.strip_prefix("rgba("))
+        .and_then(|v| v.strip_suffix(')'))
+    {
+        let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
+        if !(parts.len() == 3 || parts.len() == 4) {
+            return None;
+        }
+        let channel = |value: &str| -> Option<u8> {
+            if let Some(percent) = value.strip_suffix('%') {
+                let pct: f32 = percent.trim().parse().ok()?;
+                Some((pct.clamp(0.0, 100.0) * 2.55).round() as u8)
+            } else {
+                let number: f32 = value.parse().ok()?;
+                Some(number.clamp(0.0, 255.0).round() as u8)
+            }
+        };
+        let alpha = if parts.len() == 4 {
+            parse_alpha_value(parts[3])?
+        } else {
+            1.0
+        };
+        return Some(ParsedColor {
+            r: channel(parts[0])?,
+            g: channel(parts[1])?,
+            b: channel(parts[2])?,
+            a: alpha,
+        });
+    }
+    None
+}
+
+fn parse_alpha_value(raw: &str) -> Option<f32> {
+    let raw = raw.trim();
+    if let Some(percent) = raw.strip_suffix('%') {
+        return percent
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .map(|pct| (pct / 100.0).clamp(0.0, 1.0));
+    }
+    let value = raw.parse::<f32>().ok()?;
+    if !(0.0..=100.0).contains(&value) {
+        return None;
+    }
+    if value > 1.0 {
+        Some((value / 100.0).clamp(0.0, 1.0))
+    } else {
+        Some(value.clamp(0.0, 1.0))
+    }
+}
+
+fn format_theme_color(color: ParsedColor) -> String {
+    if (color.a - 1.0).abs() > f32::EPSILON {
+        format!(
+            "rgba({}, {}, {}, {})",
+            color.r,
+            color.g,
+            color.b,
+            (color.a * 1000.0).round() / 1000.0
+        )
+    } else {
+        format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b)
+    }
+}
+
+fn split_function_args(input: &str) -> Option<Vec<&str>> {
+    let mut args = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (index, ch) in input.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            ',' if depth == 0 => {
+                args.push(input[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    args.push(input[start..].trim());
+    Some(args)
+}
+
+fn strip_function<'a>(raw: &'a str, names: &[&'a str]) -> Option<(&'a str, &'a str)> {
+    let raw = raw.trim();
+    for name in names {
+        if let Some(rest) = raw.strip_prefix(name) {
+            let rest = rest.trim_start();
+            if let Some(inner) = rest.strip_prefix('(') {
+                if let Some(inner) = inner.strip_suffix(')') {
+                    return Some((name, inner.trim()));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn evaluate_custom_tokens(
+    expressions: &BTreeMap<String, String>,
+    base_values: &BTreeMap<String, String>,
+    diagnostics: &mut Vec<ThemeDiagnostic>,
+    pointer_prefix: &str,
+) -> BTreeMap<String, String> {
+    fn lookup(
+        name: &str,
+        _expressions: &BTreeMap<String, String>,
+        resolved: &BTreeMap<String, String>,
+        base_values: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        let name = name.trim();
+        if let Some(value) = resolved.get(name) {
+            return Some(value.clone());
+        }
+        if let Some(inner) = name.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
+            let inner = inner.trim();
+            if let Some(spec) = spec_from_name(inner) {
+                if let Some(value) = base_values.get(spec.css_var) {
+                    return Some(value.clone());
+                }
+            }
+            if let Some(value) = base_values.get(inner) {
+                return Some(value.clone());
+            }
+            if let Some(value) = resolved.get(inner) {
+                return Some(value.clone());
+            }
+            return None;
+        }
+        if name.starts_with("--") {
+            return base_values.get(name).cloned();
+        }
+        if let Some(spec) = spec_from_name(name) {
+            return base_values.get(spec.css_var).cloned();
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_one(
+        name: &str,
+        expressions: &BTreeMap<String, String>,
+        resolved: &mut BTreeMap<String, String>,
+        stack: &mut Vec<String>,
+        base_values: &BTreeMap<String, String>,
+        diagnostics: &mut Vec<ThemeDiagnostic>,
+        pointer_prefix: &str,
+        root: bool,
+    ) -> Option<String> {
+        if let Some(value) = resolved.get(name) {
+            return Some(value.clone());
+        }
+        let Some(expr) = expressions.get(name) else {
+            return lookup(name, expressions, resolved, base_values);
+        };
+        if stack.iter().any(|item| item == name) {
+            diagnostics.push(ThemeDiagnostic::new(
+                format!("{pointer_prefix}/{}", ptr_key(name)),
+                format!("custom token cycle detected at `{name}`"),
+                "an acyclic token reference chain",
+            ));
+            return None;
+        }
+        stack.push(name.to_string());
+        let trimmed = expr.trim();
+        let value = if let Some((_, args)) = strip_function(trimmed, &["mix", "color.mix"]) {
+            let result = (|| {
+                let parts = split_function_args(args)?;
+                if parts.len() != 3 {
+                    return None;
+                }
+                let a = resolve_custom_arg(
+                    parts[0],
+                    expressions,
+                    resolved,
+                    stack,
+                    base_values,
+                    diagnostics,
+                    pointer_prefix,
+                    false,
+                )?;
+                let b = resolve_custom_arg(
+                    parts[1],
+                    expressions,
+                    resolved,
+                    stack,
+                    base_values,
+                    diagnostics,
+                    pointer_prefix,
+                    false,
+                )?;
+                let pct = parse_alpha_value(parts[2])?;
+                let mix = |x: u8, y: u8| -> u8 {
+                    (x as f32 + (y as f32 - x as f32) * pct)
+                        .round()
+                        .clamp(0.0, 255.0) as u8
+                };
+                Some(format_theme_color(ParsedColor {
+                    r: mix(a.r, b.r),
+                    g: mix(a.g, b.g),
+                    b: mix(a.b, b.b),
+                    a: a.a + (b.a - a.a) * pct,
+                }))
+            })();
+            match result {
+                Some(value) => Some(value),
+                None => {
+                    diagnostics.push(ThemeDiagnostic::new(
+                        format!("{pointer_prefix}/{}", ptr_key(name)),
+                        format!("invalid mix expression for custom token `{name}`"),
+                        "mix(color_a, color_b, percent) using token names or hex colors",
+                    ));
+                    None
+                }
+            }
+        } else if let Some((_, args)) = strip_function(trimmed, &["alpha", "color.alpha"]) {
+            let result = (|| {
+                let parts = split_function_args(args)?;
+                if parts.len() != 2 {
+                    return None;
+                }
+                let mut color = resolve_custom_arg(
+                    parts[0],
+                    expressions,
+                    resolved,
+                    stack,
+                    base_values,
+                    diagnostics,
+                    pointer_prefix,
+                    false,
+                )?;
+                color.a = parse_alpha_value(parts[1])?;
+                Some(format_theme_color(color))
+            })();
+            match result {
+                Some(value) => Some(value),
+                None => {
+                    diagnostics.push(ThemeDiagnostic::new(
+                        format!("{pointer_prefix}/{}", ptr_key(name)),
+                        format!("invalid alpha expression for custom token `{name}`"),
+                        "alpha(color, alpha) using a token name or hex color",
+                    ));
+                    None
+                }
+            }
+        } else {
+            // Bare alias: another custom token, a built-in token reference, or a literal raw value.
+            if expressions.contains_key(trimmed) && trimmed != name {
+                resolve_one(
+                    trimmed,
+                    expressions,
+                    resolved,
+                    stack,
+                    base_values,
+                    diagnostics,
+                    pointer_prefix,
+                    false,
+                )
+            } else if let Some(value) = lookup(trimmed, expressions, resolved, base_values) {
+                Some(value)
+            } else if !trimmed.chars().any(char::is_whitespace) {
+                diagnostics.push(ThemeDiagnostic::new(
+                    format!("{pointer_prefix}/{}", ptr_key(name)),
+                    format!("unknown token reference `{trimmed}` for custom token `{name}`"),
+                    "an existing built-in or previously declared custom token",
+                ));
+                None
+            } else {
+                // Allow literal CSS values (for example shadows) when safely shaped.
+                if is_safe_css_value(trimmed) {
+                    Some(trimmed.to_string())
+                } else {
+                    diagnostics.push(ThemeDiagnostic::new(
+                        format!("{pointer_prefix}/{}", ptr_key(name)),
+                        format!("unsafe or invalid value for custom token `{name}`"),
+                        "a token reference, mix/alpha expression or safe CSS value",
+                    ));
+                    None
+                }
+            }
+        };
+        stack.pop();
+        if let Some(value) = &value {
+            resolved.insert(name.to_string(), value.clone());
+        }
+        let _ = root;
+        value
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_custom_arg(
+        raw: &str,
+        expressions: &BTreeMap<String, String>,
+        resolved: &mut BTreeMap<String, String>,
+        stack: &mut Vec<String>,
+        base_values: &BTreeMap<String, String>,
+        diagnostics: &mut Vec<ThemeDiagnostic>,
+        pointer_prefix: &str,
+        is_root: bool,
+    ) -> Option<ParsedColor> {
+        let raw = raw.trim();
+        if let Some(color) = parse_theme_color(raw) {
+            return Some(color);
+        }
+        if expressions.contains_key(raw) {
+            let value = resolve_one(
+                raw,
+                expressions,
+                resolved,
+                stack,
+                base_values,
+                diagnostics,
+                pointer_prefix,
+                is_root,
+            )?;
+            return parse_theme_color(&value);
+        }
+        if let Some(value) = lookup(raw, expressions, resolved, base_values) {
+            return parse_theme_color(&value);
+        }
+        let _ = is_root;
+        // Try legacy bare color key.
+        if let Some(spec) = spec_from_name(raw) {
+            if let Some(value) = base_values.get(spec.css_var) {
+                return parse_theme_color(value);
+            }
+        }
+        None
+    }
+
+    let mut resolved = BTreeMap::new();
+    for name in expressions.keys() {
+        let mut stack = Vec::new();
+        resolve_one(
+            name,
+            expressions,
+            &mut resolved,
+            &mut stack,
+            base_values,
+            diagnostics,
+            pointer_prefix,
+            true,
+        );
+    }
+    resolved
 }
 
 fn builtin_values(dark: bool) -> BTreeMap<String, String> {
@@ -549,6 +2094,10 @@ pub struct Theme {
     dark_variables: BTreeMap<String, String>,
     overrides: Vec<ComponentOverride>,
     dark_overrides: Vec<ComponentOverride>,
+    /// Custom/derived token names (`surface.raised`) mapped to their CSS variable.
+    custom_names: BTreeMap<String, String>,
+    /// Non-builtin custom token CSS variables emitted after the built-in registry.
+    extra_vars: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -647,6 +2196,8 @@ impl Theme {
             dark_variables: BTreeMap::new(),
             overrides: Vec::new(),
             dark_overrides: Vec::new(),
+            custom_names: BTreeMap::new(),
+            extra_vars: Vec::new(),
         }
     }
 
@@ -660,7 +2211,98 @@ impl Theme {
             dark_variables: BTreeMap::new(),
             overrides: Vec::new(),
             dark_overrides: Vec::new(),
+            custom_names: BTreeMap::new(),
+            extra_vars: Vec::new(),
         }
+    }
+
+    /// Selects a built-in theme by name. Unknown names return `None`.
+    ///
+    /// Supported names: `light`, `geist-light`, `dark`, `geist-dark`, `shadcn-zinc`.
+    pub fn builtin(name: &str) -> Option<Self> {
+        match name {
+            "light" | "geist-light" => Some(Self::light()),
+            "dark" | "geist-dark" => Some(Self::dark()),
+            "shadcn-zinc" | "shadcn" => Some(Self::shadcn_zinc()),
+            _ => None,
+        }
+    }
+
+    /// The built-in shadcn/ui Zinc theme (light values plus paired dark overrides).
+    pub fn shadcn_zinc() -> Self {
+        Self::from_toml(SHADCN_ZINC_TOML).expect("built-in shadcn-zinc theme TOML must be valid")
+    }
+
+    /// Resolves a token reference by semantic name (`surface.raised`), legacy flat
+    /// color key (`canvas`), or CSS variable (`--bg-canvas`).
+    pub fn resolve_token(&self, name: &str, dark: bool) -> Option<&str> {
+        let values = if dark {
+            &self.dark_values
+        } else {
+            &self.values
+        };
+        if let Some(var) = self.custom_names.get(name) {
+            return values.get(var).map(String::as_str);
+        }
+        if name.starts_with("--") {
+            return values.get(name).map(String::as_str);
+        }
+        if let Some(spec) = spec_from_name(name) {
+            return values.get(spec.css_var).map(String::as_str);
+        }
+        None
+    }
+
+    /// Returns whether a token reference resolves in this theme.
+    pub fn has_token(&self, name: &str) -> bool {
+        self.resolve_token(name, false).is_some() || self.resolve_token(name, true).is_some()
+    }
+
+    /// Returns the CSS variable for a semantic token name, if it is a known token.
+    pub fn token_css_var(&self, name: &str) -> Option<String> {
+        if let Some(var) = self.custom_names.get(name) {
+            return Some(var.clone());
+        }
+        if name.starts_with("--") {
+            return self.values.contains_key(name).then(|| name.to_string());
+        }
+        spec_from_name(name).map(|spec| spec.css_var.to_string())
+    }
+
+    /// Returns the custom/derived token names declared by this theme.
+    pub fn custom_token_names(&self) -> impl Iterator<Item = &str> {
+        self.custom_names.keys().map(String::as_str)
+    }
+
+    /// Deterministic fingerprint of all token values; used in style cache keys.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        let mut mix = |bytes: &[u8]| {
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        };
+        for (name, value) in &self.values {
+            mix(name.as_bytes());
+            mix(b"=");
+            mix(value.as_bytes());
+            mix(b";");
+        }
+        mix(b"|dark|");
+        for (name, value) in &self.dark_values {
+            mix(name.as_bytes());
+            mix(b"=");
+            mix(value.as_bytes());
+            mix(b";");
+        }
+        for (name, var) in &self.custom_names {
+            mix(name.as_bytes());
+            mix(b"->");
+            mix(var.as_bytes());
+            mix(b";");
+        }
+        hash
     }
 
     /// Looks up a light token by CSS custom property name, e.g. `--bg-canvas`.
@@ -778,6 +2420,15 @@ impl Theme {
             out.push_str(": ");
             out.push_str(value);
             out.push_str(";\n");
+        }
+        for var in &self.extra_vars {
+            if let Some(value) = values.get(var) {
+                out.push_str("  ");
+                out.push_str(var);
+                out.push_str(": ");
+                out.push_str(value);
+                out.push_str(";\n");
+            }
         }
         let variables = if dark {
             &self.dark_variables
@@ -1055,10 +2706,22 @@ fn parse_token_value(spec: &TokenSpec, value: &toml::Value) -> Result<String, (S
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn parse_token_section(
     section: &str,
     table: &toml::Table,
+    dark: bool,
+    values: &mut BTreeMap<String, String>,
+    seen: &mut Vec<&'static str>,
+    diagnostics: &mut Vec<ThemeDiagnostic>,
+) {
+    parse_token_table(section, table, "", dark, values, seen, diagnostics);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_token_table(
+    section: &str,
+    table: &toml::Table,
+    prefix: &str,
     dark: bool,
     values: &mut BTreeMap<String, String>,
     seen: &mut Vec<&'static str>,
@@ -1070,30 +2733,51 @@ fn parse_token_section(
         section.to_string()
     };
     for (token_key, token_value) in table {
-        let pointer = if dark {
-            format!("/dark/{}/{}", ptr_key(section), ptr_key(token_key))
+        let full_key = if prefix.is_empty() {
+            token_key.clone()
         } else {
-            format!("/{}/{}", ptr_key(section), ptr_key(token_key))
+            format!("{prefix}.{token_key}")
         };
-        let Some(spec) = spec_from_table(section, token_key) else {
-            diagnostics.push(ThemeDiagnostic::new(
-                pointer,
-                format!("unknown token `{token_key}` in [{table_label}]"),
-                format!("one of: {}", section_keys(section).join(", ")),
-            ));
+        let pointer_suffix = full_key
+            .split('.')
+            .map(ptr_key)
+            .collect::<Vec<_>>()
+            .join("/");
+        let pointer = if dark {
+            format!("/dark/{}/{}", ptr_key(section), pointer_suffix)
+        } else {
+            format!("/{}/{}", ptr_key(section), pointer_suffix)
+        };
+        if let Some(spec) = spec_from_table(section, &full_key) {
+            if !dark && !seen.contains(&spec.css_var) {
+                seen.push(spec.css_var);
+            }
+            match parse_token_value(spec, token_value) {
+                Ok(parsed) => {
+                    values.insert(spec.css_var.to_string(), parsed);
+                }
+                Err((message, expected)) => {
+                    diagnostics.push(ThemeDiagnostic::new(pointer, message, expected));
+                }
+            }
             continue;
-        };
-        if !dark && !seen.contains(&spec.css_var) {
-            seen.push(spec.css_var);
         }
-        match parse_token_value(spec, token_value) {
-            Ok(parsed) => {
-                values.insert(spec.css_var.to_string(), parsed);
-            }
-            Err((message, expected)) => {
-                diagnostics.push(ThemeDiagnostic::new(pointer, message, expected));
+        // Nested tables such as `[status.info]` flatten to `info.bg`, `info.fg`, ...
+        if let Some(nested) = token_value.as_table() {
+            let nested_prefix = format!("{full_key}.");
+            let has_nested_specs = TOKEN_SPECS
+                .iter()
+                .any(|spec| spec.section == section && spec.key.starts_with(&nested_prefix));
+            if has_nested_specs {
+                parse_token_table(section, nested, &full_key, dark, values, seen, diagnostics);
+                continue;
             }
         }
+        diagnostics.push(ThemeDiagnostic::new(
+            pointer,
+            format!("unknown token `{full_key}` in [{table_label}]"),
+            format!("one of: {}", section_keys(section).join(", ")),
+        ));
     }
 }
 
@@ -1211,14 +2895,19 @@ fn parse_dark_table(
     dark_values: &mut BTreeMap<String, String>,
     dark_variables: &mut BTreeMap<String, String>,
     dark_overrides: &mut Vec<ComponentOverride>,
+    dark_custom_exprs: &mut BTreeMap<String, String>,
     diagnostics: &mut Vec<ThemeDiagnostic>,
 ) {
     let allowed: Vec<&str> = SECTIONS
         .iter()
         .copied()
-        .chain(["css", "component"])
+        .chain(["css", "component", "token"])
         .collect();
     for (section, value) in table {
+        if *section == "token" {
+            parse_custom_tokens(value, "/dark/token", dark_custom_exprs, diagnostics);
+            continue;
+        }
         if *section == "css" {
             let Some(css_table) = value.as_table() else {
                 diagnostics.push(ThemeDiagnostic::new(
@@ -1326,6 +3015,8 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
     let mut dark_variables = BTreeMap::new();
     let mut overrides = Vec::new();
     let mut dark_overrides = Vec::new();
+    let mut custom_light_exprs: BTreeMap<String, String> = BTreeMap::new();
+    let mut custom_dark_exprs: BTreeMap<String, String> = BTreeMap::new();
     let mut seen: Vec<&'static str> = base
         .as_ref()
         .map(|_| TOKEN_SPECS.iter().map(|spec| spec.css_var).collect())
@@ -1333,6 +3024,10 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
 
     for (key, value) in root {
         if key == "extends" {
+            continue;
+        }
+        if key == "token" {
+            parse_custom_tokens(value, "/token", &mut custom_light_exprs, &mut diagnostics);
             continue;
         }
         if key == "dark" {
@@ -1352,6 +3047,7 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
                 &mut dark_values,
                 &mut dark_variables,
                 &mut dark_overrides,
+                &mut custom_dark_exprs,
                 &mut diagnostics,
             );
             continue;
@@ -1395,7 +3091,7 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
             let allowed: Vec<&str> = SECTIONS
                 .iter()
                 .copied()
-                .chain(["css", "component", "dark"])
+                .chain(["css", "component", "dark", "token"])
                 .collect();
             diagnostics.push(ThemeDiagnostic::new(
                 format!("/{}", ptr_key(key)),
@@ -1437,6 +3133,106 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
         }
     }
 
+    // Resolve custom/derived tokens after the base light and dark token sets are
+    // known. Dark inherits light expressions and re-evaluates them against the dark
+    // base values, so derived colors switch with the theme automatically.
+    let mut all_light_exprs = custom_light_exprs.clone();
+    if !custom_light_exprs.is_empty() {
+        let mut base_for_light = values.clone();
+        if base.is_none() && !diagnostics.is_empty() {
+            // Still fill optional defaults so expression diagnostics are meaningful.
+            for spec in TOKEN_SPECS {
+                base_for_light
+                    .entry(spec.css_var.to_string())
+                    .or_insert_with(|| spec.light.to_string());
+            }
+        }
+        let resolved_light = evaluate_custom_tokens(
+            &all_light_exprs,
+            &base_for_light,
+            &mut diagnostics,
+            "/token",
+        );
+        let mut custom_names = BTreeMap::new();
+        let mut extra_vars = Vec::new();
+        for (name, value) in &resolved_light {
+            let var = custom_token_css_var(name);
+            if spec_from_name(name).is_none() {
+                extra_vars.push(var.clone());
+            }
+            custom_names.insert(name.clone(), var.clone());
+            values.insert(var, value.clone());
+        }
+        extra_vars.sort();
+        extra_vars.dedup();
+
+        let mut dark_exprs = custom_light_exprs;
+        dark_exprs.extend(custom_dark_exprs);
+        let mut dark_base = dark_values.clone();
+        for (name, value) in &resolved_light {
+            let var = custom_token_css_var(name);
+            dark_base.insert(var.clone(), value.clone());
+        }
+        // Override dark base with explicit dark built-in tokens for references.
+        let resolved_dark =
+            evaluate_custom_tokens(&dark_exprs, &dark_base, &mut diagnostics, "/dark/token");
+        for (name, value) in &resolved_dark {
+            let var = custom_token_css_var(name);
+            dark_values.insert(var, value.clone());
+        }
+        if !diagnostics.is_empty() {
+            return Err(ThemeError::new(diagnostics));
+        }
+        return Ok(Theme {
+            values,
+            dark_values,
+            variables,
+            dark_variables,
+            overrides,
+            dark_overrides,
+            custom_names,
+            extra_vars,
+        });
+    }
+    // Dark custom expressions without a light declaration still need evaluation.
+    if !custom_dark_exprs.is_empty() {
+        let dark_base = dark_values.clone();
+        let resolved_dark = evaluate_custom_tokens(
+            &custom_dark_exprs,
+            &dark_base,
+            &mut diagnostics,
+            "/dark/token",
+        );
+        let mut custom_names = BTreeMap::new();
+        let mut extra_vars = Vec::new();
+        for name in custom_dark_exprs.keys() {
+            let var = custom_token_css_var(name);
+            if spec_from_name(name).is_none() && !extra_vars.contains(&var) {
+                extra_vars.push(var.clone());
+            }
+            custom_names.insert(name.clone(), var);
+        }
+        for (name, value) in &resolved_dark {
+            let var = custom_token_css_var(name);
+            dark_values.insert(var, value.clone());
+        }
+        extra_vars.sort();
+        if !diagnostics.is_empty() {
+            return Err(ThemeError::new(diagnostics));
+        }
+        return Ok(Theme {
+            values,
+            dark_values,
+            variables,
+            dark_variables,
+            overrides,
+            dark_overrides,
+            custom_names,
+            extra_vars,
+        });
+    }
+
+    let _ = &mut all_light_exprs;
     if !diagnostics.is_empty() {
         return Err(ThemeError::new(diagnostics));
     }
@@ -1447,6 +3243,8 @@ fn parse_theme(source: &str, force_overrides: bool) -> Result<Theme, ThemeError>
         dark_variables,
         overrides,
         dark_overrides,
+        custom_names: BTreeMap::new(),
+        extra_vars: Vec::new(),
     })
 }
 
@@ -2000,5 +3798,174 @@ body = "'Geist' </style><script>"
         assert!(css.starts_with(".custom {\n"));
         assert!(css.contains("  --bg-canvas: #FFFFFF;\n"));
         assert!(!css.contains("color-scheme"));
+    }
+
+    #[test]
+    fn semantic_tokens_are_exported_and_can_be_overridden_in_light_and_dark() {
+        let css = Theme::light().css_variables();
+        for needle in [
+            "--surface-raised: #FFFFFF;",
+            "--text-primary: #171717;",
+            "--border-default: #EAEAEA;",
+            "--status-danger-solid: #DC2626;",
+            "--accent-default: #171717;",
+            "--chart-1: #E76E50;",
+            "--sidebar-bg: #FAFAFA;",
+            "--elevation-1: 0 1px 2px 0 rgba(0, 0, 0, 0.05);",
+            "--syntax-keyword: #7C3AED;",
+            "--chat-user-bubble-bg: #171717;",
+            "--font-size-lg: 18px;",
+            "--font-weight-semibold: 600;",
+            "--line-height-normal: 1.5;",
+            "--radius-base: 10px;",
+            "--radius-xl: 14px;",
+        ] {
+            assert!(css.contains(needle), "missing `{needle}`");
+        }
+        let theme = Theme::from_toml(
+            r##"
+extends = "light"
+[surface]
+raised = "#F1F1F1"
+[status.danger]
+solid = "#FF0000"
+[border]
+hairline = "#DDDDDD"
+[dark.surface]
+raised = "#101010"
+[dark.status.danger]
+solid = "#AA0000"
+[dark.border]
+hairline = "#222222"
+"##,
+        )
+        .unwrap();
+        assert_eq!(theme.get("--surface-raised"), Some("#F1F1F1"));
+        assert_eq!(theme.get_dark("--surface-raised"), Some("#101010"));
+        assert_eq!(theme.get("--status-danger-solid"), Some("#FF0000"));
+        assert_eq!(theme.get_dark("--status-danger-solid"), Some("#AA0000"));
+        // Semantic border hairline aliases the legacy color token.
+        assert_eq!(theme.get("--border-hairline"), Some("#DDDDDD"));
+        assert_eq!(theme.get_dark("--border-hairline"), Some("#222222"));
+        assert_eq!(
+            theme.resolve_token("surface.raised", false),
+            Some("#F1F1F1")
+        );
+        assert_eq!(
+            theme.resolve_token("border.hairline", false),
+            Some("#DDDDDD")
+        );
+    }
+
+    #[test]
+    fn custom_tokens_support_alias_mix_alpha_and_dark_reevaluation() {
+        let theme = Theme::from_toml(
+            r##"
+extends = "light"
+[token]
+brand = "mix(surface.canvas, text.primary, 10%)"
+veil = "alpha(accent.default, 50%)"
+alias_brand = "brand"
+surface.raised = "mix(surface.canvas, text.primary, 6%)"
+[dark.token]
+veil = "alpha(accent.default, 25%)"
+"##,
+        )
+        .unwrap();
+        // 10% of #171717 over #FFFFFF: round(255 + (23-255)*0.1) = 232 = 0xE8 per channel.
+        assert_eq!(theme.resolve_token("brand", false), Some("#E8E8E8"));
+        assert_eq!(theme.resolve_token("alias_brand", false), Some("#E8E8E8"));
+        assert_eq!(
+            theme.resolve_token("veil", false),
+            Some("rgba(23, 23, 23, 0.5)")
+        );
+        assert_eq!(
+            theme.resolve_token("veil", true),
+            Some("rgba(237, 237, 237, 0.25)")
+        );
+        // Built-in semantic token override re-evaluates against dark base in dark mode.
+        assert_eq!(
+            theme.resolve_token("surface.raised", false),
+            Some("#F1F1F1")
+        );
+        let dark_raised = theme.resolve_token("surface.raised", true).unwrap();
+        assert_ne!(dark_raised, "#F1F1F1");
+        assert_eq!(dark_raised, "#181818");
+        let css = theme.css_variables();
+        assert!(css.contains("--trel-token-brand: #E8E8E8;"));
+        assert!(css.contains("--trel-token-veil: rgba(23, 23, 23, 0.5);"));
+        assert!(css.contains("--surface-raised: #F1F1F1;"));
+        let dark_css = theme.css_variables_dark();
+        assert!(dark_css.contains("--trel-token-veil: rgba(237, 237, 237, 0.25);"));
+        assert!(dark_css.contains("--surface-raised: #181818;"));
+        assert!(theme.custom_token_names().any(|name| name == "brand"));
+        assert_eq!(
+            theme.token_css_var("brand").as_deref(),
+            Some("--trel-token-brand")
+        );
+        assert_eq!(
+            theme.token_css_var("surface.raised").as_deref(),
+            Some("--surface-raised")
+        );
+    }
+
+    #[test]
+    fn custom_token_cycles_and_unknown_references_are_diagnosed() {
+        let error = Theme::from_toml(
+            r##"
+extends = "light"
+[token]
+a = "b"
+b = "a"
+broken = "mix(no.such.token, surface.canvas, 50%)"
+"##,
+        )
+        .unwrap_err();
+        assert!(error
+            .diagnostics
+            .iter()
+            .any(|diag| diag.pointer.contains("/token/") && diag.message.contains("cycle")));
+        assert!(error
+            .diagnostics
+            .iter()
+            .any(|diag| diag.pointer.contains("/token/broken")));
+        let error =
+            Theme::from_toml("extends = \"light\"\n[token]\nBad.Name = \"#ffffff\"\n").unwrap_err();
+        assert!(error
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.contains("invalid custom token name")));
+    }
+
+    #[test]
+    fn builtin_shadcn_theme_resolves_named_tokens_and_css() {
+        let theme = Theme::builtin("shadcn-zinc").expect("builtin shadcn theme");
+        assert_eq!(theme.get("--surface-canvas"), Some("#FFFFFF"));
+        assert_eq!(theme.get_dark("--surface-canvas"), Some("#09090B"));
+        assert_eq!(theme.get("--radius-base"), Some("10px"));
+        assert_eq!(theme.get("--text-primary"), Some("#09090B"));
+        assert_eq!(theme.get_dark("--text-primary"), Some("#FAFAFA"));
+        assert_eq!(theme.get("--status-danger-solid"), Some("#EF4444"));
+        assert_eq!(
+            theme.resolve_token("surface.raised", false),
+            Some("#FFFFFF")
+        );
+        assert_eq!(theme.resolve_token("surface.raised", true), Some("#09090B"));
+        assert_eq!(
+            theme.resolve_token("accent.default", false),
+            Some("#18181B")
+        );
+        assert_eq!(theme.resolve_token("accent.default", true), Some("#FAFAFA"));
+        assert_eq!(
+            theme.resolve_token("chat.user_bubble_bg", false),
+            Some("#18181B")
+        );
+        assert_eq!(
+            theme.resolve_token("chat.user_bubble_bg", true),
+            Some("#FAFAFA")
+        );
+        assert!(theme.css_variables().contains("--elevation-2:"));
+        assert!(theme.css_variables_dark().contains("--elevation-2:"));
+        assert_eq!(Theme::builtin("shadcn").unwrap(), theme);
     }
 }

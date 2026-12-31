@@ -70,8 +70,8 @@ pub static RULES: &[RuleDoc] = &[
     RuleDoc {
         code: "TREL-SPEC-0013",
         title: "Invalid theme path or theme file",
-        cause: "`app.theme` must be a project-relative `.toml` path inside the project directory (no absolute paths, drive/scheme prefixes, backslashes or `..`), and the referenced theme file must be readable and valid (all required tokens present unless `extends = \"light\"`, valid hex colors/effects, integer radius/space/motion values, no unknown keys, and `[dark.*]`, `[css]` and `[component.*]` entries must use known keys and safe CSS values that cannot load remote/local resources). `trel preview --theme-file` follows the same project-relative path rules.",
-        fix: "Set `theme` to a relative `.toml` path inside the project such as `design/tokens.toml`, make the file readable and valid, or remove `theme` to use the built-in light/dark tokens. Run `trel check` to see the failing token pointer and `trel catalog theme` for the schema.",
+        cause: "`app.theme` must be either a built-in theme name (`light`, `geist-light`, `dark`, `geist-dark`, `shadcn-zinc`) or a project-relative `.toml` path inside the project directory (no absolute paths, drive/scheme prefixes, backslashes or `..`), and the referenced theme file must be readable and valid (all required tokens present unless `extends = \"light\"`, valid hex colors/effects, integer radius/space/motion values, no unknown keys, and `[dark.*]`, `[css]`, `[token.*]` and `[component.*]` entries must use known keys and safe values that cannot load remote/local resources). `trel preview --theme-file` follows the same project-relative path rules.",
+        fix: "Set `theme` to a built-in name such as `shadcn-zinc` or a relative `.toml` path inside the project such as `design/tokens.toml`, make the file readable and valid, or remove `theme` to use the built-in light/dark tokens. Run `trel check` to see the failing token pointer and `trel catalog theme` for the schema.",
         example: "[app]\nname = \"Tasks\"\ntheme = \"design/tokens.toml\"",
     },
     RuleDoc {

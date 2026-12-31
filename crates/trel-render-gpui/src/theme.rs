@@ -465,6 +465,135 @@ pub struct Motion {
     pub ease: Easing,
 }
 
+/// Semantic surface scale resolves for one color scheme.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceColors {
+    pub canvas: Color,
+    pub subtle: Color,
+    pub sunken: Color,
+    pub raised: Color,
+    pub overlay: Color,
+    pub hover: Color,
+    pub active: Color,
+    pub selected: Color,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextColors {
+    pub primary: Color,
+    pub secondary: Color,
+    pub tertiary: Color,
+    pub muted: Color,
+    pub inverse: Color,
+    pub accent: Color,
+    pub link: Color,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderColors {
+    pub default: Color,
+    pub focus: Color,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusColors {
+    pub bg: Color,
+    pub fg: Color,
+    pub border: Color,
+    pub solid: Color,
+    pub on_solid: Color,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusPalette {
+    pub info: StatusColors,
+    pub success: StatusColors,
+    pub warning: StatusColors,
+    pub danger: StatusColors,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccentColors {
+    pub default: Color,
+    pub soft: Color,
+    pub hover: Color,
+    pub ink: Color,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidebarColors {
+    pub bg: Color,
+    pub fg: Color,
+    pub primary: Color,
+    pub primary_fg: Color,
+    pub accent: Color,
+    pub accent_fg: Color,
+    pub border: Color,
+    pub ring: Color,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyntaxColors {
+    pub bg: Color,
+    pub line_number: Color,
+    pub keyword: Color,
+    pub string: Color,
+    pub comment: Color,
+    pub diff_add: Color,
+    pub diff_del: Color,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatColors {
+    pub user_bubble_bg: Color,
+    pub user_bubble_fg: Color,
+    pub assistant_surface: Color,
+    pub reasoning_bg: Color,
+    pub tool_card_bg: Color,
+    pub status_running: Color,
+    pub status_done: Color,
+    pub status_error: Color,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SemanticColors {
+    pub surface: SurfaceColors,
+    pub text: TextColors,
+    pub border: BorderColors,
+    pub status: StatusPalette,
+    pub accent: AccentColors,
+    pub chart: [Color; 5],
+    pub sidebar: SidebarColors,
+    pub syntax: SyntaxColors,
+    pub chat: ChatColors,
+}
+
+/// Type scale tokens resolved for one color scheme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontSizes {
+    pub xs: f32,
+    pub sm: f32,
+    pub base: f32,
+    pub lg: f32,
+    pub xl: f32,
+    pub xxl: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontWeights {
+    pub regular: u16,
+    pub medium: u16,
+    pub semibold: u16,
+    pub bold: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineHeights {
+    pub tight: f32,
+    pub normal: f32,
+    pub relaxed: f32,
+}
+
 /// Color tokens resolved for one color scheme.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colors {
@@ -490,6 +619,7 @@ pub struct Colors {
     pub spinner_track: Color,
     pub spinner_inverse: Color,
     pub ink_soft: Color,
+    pub semantic: SemanticColors,
 }
 
 /// Border radius tokens in logical pixels.
@@ -498,6 +628,8 @@ pub struct Radii {
     pub sm: f32,
     pub md: f32,
     pub lg: f32,
+    pub base: f32,
+    pub xl: f32,
 }
 
 /// Spacing scale tokens in logical pixels.
@@ -526,6 +658,7 @@ pub struct Shadows {
     pub drawer_left: Shadow,
     pub sheet: Shadow,
     pub knob: Shadow,
+    pub elevation: [Shadow; 4],
 }
 
 /// All tokens needed to render Trel components with GPUI for one scheme.
@@ -535,6 +668,9 @@ pub struct ResolvedTheme {
     pub colors: Colors,
     pub fonts: Fonts,
     pub typography: Typography,
+    pub font_sizes: FontSizes,
+    pub font_weights: FontWeights,
+    pub line_heights: LineHeights,
     pub radii: Radii,
     pub spacing: Spacing,
     pub shadows: Shadows,
@@ -552,35 +688,116 @@ impl ResolvedTheme {
             ColorScheme::Dark => Theme::dark(),
         };
         let mut warnings = Vec::new();
-        let colors = Colors {
-            canvas: color_token(theme, &builtin, scheme, "--bg-canvas", &mut warnings),
-            subtle: color_token(theme, &builtin, scheme, "--bg-subtle", &mut warnings),
-            hover: color_token(theme, &builtin, scheme, "--bg-hover", &mut warnings),
-            ink: color_token(theme, &builtin, scheme, "--ink-primary", &mut warnings),
-            ink_secondary: color_token(theme, &builtin, scheme, "--ink-secondary", &mut warnings),
-            ink_muted: color_token(theme, &builtin, scheme, "--ink-muted", &mut warnings),
-            hairline: color_token(theme, &builtin, scheme, "--border-hairline", &mut warnings),
-            strong: color_token(theme, &builtin, scheme, "--border-strong", &mut warnings),
-            btn_bg: color_token(theme, &builtin, scheme, "--btn-bg", &mut warnings),
-            btn_ink: color_token(theme, &builtin, scheme, "--btn-ink", &mut warnings),
-            btn_hover: color_token(theme, &builtin, scheme, "--btn-hover", &mut warnings),
-            accent_dot: color_token(theme, &builtin, scheme, "--accent-dot", &mut warnings),
-            accent_ink: color_token(theme, &builtin, scheme, "--accent-ink", &mut warnings),
-            video_canvas: color_token(theme, &builtin, scheme, "--video-canvas", &mut warnings),
-            accent_halo: color_token(theme, &builtin, scheme, "--accent-halo", &mut warnings),
-            accent_soft: color_token(theme, &builtin, scheme, "--accent-soft", &mut warnings),
-            focus_ring: color_token(theme, &builtin, scheme, "--focus-ring", &mut warnings),
-            scrim: color_token(theme, &builtin, scheme, "--scrim", &mut warnings),
-            inverse_muted: color_token(theme, &builtin, scheme, "--inverse-muted", &mut warnings),
-            spinner_track: color_token(theme, &builtin, scheme, "--spinner-track", &mut warnings),
-            spinner_inverse: color_token(
-                theme,
-                &builtin,
-                scheme,
-                "--spinner-inverse",
-                &mut warnings,
-            ),
-            ink_soft: color_token(theme, &builtin, scheme, "--ink-soft", &mut warnings),
+        let colors = {
+            let mut c = |var: &str| color_token(theme, &builtin, scheme, var, &mut warnings);
+            let mut status = |prefix: &str| StatusColors {
+                bg: c(&format!("--status-{prefix}-bg")),
+                fg: c(&format!("--status-{prefix}-fg")),
+                border: c(&format!("--status-{prefix}-border")),
+                solid: c(&format!("--status-{prefix}-solid")),
+                on_solid: c(&format!("--status-{prefix}-on-solid")),
+            };
+            let info = status("info");
+            let success = status("success");
+            let warning = status("warning");
+            let danger = status("danger");
+            Colors {
+                canvas: c("--bg-canvas"),
+                subtle: c("--bg-subtle"),
+                hover: c("--bg-hover"),
+                ink: c("--ink-primary"),
+                ink_secondary: c("--ink-secondary"),
+                ink_muted: c("--ink-muted"),
+                hairline: c("--border-hairline"),
+                strong: c("--border-strong"),
+                btn_bg: c("--btn-bg"),
+                btn_ink: c("--btn-ink"),
+                btn_hover: c("--btn-hover"),
+                accent_dot: c("--accent-dot"),
+                accent_ink: c("--accent-ink"),
+                video_canvas: c("--video-canvas"),
+                accent_halo: c("--accent-halo"),
+                accent_soft: c("--accent-soft"),
+                focus_ring: c("--focus-ring"),
+                scrim: c("--scrim"),
+                inverse_muted: c("--inverse-muted"),
+                spinner_track: c("--spinner-track"),
+                spinner_inverse: c("--spinner-inverse"),
+                ink_soft: c("--ink-soft"),
+                semantic: SemanticColors {
+                    surface: SurfaceColors {
+                        canvas: c("--surface-canvas"),
+                        subtle: c("--surface-subtle"),
+                        sunken: c("--surface-sunken"),
+                        raised: c("--surface-raised"),
+                        overlay: c("--surface-overlay"),
+                        hover: c("--surface-hover"),
+                        active: c("--surface-active"),
+                        selected: c("--surface-selected"),
+                    },
+                    text: TextColors {
+                        primary: c("--text-primary"),
+                        secondary: c("--text-secondary"),
+                        tertiary: c("--text-tertiary"),
+                        muted: c("--text-muted"),
+                        inverse: c("--text-inverse"),
+                        accent: c("--text-accent"),
+                        link: c("--text-link"),
+                    },
+                    border: BorderColors {
+                        default: c("--border-default"),
+                        focus: c("--border-focus"),
+                    },
+                    status: StatusPalette {
+                        info,
+                        success,
+                        warning,
+                        danger,
+                    },
+                    accent: AccentColors {
+                        default: c("--accent-default"),
+                        soft: c("--accent-soft-color"),
+                        hover: c("--accent-hover"),
+                        ink: c("--accent-ink-color"),
+                    },
+                    chart: [
+                        c("--chart-1"),
+                        c("--chart-2"),
+                        c("--chart-3"),
+                        c("--chart-4"),
+                        c("--chart-5"),
+                    ],
+                    sidebar: SidebarColors {
+                        bg: c("--sidebar-bg"),
+                        fg: c("--sidebar-fg"),
+                        primary: c("--sidebar-primary"),
+                        primary_fg: c("--sidebar-primary-fg"),
+                        accent: c("--sidebar-accent"),
+                        accent_fg: c("--sidebar-accent-fg"),
+                        border: c("--sidebar-border"),
+                        ring: c("--sidebar-ring"),
+                    },
+                    syntax: SyntaxColors {
+                        bg: c("--syntax-bg"),
+                        line_number: c("--syntax-line-number"),
+                        keyword: c("--syntax-keyword"),
+                        string: c("--syntax-string"),
+                        comment: c("--syntax-comment"),
+                        diff_add: c("--syntax-diff-add"),
+                        diff_del: c("--syntax-diff-del"),
+                    },
+                    chat: ChatColors {
+                        user_bubble_bg: c("--chat-user-bubble-bg"),
+                        user_bubble_fg: c("--chat-user-bubble-fg"),
+                        assistant_surface: c("--chat-assistant-surface"),
+                        reasoning_bg: c("--chat-reasoning-bg"),
+                        tool_card_bg: c("--chat-tool-card-bg"),
+                        status_running: c("--chat-status-running"),
+                        status_done: c("--chat-status-done"),
+                        status_error: c("--chat-status-error"),
+                    },
+                },
+            }
         };
         let fonts = Fonts {
             display: font_token(theme, &builtin, scheme, "--font-display", &mut warnings),
@@ -588,6 +805,109 @@ impl ResolvedTheme {
             mono: font_token(theme, &builtin, scheme, "--font-mono", &mut warnings),
         };
         let typography = Typography::new(fonts.clone());
+        let font_sizes = FontSizes {
+            xs: px_token(
+                theme,
+                &builtin,
+                scheme,
+                "--font-size-xs",
+                0.0,
+                512.0,
+                &mut warnings,
+            ),
+            sm: px_token(
+                theme,
+                &builtin,
+                scheme,
+                "--font-size-sm",
+                0.0,
+                512.0,
+                &mut warnings,
+            ),
+            base: px_token(
+                theme,
+                &builtin,
+                scheme,
+                "--font-size-base",
+                0.0,
+                512.0,
+                &mut warnings,
+            ),
+            lg: px_token(
+                theme,
+                &builtin,
+                scheme,
+                "--font-size-lg",
+                0.0,
+                512.0,
+                &mut warnings,
+            ),
+            xl: px_token(
+                theme,
+                &builtin,
+                scheme,
+                "--font-size-xl",
+                0.0,
+                512.0,
+                &mut warnings,
+            ),
+            xxl: px_token(
+                theme,
+                &builtin,
+                scheme,
+                "--font-size-2xl",
+                0.0,
+                512.0,
+                &mut warnings,
+            ),
+        };
+        let font_weights = FontWeights {
+            regular: number_token(
+                theme,
+                &builtin,
+                scheme,
+                "--font-weight-regular",
+                &mut warnings,
+            ) as u16,
+            medium: number_token(
+                theme,
+                &builtin,
+                scheme,
+                "--font-weight-medium",
+                &mut warnings,
+            ) as u16,
+            semibold: number_token(
+                theme,
+                &builtin,
+                scheme,
+                "--font-weight-semibold",
+                &mut warnings,
+            ) as u16,
+            bold: number_token(theme, &builtin, scheme, "--font-weight-bold", &mut warnings) as u16,
+        };
+        let line_heights = LineHeights {
+            tight: number_token(
+                theme,
+                &builtin,
+                scheme,
+                "--line-height-tight",
+                &mut warnings,
+            ),
+            normal: number_token(
+                theme,
+                &builtin,
+                scheme,
+                "--line-height-normal",
+                &mut warnings,
+            ),
+            relaxed: number_token(
+                theme,
+                &builtin,
+                scheme,
+                "--line-height-relaxed",
+                &mut warnings,
+            ),
+        };
         let radii = Radii {
             sm: px_token(
                 theme,
@@ -612,6 +932,24 @@ impl ResolvedTheme {
                 &builtin,
                 scheme,
                 "--radius-lg",
+                0.0,
+                256.0,
+                &mut warnings,
+            ),
+            base: px_token(
+                theme,
+                &builtin,
+                scheme,
+                "--radius-base",
+                0.0,
+                256.0,
+                &mut warnings,
+            ),
+            xl: px_token(
+                theme,
+                &builtin,
+                scheme,
+                "--radius-xl",
                 0.0,
                 256.0,
                 &mut warnings,
@@ -708,6 +1046,15 @@ impl ResolvedTheme {
             ),
             sheet: shadow_token(theme, &builtin, scheme, "--shadow-sheet", &mut warnings),
             knob: shadow_token(theme, &builtin, scheme, "--shadow-knob", &mut warnings),
+            elevation: std::array::from_fn(|index| {
+                shadow_token(
+                    theme,
+                    &builtin,
+                    scheme,
+                    &format!("--elevation-{index}"),
+                    &mut warnings,
+                )
+            }),
         };
         let motion = Motion {
             duration_fast: duration_token(
@@ -745,6 +1092,9 @@ impl ResolvedTheme {
             colors,
             fonts,
             typography,
+            font_sizes,
+            font_weights,
+            line_heights,
             radii,
             spacing,
             shadows,

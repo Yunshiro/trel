@@ -553,8 +553,8 @@ impl App for CounterApp {
 
 完整可运行示例：
 
-- [`crates/trel-render-gpui/examples/async_host.rs`](crates/trel-render-gpui/examples/async_host.rs)：用 `std::sync::mpsc` 模拟后台 producer 线程的最小版本；
-- [`crates/trel-render-gpui/examples/opencode_sse_host.rs`](crates/trel-render-gpui/examples/opencode_sse_host.rs) + [`crates/trel-render-gpui/examples/support/opencode_sse.rs`](crates/trel-render-gpui/examples/support/opencode_sse.rs)：真实 tokio 多线程 runtime（后台线程）上的 HTTP/1.1 SSE 客户端与 OpenCode 事件映射，经有界 `tokio::sync::mpsc` 进入前台 `Session::signal_batch`（见 2.7）。
+- [`crates/trel-render-gpui/examples/async_host.rs`](../crates/trel-render-gpui/examples/async_host.rs)：用 `std::sync::mpsc` 模拟后台 producer 线程的最小版本；
+- [`crates/trel-render-gpui/examples/opencode_sse_host.rs`](../crates/trel-render-gpui/examples/opencode_sse_host.rs) + [`crates/trel-render-gpui/examples/support/opencode_sse.rs`](../crates/trel-render-gpui/examples/support/opencode_sse.rs)：真实 tokio 多线程 runtime（后台线程）上的 HTTP/1.1 SSE 客户端与 OpenCode 事件映射，经有界 `tokio::sync::mpsc` 进入前台 `Session::signal_batch`（见 2.7）。
 
 ```sh
 cargo run -p trel-render-gpui --example async_host
@@ -840,7 +840,7 @@ GPUI 回调 → push 到 Rc<RefCell<VecDeque<RendererEvent>>>
 
 ### 2.7 真实 tokio + OpenCode SSE 示例与测试
 
-[`examples/opencode_sse_host.rs`](crates/trel-render-gpui/examples/opencode_sse_host.rs) 是 2.2 管线的真实网络版本，共享辅助在 [`examples/support/opencode_sse.rs`](crates/trel-render-gpui/examples/support/opencode_sse.rs)（子目录不会被 Cargo 当作独立 example），集成测试在 [`tests/opencode_sse_host.rs`](crates/trel-render-gpui/tests/opencode_sse_host.rs)。
+[`examples/opencode_sse_host.rs`](../crates/trel-render-gpui/examples/opencode_sse_host.rs) 是 2.2 管线的真实网络版本，共享辅助在 [`examples/support/opencode_sse.rs`](../crates/trel-render-gpui/examples/support/opencode_sse.rs)（子目录不会被 Cargo 当作独立 example），集成测试在 [`tests/opencode_sse_host.rs`](../crates/trel-render-gpui/tests/opencode_sse_host.rs)。
 
 - **线程 / 运行时**：`spawn_sse_host` 在独立 `std` 线程中创建 tokio 多线程 runtime（`worker_threads(2)`）并运行 `run_sse_client_loop`；GPUI 主线程继续拥有 `Session`（`Rc<RefCell<_>>`）与 `TrelView`。停止由 `AtomicBool` stop 标志、前台 receiver 被丢弃（有界 channel 关闭）触发，运行时退出时 `shutdown_timeout(200ms)`，不阻塞 UI 线程；窗口关闭（`update` 返回 `Err`）或点击 Stop 按钮都会设置 stop。
 - **HTTP/SSE 客户端**：只用 `tokio::net::TcpStream` 发送 `GET ... HTTP/1.1`、`Accept: text/event-stream`、`Connection: close`，支持 `Transfer-Encoding: chunked`、`Content-Length` 与连接关闭定界，保留与响应头同包到达的 body 字节，拒绝非 200 或非 `text/event-stream` 响应。仅支持明文 `http://`（不做 TLS，不引入 reqwest/hyper 等额外依赖）。URL 由 `TREL_SSE_URL` 配置，默认 `http://127.0.0.1:4096/event`。
@@ -1327,7 +1327,7 @@ fn chat_tree(messages: &[ChatMessage]) -> SemanticTree {
 - 领域表需要自己维护 schema 版本/迁移；`trel-store-sqlite` 的内部表不能当作领域表使用。
 
 `rusqlite` 最小示意（错误类型按项目统一转换；完整可编译测试见
-[`crates/trel-runtime/tests/handwritten_rusqlite.rs`](crates/trel-runtime/tests/handwritten_rusqlite.rs)）：
+[`crates/trel-runtime/tests/handwritten_rusqlite.rs`](../crates/trel-runtime/tests/handwritten_rusqlite.rs)）：
 
 ```rust
 use rusqlite::{params, Connection};
@@ -1422,7 +1422,7 @@ if let Ok(report) = session.act("notes/add", Action::Click, None) {
 在提交前调用 `save_to_store`，失败会回滚内存转换）。仅在 `Ok` 后保存的简单模式在写入
 失败时需要自行补偿/上报，不能静默忽略。
 
-**可编译参考**：[`crates/trel-runtime/tests/handwritten_rusqlite.rs`](crates/trel-runtime/tests/handwritten_rusqlite.rs)
+**可编译参考**：[`crates/trel-runtime/tests/handwritten_rusqlite.rs`](../crates/trel-runtime/tests/handwritten_rusqlite.rs)
 直接使用 `rusqlite::Connection` 建立显式领域表（`projects`/`tasks`，含列类型、外键
 `tasks.project_id REFERENCES projects(id) ON DELETE CASCADE` 与 `idx_tasks_project` 索引），
 启动时读行并经 `Session::launch(seed, |_| DomainApp::from_rows(...))` 构造应用；每次成功
@@ -1719,17 +1719,17 @@ let with_bounds = build_tree_with_bounds(&tree, |node_id| {
 
 | 文件 | 内容 |
 |---|---|
-| [`crates/trel-render-gpui/examples/session_counter.rs`](crates/trel-render-gpui/examples/session_counter.rs) | 最小 `CounterApp` + `Session::launch` + `RenderOptions::on_action`/`on_text_change` 队列 + 前台循环 + `TrelView::set_tree`。 |
-| [`crates/trel-render-gpui/examples/async_host.rs`](crates/trel-render-gpui/examples/async_host.rs) | 模拟后台 producer 线程通过 `std::sync::mpsc` 发送 `SignalEvent`，前台 16ms tick 合并成批调用 `Session::signal_batch`，失败回滚并重发 `session.tree()`；含 Stop 按钮与 `StreamApp`。 |
-| [`crates/trel-render-gpui/examples/opencode_sse_host.rs`](crates/trel-render-gpui/examples/opencode_sse_host.rs) + [`crates/trel-render-gpui/examples/support/opencode_sse.rs`](crates/trel-render-gpui/examples/support/opencode_sse.rs) | 真实 tokio 多线程 runtime（后台线程）+ 最小 HTTP/1.1 SSE 客户端（chunked/Content-Length/close、重连退避、`retry:`、`[DONE]`）+ OpenCode 事件到 `stream.delta`/`stream.replace`/`stream.done`/`stream.error` 的映射，经有界 tokio mpsc 到前台 64 条批次 `Session::signal_batch`；`TREL_SSE_URL` 配置 URL，默认 `http://127.0.0.1:4096/event`。 |
-| [`crates/trel-render-gpui/tests/opencode_sse_host.rs`](crates/trel-render-gpui/tests/opencode_sse_host.rs) | SSE 解析/映射/退避纯测试 + 本地 `tokio::net::TcpListener` mock chunked/close-delimited SSE 端到端：真实 `Session` + `TrelView::set_tree` 流式追加、64+7 分批、失败批次回滚、聚焦输入草稿/IME 保留与 `retry:` 重连续传。 |
-| [`crates/trel-render-gpui/tests/runtime_integration.rs`](crates/trel-render-gpui/tests/runtime_integration.rs) | mock-platform 端到端：`on_action`、`on_text_change`（跳过 composing）、`set_tree`、undo/redo 与 Session 树一致。 |
-| [`crates/trel-render-gpui/tests/input_contracts.rs`](crates/trel-render-gpui/tests/input_contracts.rs) | Enter 提交/Shift+Enter/IME 组合守卫、macOS 行/文档编辑键、流式 `set_tree` 保持草稿/焦点/IME 的 mock 测试。 |
-| [`crates/trel-render-gpui/tests/a11y_integration.rs`](crates/trel-render-gpui/tests/a11y_integration.rs) | 激活 GPUI 内置 AccessKit 并校验 Trel 语义节点发布到 `debug_a11y_tree_json`。 |
-| [`crates/trel-runtime/tests/handwritten_rusqlite.rs`](crates/trel-runtime/tests/handwritten_rusqlite.rs) | 6.1 宿主自有 `rusqlite` 领域库：显式 schema/外键/索引、启动读行构造 `App`、提交后事务写回、失败转换不改变 Session/SQLite、undo/redo 持久化、宿主写失败后的补偿回滚、跨重启恢复与外键约束断言。 |
-| [`crates/trel-runtime/tests/handwritten_store_guide.rs`](crates/trel-runtime/tests/handwritten_store_guide.rs) | 手写 `DomainApp` + `SqliteStore`：`projects`/`tasks` 集合行映射、`Session::launch_with_store` 启动加载与提交后持久化、失败不落盘、undo 持久化与跨会话重启断言。 |
-| [`crates/trel-render-gpui/tests/board_drag.rs`](crates/trel-render-gpui/tests/board_drag.rs) / [`examples/board_drag.rs`](crates/trel-render-gpui/examples/board_drag.rs) | 3 列看板拖拽（同列重排、跨列、空列）与 `on_host_event → Session::act_drag` recipe。 |
-| [`crates/trel-render-gpui/tests/chat_stream.rs`](crates/trel-render-gpui/tests/chat_stream.rs) / [`examples/chat_stream.rs`](crates/trel-render-gpui/examples/chat_stream.rs) | 1000 条虚拟化消息 + RichText 流式追加/粘底与增量缓存统计；基准 `trel-bench -- --quick --only chat`。 |
+| [`crates/trel-render-gpui/examples/session_counter.rs`](../crates/trel-render-gpui/examples/session_counter.rs) | 最小 `CounterApp` + `Session::launch` + `RenderOptions::on_action`/`on_text_change` 队列 + 前台循环 + `TrelView::set_tree`。 |
+| [`crates/trel-render-gpui/examples/async_host.rs`](../crates/trel-render-gpui/examples/async_host.rs) | 模拟后台 producer 线程通过 `std::sync::mpsc` 发送 `SignalEvent`，前台 16ms tick 合并成批调用 `Session::signal_batch`，失败回滚并重发 `session.tree()`；含 Stop 按钮与 `StreamApp`。 |
+| [`crates/trel-render-gpui/examples/opencode_sse_host.rs`](../crates/trel-render-gpui/examples/opencode_sse_host.rs) + [`crates/trel-render-gpui/examples/support/opencode_sse.rs`](../crates/trel-render-gpui/examples/support/opencode_sse.rs) | 真实 tokio 多线程 runtime（后台线程）+ 最小 HTTP/1.1 SSE 客户端（chunked/Content-Length/close、重连退避、`retry:`、`[DONE]`）+ OpenCode 事件到 `stream.delta`/`stream.replace`/`stream.done`/`stream.error` 的映射，经有界 tokio mpsc 到前台 64 条批次 `Session::signal_batch`；`TREL_SSE_URL` 配置 URL，默认 `http://127.0.0.1:4096/event`。 |
+| [`crates/trel-render-gpui/tests/opencode_sse_host.rs`](../crates/trel-render-gpui/tests/opencode_sse_host.rs) | SSE 解析/映射/退避纯测试 + 本地 `tokio::net::TcpListener` mock chunked/close-delimited SSE 端到端：真实 `Session` + `TrelView::set_tree` 流式追加、64+7 分批、失败批次回滚、聚焦输入草稿/IME 保留与 `retry:` 重连续传。 |
+| [`crates/trel-render-gpui/tests/runtime_integration.rs`](../crates/trel-render-gpui/tests/runtime_integration.rs) | mock-platform 端到端：`on_action`、`on_text_change`（跳过 composing）、`set_tree`、undo/redo 与 Session 树一致。 |
+| [`crates/trel-render-gpui/tests/input_contracts.rs`](../crates/trel-render-gpui/tests/input_contracts.rs) | Enter 提交/Shift+Enter/IME 组合守卫、macOS 行/文档编辑键、流式 `set_tree` 保持草稿/焦点/IME 的 mock 测试。 |
+| [`crates/trel-render-gpui/tests/a11y_integration.rs`](../crates/trel-render-gpui/tests/a11y_integration.rs) | 激活 GPUI 内置 AccessKit 并校验 Trel 语义节点发布到 `debug_a11y_tree_json`。 |
+| [`crates/trel-runtime/tests/handwritten_rusqlite.rs`](../crates/trel-runtime/tests/handwritten_rusqlite.rs) | 6.1 宿主自有 `rusqlite` 领域库：显式 schema/外键/索引、启动读行构造 `App`、提交后事务写回、失败转换不改变 Session/SQLite、undo/redo 持久化、宿主写失败后的补偿回滚、跨重启恢复与外键约束断言。 |
+| [`crates/trel-runtime/tests/handwritten_store_guide.rs`](../crates/trel-runtime/tests/handwritten_store_guide.rs) | 手写 `DomainApp` + `SqliteStore`：`projects`/`tasks` 集合行映射、`Session::launch_with_store` 启动加载与提交后持久化、失败不落盘、undo 持久化与跨会话重启断言。 |
+| [`crates/trel-render-gpui/tests/board_drag.rs`](../crates/trel-render-gpui/tests/board_drag.rs) / [`examples/board_drag.rs`](../crates/trel-render-gpui/examples/board_drag.rs) | 3 列看板拖拽（同列重排、跨列、空列）与 `on_host_event → Session::act_drag` recipe。 |
+| [`crates/trel-render-gpui/tests/chat_stream.rs`](../crates/trel-render-gpui/tests/chat_stream.rs) / [`examples/chat_stream.rs`](../crates/trel-render-gpui/examples/chat_stream.rs) | 1000 条虚拟化消息 + RichText 流式追加/粘底与增量缓存统计；基准 `trel-bench -- --quick --only chat`。 |
 | `crates/trel-runtime/tests/runtime_*.rs` | 运行时契约：批处理与回滚、宿主事件、存储钩子、检查点、补丁、策略等。 |
 | `examples/tasks-sqlite/` | 生成式 SQLite 应用（`store = "sqlite"` 的 `src/generated/store.rs` 与跨重启测试）。 |
 | [`NATIVE_RENDERER_GUIDE.md`](NATIVE_RENDERER_GUIDE.md) | 原生渲染器主题/布局/角色/限制/迁移总览（无障碍段以主分支修正为准）。 |

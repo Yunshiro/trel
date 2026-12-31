@@ -1056,19 +1056,25 @@ fn cmd_preview(
     submit_on_enter: bool,
 ) -> i32 {
     let direction = if rtl { Some("rtl".to_string()) } else { None };
-    let theme_flag = match normalize_theme_flag(theme.as_deref()) {
-        Ok(flag) => flag,
-        Err(message) => {
-            client::emit_error(
-                &json!({ "code": "preview/theme", "message": message }),
-                pretty,
-            );
-            return 1;
-        }
+    // Built-in theme names passed to `--theme` (for example `shadcn-zinc` or
+    // `geist-dark`) select both the token set and the light/dark mode. `light`,
+    // `dark` and `auto` remain color-mode flags that combine with `app.theme`.
+    let builtin_theme = match theme.as_deref() {
+        None | Some("light") | Some("dark") | Some("auto") => None,
+        Some(name) => trel_theme::Theme::builtin(name).map(|tokens| {
+            let mode = match name {
+                "geist-dark" => "dark",
+                n if n.ends_with("-dark") => "dark",
+                _ => "light",
+            };
+            (mode.to_string(), tokens)
+        }),
     };
-    let theme_tokens =
-        match load_preview_theme(project, theme_file.as_deref(), theme_flag.as_deref()) {
-            Ok(tokens) => tokens,
+    let (theme_flag, theme_tokens) = if let Some((mode, tokens)) = builtin_theme {
+        (Some(mode), Some(tokens))
+    } else {
+        let theme_flag = match normalize_theme_flag(theme.as_deref()) {
+            Ok(flag) => flag,
             Err(message) => {
                 client::emit_error(
                     &json!({ "code": "preview/theme", "message": message }),
@@ -1077,6 +1083,19 @@ fn cmd_preview(
                 return 1;
             }
         };
+        let theme_tokens =
+            match load_preview_theme(project, theme_file.as_deref(), theme_flag.as_deref()) {
+                Ok(tokens) => tokens,
+                Err(message) => {
+                    client::emit_error(
+                        &json!({ "code": "preview/theme", "message": message }),
+                        pretty,
+                    );
+                    return 1;
+                }
+            };
+        (theme_flag, theme_tokens)
+    };
     if serve {
         return serve_preview(
             project,
