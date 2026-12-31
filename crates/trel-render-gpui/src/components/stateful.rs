@@ -5565,7 +5565,10 @@ impl EntityInputHandler for TrelView {
         };
         let byte_range = match replacement_range {
             Some(range) => utf16_range_to_byte(&edit.text, range),
-            None => edit.selection.range(),
+            // Windows GPUI sends every IME composition/commit update with
+            // `range = None`. Replace the active marked (preedit) range when
+            // there is one; otherwise fall back to the current selection.
+            None => edit.marked_range().unwrap_or_else(|| edit.selection.range()),
         };
         let changed = self
             .state
@@ -5595,7 +5598,10 @@ impl EntityInputHandler for TrelView {
         };
         let byte_range = match range_utf16 {
             Some(range) => utf16_range_to_byte(&edit.text, range),
-            None => edit.selection.range(),
+            // Windows GPUI sends every composition update with `range = None`:
+            // the new preedit must replace the previous marked range instead of
+            // being inserted at the caret after it (which duplicated pinyin).
+            None => edit.marked_range().unwrap_or_else(|| edit.selection.range()),
         };
         let changed = self
             .state

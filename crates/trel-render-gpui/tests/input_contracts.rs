@@ -287,3 +287,49 @@ fn streaming_set_tree_preserves_draft_focus_and_ime_until_that_node_changes() {
     assert_eq!(marked_range(&mut driver), None);
     assert_eq!(focused(&mut driver).as_deref(), Some("composer"));
 }
+
+#[test]
+fn windows_style_none_range_ime_updates_replace_the_marked_range() {
+    // GPUI on Windows calls replace_and_mark_text_in_range(None, ...) for each
+    // GCS_COMPSTR update and replace_text_in_range(None, ...) for GCS_RESULTSTR.
+    // The replacement must target the active marked range, not the caret after it.
+    let changes: Rc<RefCell<Vec<TextChangeEvent>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&changes);
+    let options = RenderOptions::default()
+        .submit_on_enter(true)
+        .on_text_change(move |event| sink.borrow_mut().push(event));
+    let tree = SemanticTree::new(
+        Node::new("win", Role::Window, "IME").child(
+            Node::new("notes", Role::Textarea, "Notes")
+                .value("")
+                .actions(&[Action::Press, Action::SetText]),
+        ),
+    );
+    let mut driver = Driver::open(tree, &options);
+    driver.draw_until_settled();
+    driver.click_node("notes");
+    let view = driver.view.clone();
+
+    for (preedit, caret) in [("n", 1..1), ("ni", 2..2), ("ni's", 4..4), ("ni'sh", 5..5), ("ni'shi", 6..6)] {
+        driver.cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.replace_and_mark_text_in_range(None, preedit, Some(caret), window, cx);
+            });
+        });
+        driver.draw();
+    }
+    assert_eq!(text_value(&mut driver, "notes").as_deref(), Some("ni'shi"));
+    assert_eq!(marked_range(&mut driver), Some(0..6));
+
+    driver.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.replace_text_in_range(None, "你是", window, cx);
+        });
+    });
+    driver.draw();
+    assert_eq!(text_value(&mut driver, "notes").as_deref(), Some("你是"));
+    assert_eq!(marked_range(&mut driver), None);
+    assert!(changes.borrow().iter().any(|event| event.composing));
+    assert_eq!(changes.borrow().last().map(|event| event.text.as_str()), Some("你是"));
+    assert_eq!(changes.borrow().last().map(|event| event.composing), Some(false));
+}
