@@ -230,10 +230,17 @@ fn workspace_tree() -> SemanticTree {
 
 fn main() {
     let tree = workspace_tree();
+    // The bundled shadcn/ui Zinc theme has both light and dark schemes; default to
+    // the light one (the same default as HTML previews) and allow opting into dark
+    // without editing the example: `TREL_COLOR_SCHEME=dark cargo run ...`.
+    let color_scheme = match std::env::var("TREL_COLOR_SCHEME").as_deref() {
+        Ok("dark" | "Dark" | "DARK") => ColorScheme::Dark,
+        _ => ColorScheme::Light,
+    };
     let options = RenderOptions::default()
         .title("T3 Code — Trel chat workspace")
         .size(1180.0, 820.0)
         .theme(Theme::shadcn_zinc())
-        .color_scheme(ColorScheme::Dark);
+        .color_scheme(color_scheme);
     run(tree, options);
 }
