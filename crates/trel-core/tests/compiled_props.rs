@@ -16,6 +16,7 @@ fn valid_value_for(constraint: ValueConstraint) -> String {
             .to_string(),
         ValueConstraint::Text => "value".to_string(),
         ValueConstraint::YearMonth => "2026-06".to_string(),
+        ValueConstraint::Offset => "20px".to_string(),
     }
 }
 
@@ -117,6 +118,10 @@ fn assert_compiled_matches_parsed(role: Role, description: &str) {
             }
             ValueConstraint::YearMonth => {
                 assert_eq!(prop.as_year_month(), YearMonth::parse(prop.raw()));
+            }
+            ValueConstraint::Offset => {
+                assert_eq!(prop.as_int(), prop.raw().parse::<u32>().ok());
+                assert!(prop.value().is_some());
             }
         }
     }

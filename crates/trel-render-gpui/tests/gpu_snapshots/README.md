@@ -22,9 +22,10 @@ draw a frame, and call `Window::render_to_image()` through
   to run the CPU software fallback in `tests/snapshots/` via
   `native-render-windows`.
 
-The fixtures are the same five representative semantic trees used by the
+The fixtures are the same six representative semantic trees used by the
 software fallback (`dashboard_light`, `dashboard_dark`,
-`dashboard_custom_theme`, `form_states_light`, `chinese_text_light`), captured
+`dashboard_custom_theme`, `form_states_light`, `chinese_text_light`,
+`app_shell_light`), captured
 at a pinned `1.0` device scale factor so one logical pixel maps to one image
 pixel. They include real GPUI text shaping, shadows, rounded corners and theme
 token colors that the software fallback does not model.

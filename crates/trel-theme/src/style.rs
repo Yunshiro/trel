@@ -188,6 +188,7 @@ pub struct CompiledStyle {
     pub opacity: Option<f32>,
     pub overflow: Option<Overflow>,
     pub cursor: Option<Cursor>,
+    pub z_index: Option<i32>,
     pub text: Option<CompiledTextStyle>,
     /// Compiled state overlays declared by the style chain (for renderer-local hover etc.).
     pub states: BTreeMap<StyleState, CompiledStyle>,
@@ -372,6 +373,7 @@ impl<'a> StyleResolver<'a> {
             opacity: style.opacity,
             overflow: style.overflow,
             cursor: style.cursor,
+            z_index: style.z_index,
             text: style.text.as_ref().and_then(|t| self.compile_text(t)),
             states,
         }
@@ -2413,6 +2415,42 @@ mod tests {
             .unwrap()
             .background
             .is_some());
+    }
+
+    #[test]
+    fn resolver_propagates_z_index_and_state_overlays() {
+        let theme = Theme::shadcn_zinc();
+        let resolver = StyleResolver::new(&theme, ThemeScheme::Light);
+        assert_eq!(
+            resolver
+                .resolve_node(&Node::new("plain", Role::Stack, "Plain"))
+                .z_index,
+            None
+        );
+
+        let node = Node::new("overlay", Role::Stack, "Overlay").style(
+            NodeStyle::new()
+                .z_index(12)
+                .state(StyleState::Hover, NodeStyle::new().z_index(30)),
+        );
+        let compiled = resolver.resolve_node(&node);
+        assert_eq!(compiled.z_index, Some(12));
+        assert_eq!(
+            compiled.state(StyleState::Hover).and_then(|s| s.z_index),
+            Some(30)
+        );
+
+        let hovered = node.clone().hovered(true);
+        assert_eq!(resolver.resolve_node(&hovered).z_index, Some(30));
+
+        let merged = resolver.resolve(
+            Role::Stack,
+            None,
+            None,
+            &NodeState::default(),
+            Some(&NodeStyle::new().z_index(-3)),
+        );
+        assert_eq!(merged.z_index, Some(-3));
     }
 
     #[test]

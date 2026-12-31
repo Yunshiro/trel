@@ -37,14 +37,66 @@ pub(crate) fn render_stack(node: &Node) -> String {
     )
 }
 
+/// Parses a `Positioned` offset token with the same tolerant syntax as the native
+/// layout parser: pixels (`20`, `20px`, clamped to `-8192..=8192`) or percentages
+/// (`50%`, clamped to `0..=100%`).
+fn positioned_offset_css(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(percent) = raw.strip_suffix('%') {
+        let value = percent.trim().parse::<f32>().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        return Some(format!("{}%", fmt_num(f64::from(value.clamp(0.0, 100.0)))));
+    }
+    let raw = raw
+        .strip_suffix("px")
+        .or_else(|| raw.strip_suffix("PX"))
+        .unwrap_or(raw)
+        .trim();
+    let value = raw.parse::<f32>().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    Some(format!(
+        "{}px",
+        fmt_num(f64::from(value.clamp(-8192.0, 8192.0)))
+    ))
+}
+
 pub(crate) fn render_positioned(node: &Node) -> String {
     let props = node.compile_props();
     let alignment = props.alignment();
     let (align_self, justify_self) =
         alignment_pair(alignment.as_token()).unwrap_or(("start", "start"));
+    let mut style = String::new();
+    let mut offsets = String::new();
+    for (side, keys) in [
+        ("top", &["top", "y", "offset-y"][..]),
+        ("right", &["right"][..]),
+        ("bottom", &["bottom"][..]),
+        ("left", &["left", "x", "offset-x"][..]),
+    ] {
+        let value = keys
+            .iter()
+            .find_map(|key| props.get(key).and_then(positioned_offset_css));
+        if let Some(value) = value {
+            offsets.push_str(&format!("{side}:{value};"));
+        }
+    }
+    if !offsets.is_empty() {
+        style.push_str("position:absolute;");
+        style.push_str(&offsets);
+    }
+    style.push_str(&format!(
+        "align-self:{align_self};justify-self:{justify_self};"
+    ));
     let body: String = node.children.iter().map(render_component).collect();
     format!(
-        r#"<div class="trel-positioned" style="align-self:{align_self};justify-self:{justify_self};" data-node="{}">{body}</div>"#,
+        r#"<div class="trel-positioned" style="{style}" data-node="{}">{body}</div>"#,
         escape_html(&node.id)
     )
 }

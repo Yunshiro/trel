@@ -16,7 +16,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, Pixels, Point, SharedString, Stateful, TextInputAction,
     TextInputConfiguration, TextRun, UTF16Selection, Window,
 };
-use trel_core::{Action, Node, Role, StyleState};
+use trel_core::{Action, Node, Overflow, Role, StyleState};
 
 use crate::animation::{
     gpui_animation, interaction_graph, InteractionKind, InteractionTarget, MotionSpec, MotionSpeed,
@@ -32,10 +32,10 @@ use crate::components::stateful_editor::{
     InputVisualStyle,
 };
 use crate::components::style::{
-    apply_label_text_style, apply_style, apply_text_style, background_color, border_color,
-    border_width, foreground_color, resolve_declared_style, resolve_icon_button_style,
-    resolve_node_style_with_overrides, resolve_with_selected, state_background, state_border,
-    uniform_radius, wrap_explicit_style,
+    apply_label_text_style, apply_style, apply_text_style, background_color, background_fill_or,
+    border_color, border_width, definite_length, foreground_color, resolve_declared_style,
+    resolve_icon_button_style, resolve_node_style_with_overrides, resolve_with_selected,
+    state_background, state_border, uniform_radius, wrap_explicit_style,
 };
 use crate::drag::{hit_test_drop_target, DragDropEvent};
 use crate::focus;
@@ -47,7 +47,9 @@ use crate::state::{InputLayoutCache, ViewState};
 use crate::text::TypeScale;
 use crate::theme::{Color, ResolvedTheme};
 use crate::view::TrelView;
-use crate::virtual_scroll::VirtualScrollOptions;
+use crate::virtual_scroll::{
+    node_virtual_config, VirtualListState, VirtualRenderStats, VirtualScrollOptions,
+};
 
 /// Borrowed context for stateful node rendering.
 pub(crate) struct RenderCtx<'a> {
@@ -2551,6 +2553,7 @@ fn render_screen(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .flex_col()
         .w_full()
         .flex_1()
+        .min_w(px(0.0))
         .min_h(px(0.0))
         .children(children);
     let element = apply_box_constraints(element, node);
@@ -2739,6 +2742,7 @@ fn render_padding(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
     let spec = layout::scroll_spec(node);
+    let compiled = resolve_declared_style(theme, node);
     let children: Vec<AnyElement> = node
         .children
         .iter()
@@ -2751,15 +2755,19 @@ fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
             .flex()
             .flex_col()
             .w_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
             .overflow_x_scroll();
         if let Some(max_width) = spec.max_width {
-            outer = outer.max_w(px(max_width));
+            if compiled.max_width.is_none() {
+                outer = outer.max_w(px(max_width));
+            }
         }
-        let inner = div()
-            .flex()
-            .flex_row()
-            .gap(px(theme.spacing.sm))
-            .children(children);
+        let gap = compiled
+            .gap
+            .map(definite_length)
+            .unwrap_or_else(|| px(theme.spacing.sm).into());
+        let inner = div().flex().flex_row().gap(gap).children(children);
         let mut outer = outer.child(inner);
         if layout::scrollbar_visible(node) {
             outer = outer.child(
@@ -2770,7 +2778,8 @@ fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
                     .bg(theme.colors.strong.to_gpui()),
             );
         }
-        probeable(apply_box_constraints(outer, node), ctx, &node.id).into_any_element()
+        let outer = apply_style(outer, &compiled);
+        probeable(outer, ctx, &node.id).into_any_element()
     } else {
         let mut outer = div()
             .relative()
@@ -2778,9 +2787,17 @@ fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
             .flex()
             .flex_col()
             .w_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
             .overflow_y_scroll();
         if let Some(max_height) = spec.max_height {
-            outer = outer.max_h(px(max_height));
+            if compiled.max_height.is_none()
+                && compiled.height.is_none()
+                && compiled.flex_1 != Some(true)
+                && !compiled.grow.is_some_and(|grow| grow > 0.0)
+            {
+                outer = outer.max_h(px(max_height));
+            }
         }
         let mut outer = outer.children(children);
         if layout::scrollbar_visible(node) {
@@ -2795,7 +2812,8 @@ fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
                     .bg(theme.colors.strong.to_gpui()),
             );
         }
-        probeable(apply_box_constraints(outer, node), ctx, &node.id).into_any_element()
+        let outer = apply_style(outer, &compiled);
+        probeable(outer, ctx, &node.id).into_any_element()
     }
 }
 
@@ -2832,9 +2850,7 @@ fn render_card_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, theme.radii.lg)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.canvas))
         .hover(move |style| {
             style
                 .bg(hover_bg.to_gpui())
@@ -2981,7 +2997,7 @@ fn render_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let normal = graph.normal();
     let hover = graph.colors(InteractionTarget::Hover);
     let press = graph.colors(InteractionTarget::Press);
-    let bg = background_color(&compiled).unwrap_or(normal.background);
+    let bg = background_fill_or(&compiled, normal.background);
     let fg = foreground_color(&compiled, normal.foreground);
     let border = border_color(&compiled, normal.border);
     let hover_bg = state_background(&compiled, StyleState::Hover).unwrap_or(hover.background);
@@ -3007,7 +3023,7 @@ fn render_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui())
+        .bg(bg)
         .px(px(pad_x))
         .py(px(pad_y))
         .child(apply_text_style(
@@ -3198,7 +3214,7 @@ fn render_icon_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyEleme
     let normal = graph.normal();
     let hover = graph.colors(InteractionTarget::Hover);
     let press = graph.colors(InteractionTarget::Press);
-    let bg = background_color(&compiled).unwrap_or(normal.background);
+    let bg = background_fill_or(&compiled, normal.background);
     let fg = foreground_color(&compiled, normal.foreground);
     let border = border_color(&compiled, normal.border);
     let hover_bg = state_background(&compiled, StyleState::Hover).unwrap_or(hover.background);
@@ -3212,7 +3228,7 @@ fn render_icon_button_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyEleme
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui())
+        .bg(bg)
         .text_color(fg.to_hsla());
     if busy {
         element = element
@@ -3280,11 +3296,14 @@ fn render_checkbox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
     let checked = ctx.state.effective_checked(node);
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
     let checked_style = resolve_with_selected(theme, node, checked);
-    let control_bg = background_color(&checked_style).unwrap_or(if checked {
-        theme.colors.btn_bg
-    } else {
-        theme.colors.canvas
-    });
+    let control_bg = background_fill_or(
+        &checked_style,
+        if checked {
+            theme.colors.btn_bg
+        } else {
+            theme.colors.canvas
+        },
+    );
     let border = border_color(
         &checked_style,
         if checked {
@@ -3302,7 +3321,7 @@ fn render_checkbox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
         .rounded(px(uniform_radius(&checked_style, 4.0)))
         .border(px(border_width(&checked_style, 1.0)))
         .border_color(border.to_hsla())
-        .bg(control_bg.to_gpui())
+        .bg(control_bg)
         .child(if checked {
             icons::icon_element("check", 12.0, check_color.to_hsla())
         } else {
@@ -3387,9 +3406,7 @@ fn render_radio_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .rounded_full()
         .border(px(border_width(&checked_style, 1.0)))
         .border_color(border.to_hsla())
-        .bg(background_color(&checked_style)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui());
+        .bg(background_fill_or(&checked_style, theme.colors.canvas));
     if checked {
         circle = circle.child(div().size(px(8.0)).rounded_full().bg(dot_color.to_gpui()));
     }
@@ -3447,11 +3464,14 @@ fn render_switch_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let checked = ctx.state.effective_checked(node);
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
     let checked_style = resolve_with_selected(theme, node, checked);
-    let track_color = background_color(&checked_style).unwrap_or(if checked {
-        theme.colors.btn_bg
-    } else {
-        theme.colors.strong
-    });
+    let track_color = background_fill_or(
+        &checked_style,
+        if checked {
+            theme.colors.btn_bg
+        } else {
+            theme.colors.strong
+        },
+    );
     let knob_color = foreground_color(
         &checked_style,
         if checked {
@@ -3468,7 +3488,7 @@ fn render_switch_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .h(px(20.0))
         .px(px(2.0))
         .rounded_full()
-        .bg(track_color.to_gpui());
+        .bg(track_color);
     track = if checked {
         track.justify_end()
     } else {
@@ -3529,11 +3549,14 @@ fn render_tag_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let enabled = node.state.enabled;
     let selected = node.state.selected;
     let focused = ctx.state.focused.as_deref() == Some(node.id.as_str());
-    let bg = background_color(&compiled).unwrap_or(if selected {
-        theme.colors.btn_bg
-    } else {
-        theme.colors.subtle
-    });
+    let bg = background_fill_or(
+        &compiled,
+        if selected {
+            theme.colors.btn_bg
+        } else {
+            theme.colors.subtle
+        },
+    );
     let fg = foreground_color(
         &compiled,
         if selected {
@@ -3570,7 +3593,7 @@ fn render_tag_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, 999.0)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui())
+        .bg(bg)
         .px(px(theme.spacing.sm))
         .py(px(2.0));
     if let Some(color) = dot_color {
@@ -3623,8 +3646,363 @@ fn render_tag_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     probeable(stateful, ctx, &node.id).into_any_element()
 }
 
+fn list_measured_row(
+    list_id: &str,
+    index: usize,
+    row: AnyElement,
+    ctx: &mut RenderCtx<'_>,
+) -> AnyElement {
+    let map = ctx.state.virtual_lists.clone();
+    let view_id = ctx.view.entity_id();
+    let list_id = list_id.to_string();
+    let probe = gpui::canvas(
+        move |bounds: Bounds<Pixels>, _window, cx| {
+            let changed = {
+                let mut lists = map.borrow_mut();
+                lists
+                    .get_mut(&list_id)
+                    .map(|state| state.measure_row(index, bounds.size.height.as_f32()))
+                    .unwrap_or(false)
+            };
+            if changed {
+                cx.notify(view_id);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top(px(0.0))
+    .left(px(0.0))
+    .size_full();
+    div()
+        .relative()
+        .w_full()
+        .child(row)
+        .child(probe)
+        .into_any_element()
+}
+
+fn list_virtual_viewport(
+    list_id: &str,
+    item_count: usize,
+    config: crate::virtual_scroll::VirtualNodeConfig,
+    flex_fills: bool,
+    ctx: &mut RenderCtx<'_>,
+    mut render_item: impl FnMut(usize, &mut RenderCtx<'_>) -> Option<AnyElement>,
+) -> (Div, VirtualRenderStats) {
+    let (offset, total_height, stats) = {
+        let mut lists = ctx.state.virtual_lists.borrow_mut();
+        let state = lists
+            .entry(list_id.to_string())
+            .or_insert_with(|| VirtualListState::new(config));
+        state.sync(item_count, config);
+        let viewport = config.viewport_height;
+        let visible = state.model.visible_range(state.offset, viewport, 0);
+        let rendered = state
+            .model
+            .visible_range(state.offset, viewport, config.overscan);
+        let stats = VirtualRenderStats {
+            node_id: list_id.to_string(),
+            total_items: item_count,
+            scroll_offset: state.offset,
+            max_offset: state.model.max_offset(viewport),
+            viewport_height: viewport,
+            visible_range: visible.clone(),
+            rendered_range: rendered.clone(),
+            total_height: state.model.total_height(),
+        };
+        state.last_stats = Some(stats.clone());
+        (state.offset, state.model.total_height(), stats)
+    };
+    let (top_gap, bottom_gap) = {
+        let lists = ctx.state.virtual_lists.borrow();
+        lists
+            .get(list_id)
+            .map(|state| {
+                let start = state.model.offset_of(stats.rendered_range.start);
+                let end = state.model.offset_of(stats.rendered_range.end);
+                (start, (total_height - end).max(0.0))
+            })
+            .unwrap_or((0.0, total_height))
+    };
+    let scroll_view = ctx.view.clone();
+    let scroll_id = list_id.to_string();
+    let mut viewport = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .overflow_hidden()
+        .on_scroll(move |event, window, cx| {
+            let delta_y = match event.delta {
+                gpui::ScrollDelta::Pixels(point) => point.y.as_f32(),
+                gpui::ScrollDelta::Lines(point) => point.y * 24.0,
+            };
+            scroll_view.update(cx, |view, cx| {
+                view.scroll_node_by(&scroll_id, delta_y, window, cx);
+            });
+            cx.stop_propagation();
+        });
+    if flex_fills {
+        viewport = viewport.flex_1().min_h(px(0.0));
+        let map = ctx.state.anchor_bounds.clone();
+        let view_id = ctx.view.entity_id();
+        let key = format!("{list_id}\u{1}viewport");
+        let bounds_probe = gpui::canvas(
+            move |bounds: Bounds<Pixels>, _window, cx| {
+                let changed = {
+                    let mut bounds_map = map.borrow_mut();
+                    match bounds_map.get(&key) {
+                        Some(previous) if *previous == bounds => false,
+                        _ => {
+                            bounds_map.insert(key.clone(), bounds);
+                            true
+                        }
+                    }
+                };
+                if changed {
+                    cx.notify(view_id);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .size_full();
+        viewport = viewport.child(bounds_probe);
+    } else {
+        viewport = viewport.h(px(config.viewport_height));
+    }
+    // Lay the windowed rows out in absolute model coordinates inside a
+    // content strip translated by the current scroll offset. Previously the
+    // top spacer used `offset_of(start)` without subtracting `state.offset`,
+    // which pushed every rendered row far below the viewport after scrolling.
+    let mut content = div()
+        .absolute()
+        .top(px(-offset))
+        .left(px(0.0))
+        .flex()
+        .flex_col()
+        .w_full();
+    if top_gap > 0.0 {
+        content = content.child(div().h(px(top_gap)).flex_shrink_0());
+    }
+    for index in stats.rendered_range.clone() {
+        if let Some(row) = render_item(index, ctx) {
+            content = content.child(list_measured_row(list_id, index, row, ctx));
+        }
+    }
+    if bottom_gap > 0.0 {
+        content = content.child(div().h(px(bottom_gap)).flex_shrink_0());
+    }
+    viewport = viewport.child(content);
+    (viewport, stats)
+}
+
+fn find_parent<'a>(root: &'a Node, target: &str) -> Option<&'a Node> {
+    for child in &root.children {
+        if child.id == target {
+            return Some(root);
+        }
+        if let Some(parent) = find_parent(child, target) {
+            return Some(parent);
+        }
+    }
+    None
+}
+
+fn resolved_dimension_px(dimension: trel_theme::ResolvedDimension) -> f32 {
+    match dimension {
+        trel_theme::ResolvedDimension::Px(value) => value.max(0.0),
+        trel_theme::ResolvedDimension::Percent(_) => 0.0,
+    }
+}
+
+fn compiled_vertical_border(compiled: &trel_theme::CompiledStyle) -> f32 {
+    let Some(border) = compiled.border.as_ref() else {
+        return 0.0;
+    };
+    let width = border.width.unwrap_or(0.0).max(0.0);
+    let sides = border.sides.unwrap_or_else(trel_core::BorderSides::all);
+    width * (f32::from(sides.top) + f32::from(sides.bottom))
+}
+
+fn compiled_vertical_inset(compiled: &trel_theme::CompiledStyle) -> f32 {
+    let mut inset = compiled_vertical_border(compiled);
+    if let Some(padding) = compiled.padding.as_ref() {
+        inset += padding.top.map(resolved_dimension_px).unwrap_or(0.0);
+        inset += padding.bottom.map(resolved_dimension_px).unwrap_or(0.0);
+    }
+    inset.max(0.0)
+}
+
+/// Vertical padding + border consumed by a container's box model. GPUI
+/// resolves percentage sizes against the parent's content box, not its outer
+/// bounds; this is the first-frame estimate before the list's own measured
+/// bounds converge the viewport height.
+fn parent_vertical_inset(parent: &Node, theme: &ResolvedTheme) -> f32 {
+    let compiled = resolve_node_style_with_overrides(
+        theme,
+        parent,
+        layout::description_style_overrides(parent).as_ref(),
+    );
+    compiled_vertical_inset(&compiled)
+}
+
+/// Applies an explicit `NodeStyle` height / max-height and any measured
+/// flex-fill viewport bounds to a list's virtual scroll config.
+pub(crate) fn apply_list_virtual_viewport(
+    node: &Node,
+    compiled: &trel_theme::CompiledStyle,
+    config: &mut crate::virtual_scroll::VirtualNodeConfig,
+    flex_fills: bool,
+    ctx: &RenderCtx<'_>,
+) {
+    // Percentage dimensions resolve against the measured parent container
+    // (falling back to the window root bounds from the previous frame).
+    let percent_base = || -> Option<f32> {
+        let bounds = ctx.state.anchor_bounds.borrow();
+        if let Some(parent) = find_parent(ctx.root, &node.id) {
+            if let Some(bounds) = bounds.get(&parent.id) {
+                return Some(
+                    (bounds.size.height.as_f32() - parent_vertical_inset(parent, ctx.theme))
+                        .max(0.0),
+                );
+            }
+        }
+        bounds
+            .get(&ctx.root.id)
+            .map(|root| root.size.height.as_f32())
+    };
+    let resolve_dimension =
+        |dimension: Option<trel_theme::ResolvedDimension>, base: &mut Option<f32>| -> Option<f32> {
+            match dimension {
+                Some(trel_theme::ResolvedDimension::Px(value)) if value > 0.0 => Some(value),
+                Some(trel_theme::ResolvedDimension::Percent(percent)) if percent > 0.0 => {
+                    if base.is_none() {
+                        *base = percent_base();
+                    }
+                    base.map(|height| height * percent / 100.0)
+                }
+                _ => None,
+            }
+        };
+    let mut base = None;
+    let explicit_height = resolve_dimension(compiled.height, &mut base);
+    let explicit_max = resolve_dimension(compiled.max_height, &mut base);
+    if let Some(height) = match (explicit_height, explicit_max) {
+        (Some(height), Some(max)) => Some(height.min(max)),
+        (Some(height), None) => Some(height),
+        (None, Some(max)) => Some(max),
+        (None, None) => None,
+    } {
+        config.viewport_height = height.max(1.0);
+    }
+    if flex_fills {
+        let key = format!("{}\u{1}viewport", node.id);
+        if let Some(bounds) = ctx.state.anchor_bounds.borrow().get(&key) {
+            let measured = bounds.size.height.as_f32();
+            if measured > 1.0 {
+                config.viewport_height = match explicit_max {
+                    Some(cap) => measured.min(cap).max(1.0),
+                    None => measured,
+                };
+            }
+        }
+    } else if let Some(bounds) = ctx.state.anchor_bounds.borrow().get(&node.id) {
+        // The rendered outer box already reflects percentage/pixel height and
+        // max-height (including parent padding/border content-box resolution);
+        // subtract the list's own inset to get the inner viewport height.
+        let measured = (bounds.size.height.as_f32() - compiled_vertical_inset(compiled)).max(0.0);
+        if measured > 1.0 {
+            let capped = explicit_max
+                .map(|cap| measured.min(cap))
+                .unwrap_or(measured);
+            config.viewport_height = capped.max(1.0);
+        }
+    }
+}
+
 fn render_list_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
-    super::stateful_extra::render_list_stateful(node, ctx)
+    // Keep the older shared list helper referenced while this path owns the
+    // CompiledStyle-aware list layout (avoids dead-code drift for that module).
+    let _ = super::stateful_extra::render_list_stateful;
+    let theme = ctx.theme;
+    let compiled = resolve_declared_style(theme, node);
+    let tokens = node.compile_props();
+    let desc_max_height = tokens
+        .u32("max-h")
+        .map(|value| value.clamp(32, 4096) as f32);
+    let flex_fills = compiled.flex_1 == Some(true)
+        || compiled.grow.is_some_and(|grow| grow > 0.0)
+        || compiled.height.is_some();
+    let mut config = node_virtual_config(
+        node,
+        ctx.virtual_scroll,
+        ctx.virtual_scroll.default_viewport_height,
+    );
+    apply_list_virtual_viewport(node, &compiled, &mut config, flex_fills, ctx);
+    if config.should_virtualize(node.children.len()) {
+        let children: Vec<Node> = node.children.clone();
+        let (viewport, _stats) = list_virtual_viewport(
+            &node.id,
+            children.len(),
+            config,
+            flex_fills,
+            ctx,
+            |index, ctx| {
+                children
+                    .get(index)
+                    .map(|child| render_node_stateful(child, ctx))
+            },
+        );
+        let mut outer = div()
+            .id(node.id.clone())
+            .relative()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0));
+        if !flex_fills {
+            if let Some(max_height) = desc_max_height {
+                if compiled.max_height.is_none() && compiled.height.is_none() {
+                    outer = outer.max_h(px(max_height)).overflow_hidden();
+                }
+            }
+        }
+        let outer = outer.child(viewport);
+        let outer = apply_style(outer, &compiled);
+        return probeable(outer, ctx, &node.id).into_any_element();
+    }
+    let children: Vec<AnyElement> = node
+        .children
+        .iter()
+        .map(|child| render_node_stateful(child, ctx))
+        .collect();
+    let mut list = div()
+        .id(node.id.clone())
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0));
+    if let Some(max_height) = desc_max_height {
+        if compiled.max_height.is_none() && !flex_fills {
+            list = list.max_h(px(max_height));
+        }
+    }
+    if desc_max_height.is_some()
+        || flex_fills
+        || compiled.max_height.is_some()
+        || matches!(compiled.overflow, Some(Overflow::Scroll | Overflow::Auto))
+    {
+        list = list.overflow_y_scroll();
+    }
+    let list = apply_style(list.children(children), &compiled);
+    probeable(list, ctx, &node.id).into_any_element()
 }
 
 fn render_list_item_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -3638,11 +4016,14 @@ fn render_list_item_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement
         || (ctx.state.drag.is_dragging() && ctx.state.drag.target_id() == Some(node.id.as_str()));
     let source_active = node.state.dragging
         || (ctx.state.drag.is_active() && ctx.state.drag.source_id() == Some(node.id.as_str()));
-    let background = background_color(&compiled).unwrap_or(if selected || drop_active {
-        theme.colors.accent_soft
-    } else {
-        Color::TRANSPARENT
-    });
+    let background = background_fill_or(
+        &compiled,
+        if selected || drop_active {
+            theme.colors.accent_soft
+        } else {
+            Color::TRANSPARENT
+        },
+    );
     let border = if drop_active {
         theme.colors.accent_dot
     } else {
@@ -3660,7 +4041,7 @@ fn render_list_item_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border_b(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(background.to_gpui());
+        .bg(background);
     if source_active && compiled.opacity.is_none() {
         item = item.opacity(0.6);
     }
@@ -3809,9 +4190,16 @@ fn render_combobox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
         .or_else(|| node.value.clone())
         .unwrap_or_default();
     let combo_options = super::more::combobox_options(node);
-    let mut column = div().flex().flex_col().gap(px(theme.spacing.xs)).w_full();
-    if let Some(header) = field_header(node, theme, &options) {
-        column = column.child(header);
+    let compiled = theme.resolve_style(node);
+    let compact = node.variant.as_deref() == Some("compact");
+    let mut column = div().flex().flex_col().gap(px(theme.spacing.xs));
+    if compiled.width.is_none() {
+        column = column.w_full();
+    }
+    if !compact {
+        if let Some(header) = field_header(node, theme, &options) {
+            column = column.child(header);
+        }
     }
     let border = if invalid || focused {
         theme.colors.ink
@@ -3825,7 +4213,6 @@ fn render_combobox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
         .justify_between()
         .gap(px(theme.spacing.sm))
         .w_full()
-        .min_h(px(34.0))
         .px(px(10.0))
         .py(px(6.0))
         .rounded(px(theme.radii.md))
@@ -3835,6 +4222,7 @@ fn render_combobox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
         .child(styled_text(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .truncate()
                 .child(SharedString::from(value.clone())),
             theme,
@@ -3846,6 +4234,7 @@ fn render_combobox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
             14.0,
             theme.colors.ink_muted.to_hsla(),
         ));
+    let trigger = apply_style(trigger, &compiled);
     let mut stateful = trigger.id(node.id.clone());
     if enabled {
         let handle = ctx.state.focus_handle(&node.id, ctx.cx);
@@ -3867,69 +4256,71 @@ fn render_combobox_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
     }
     let stateful = probeable(stateful, ctx, &node.id);
     column = column.child(stateful);
-    // Options parsed from `Options: a, b, c` or children labels; selecting an
-    // option stores a local preview and reports value/action callbacks.
-    if !combo_options.is_empty() {
-        let mut opts = div().flex().flex_col().gap(px(2.0)).w_full();
-        for option in &combo_options {
-            let selected = *option == value;
-            let mut row = div()
-                .id(format!("{}::option::{option}", node.id))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .px(px(theme.spacing.sm))
-                .py(px(4.0))
-                .rounded(px(theme.radii.sm))
-                .bg(if selected {
-                    theme.colors.accent_soft.to_gpui()
-                } else {
-                    Color::TRANSPARENT.to_gpui()
-                })
-                .hover(|style| style.bg(theme.colors.hover.to_gpui()))
-                .child(styled_text(
-                    div().child(SharedString::from(option.clone())),
-                    theme,
-                    TypeScale::Small,
-                    if selected {
-                        theme.colors.ink
+    if !compact {
+        // Options parsed from `Options: a, b, c` or children labels; selecting an
+        // option stores a local preview and reports value/action callbacks.
+        if !combo_options.is_empty() {
+            let mut opts = div().flex().flex_col().gap(px(2.0)).w_full();
+            for option in &combo_options {
+                let selected = *option == value;
+                let mut row = div()
+                    .id(format!("{}::option::{option}", node.id))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(theme.spacing.sm))
+                    .py(px(4.0))
+                    .rounded(px(theme.radii.sm))
+                    .bg(if selected {
+                        theme.colors.accent_soft.to_gpui()
                     } else {
-                        theme.colors.ink_secondary
-                    },
-                ));
-            if selected {
-                row = row.child(icons::icon_element(
-                    "check",
-                    12.0,
-                    theme.colors.accent_dot.to_hsla(),
-                ));
-            }
-            if enabled {
-                let option_view = ctx.view.clone();
-                let option_node = node.id.clone();
-                let option_text = option.clone();
-                row = row.cursor_pointer().on_click(move |_, _, cx| {
-                    let node_id = option_node.clone();
-                    let value = option_text.clone();
-                    option_view.update(cx, |view, cx| {
-                        view.select_combobox_option(&node_id, value, cx);
+                        Color::TRANSPARENT.to_gpui()
+                    })
+                    .hover(|style| style.bg(theme.colors.hover.to_gpui()))
+                    .child(styled_text(
+                        div().child(SharedString::from(option.clone())),
+                        theme,
+                        TypeScale::Small,
+                        if selected {
+                            theme.colors.ink
+                        } else {
+                            theme.colors.ink_secondary
+                        },
+                    ));
+                if selected {
+                    row = row.child(icons::icon_element(
+                        "check",
+                        12.0,
+                        theme.colors.accent_dot.to_hsla(),
+                    ));
+                }
+                if enabled {
+                    let option_view = ctx.view.clone();
+                    let option_node = node.id.clone();
+                    let option_text = option.clone();
+                    row = row.cursor_pointer().on_click(move |_, _, cx| {
+                        let node_id = option_node.clone();
+                        let value = option_text.clone();
+                        option_view.update(cx, |view, cx| {
+                            view.select_combobox_option(&node_id, value, cx);
+                        });
                     });
-                });
+                }
+                opts = opts.child(row);
             }
-            opts = opts.child(row);
+            column = column.child(opts);
+        } else if !node.children.is_empty() {
+            let children: Vec<AnyElement> = node
+                .children
+                .iter()
+                .map(|child| render_node_stateful(child, ctx))
+                .collect();
+            column = column.child(div().flex().flex_col().gap(px(2.0)).children(children));
         }
-        column = column.child(opts);
-    } else if !node.children.is_empty() {
-        let children: Vec<AnyElement> = node
-            .children
-            .iter()
-            .map(|child| render_node_stateful(child, ctx))
-            .collect();
-        column = column.child(div().flex().flex_col().gap(px(2.0)).children(children));
-    }
-    if let Some(error) = field_error(theme, node) {
-        column = column.child(error);
+        if let Some(error) = field_error(theme, node) {
+            column = column.child(error);
+        }
     }
     column.into_any_element()
 }
@@ -4096,11 +4487,14 @@ fn render_tab_stateful(node: &Node, ctx: &mut RenderCtx<'_>, roving_stop: bool) 
     } else {
         theme.colors.ink_secondary
     };
-    let tab_bg = background_color(&compiled).unwrap_or(if selected {
-        theme.colors.canvas
-    } else {
-        Color::TRANSPARENT
-    });
+    let tab_bg = background_fill_or(
+        &compiled,
+        if selected {
+            theme.colors.canvas
+        } else {
+            Color::TRANSPARENT
+        },
+    );
     let tab_border = border_color(
         &compiled,
         if selected {
@@ -4119,7 +4513,7 @@ fn render_tab_stateful(node: &Node, ctx: &mut RenderCtx<'_>, roving_stop: bool) 
         .py(px(6.0))
         .border_b(px(border_width(&compiled, 1.0)))
         .border_color(tab_border.to_hsla())
-        .bg(tab_bg.to_gpui())
+        .bg(tab_bg)
         .child(apply_text_style(
             styled_text(
                 div().child(SharedString::from(node.label.clone())),
@@ -4229,7 +4623,7 @@ fn render_text_input_readonly(
         value
     };
     let border = border_color(&compiled, theme.colors.hairline);
-    let bg = background_color(&compiled).unwrap_or(theme.colors.canvas);
+    let bg = background_fill_or(&compiled, theme.colors.canvas);
     let fg = foreground_color(&compiled, theme.colors.ink);
     let mut input = div()
         .flex()
@@ -4243,7 +4637,7 @@ fn render_text_input_readonly(
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui());
+        .bg(bg);
     if let Some(prefix) = &options.prefix {
         input = input.child(styled_text(
             div().child(SharedString::from(prefix.clone())),
@@ -4337,7 +4731,7 @@ fn render_textarea_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
         }
         let compiled = theme.resolve_style(node);
         let border = border_color(&compiled, theme.colors.hairline);
-        let bg = background_color(&compiled).unwrap_or(theme.colors.canvas);
+        let bg = background_fill_or(&compiled, theme.colors.canvas);
         let content = if value.is_empty() {
             options.hint.clone()
         } else {
@@ -4353,7 +4747,7 @@ fn render_textarea_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement 
             .rounded(px(uniform_radius(&compiled, theme.radii.md)))
             .border(px(border_width(&compiled, 1.0)))
             .border_color(border.to_hsla())
-            .bg(bg.to_gpui())
+            .bg(bg)
             .child(styled_text(
                 div()
                     .w_full()
@@ -4599,9 +4993,7 @@ pub(crate) fn editor_surface(
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui());
+        .bg(background_fill_or(&compiled, theme.colors.canvas));
     if multiline {
         box_el = box_el.items_start();
     } else {
@@ -4873,9 +5265,7 @@ fn modal_panel_base(node: &Node, theme: &ResolvedTheme, width: f32) -> Div {
         .rounded(px(uniform_radius(&compiled, theme.radii.lg)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border_color(&compiled, theme.colors.hairline).to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.canvas))
         .p(px(theme.spacing.lg))
         .shadow(theme.shadows.dialog.to_gpui());
     apply_style(panel, &compiled)
@@ -4948,9 +5338,7 @@ fn render_drawer_panel(node: &Node, ctx: &mut RenderCtx<'_>) -> Div {
         .rounded(px(uniform_radius(&compiled, theme.radii.lg)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border_color(&compiled, theme.colors.hairline).to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.canvas))
         .p(px(theme.spacing.lg))
         .shadow(theme.shadows.drawer.to_gpui())
         .child(dialog_title(node, theme, "Drawer"));
@@ -4984,9 +5372,7 @@ fn render_bottom_sheet_panel(node: &Node, ctx: &mut RenderCtx<'_>) -> Div {
         .rounded(px(uniform_radius(&compiled, theme.radii.lg)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border_color(&compiled, theme.colors.hairline).to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.canvas))
         .p(px(theme.spacing.lg))
         .shadow(theme.shadows.sheet.to_gpui())
         .child(dialog_title(node, theme, "Sheet"));
@@ -5123,7 +5509,7 @@ fn render_palette_panel(node: &Node, ctx: &mut RenderCtx<'_>) -> Div {
             }
         }
     }
-    div()
+    let panel = div()
         .flex()
         .flex_col()
         .gap(px(theme.spacing.sm))
@@ -5145,7 +5531,9 @@ fn render_palette_panel(node: &Node, ctx: &mut RenderCtx<'_>) -> Div {
                 .gap(px(2.0))
                 .overflow_y_scroll()
                 .child(list),
-        )
+        );
+    let compiled = theme.resolve_style(node);
+    apply_style(panel, &compiled)
 }
 
 fn render_popup_layer(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -5267,7 +5655,8 @@ fn render_menu_panel(node: &Node, ctx: &mut RenderCtx<'_>, context: bool) -> Div
         let children = render_menu_children(&child_refs, ctx, context, 0);
         menu = menu.child(div().flex().flex_col().gap(px(2.0)).children(children));
     }
-    menu
+    let compiled = theme.resolve_style(node);
+    apply_style(menu, &compiled)
 }
 
 fn render_menu_children(
@@ -5519,9 +5908,7 @@ fn render_popover_panel(node: &Node, ctx: &mut RenderCtx<'_>, hover: bool) -> An
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border_color(&compiled, theme.colors.hairline).to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.canvas))
         .p(px(theme.spacing.md))
         .shadow(if hover {
             theme.shadows.tooltip.to_gpui()
@@ -5657,8 +6044,9 @@ fn render_toast_card(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
                 .children(children),
         );
     }
-    let mut stateful = card.id(node.id.clone());
-    if !node.state.enabled {
+    let compiled = theme.resolve_style(node);
+    let mut stateful = apply_style(card, &compiled).id(node.id.clone());
+    if !node.state.enabled && compiled.opacity.is_none() {
         stateful = stateful.opacity(0.55);
     } else {
         stateful = emit_click_listener(stateful, ctx, node, &[Action::Click]);

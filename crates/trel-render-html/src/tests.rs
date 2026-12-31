@@ -3,11 +3,11 @@ use crate::{
     RenderOptions,
 };
 use trel_core::{
-    validate_tree_props, Action, BadgeBuilder, ButtonBuilder, CellBuilder, CheckboxBuilder,
-    ColumnHeaderBuilder, ComboboxBuilder, DialogBuilder, GridBuilder, IconButtonBuilder,
-    MultiSelectBuilder, Node, NodeState, Origin, PaddingBuilder, Role, RowBuilder, SemanticTree,
-    SortDirection, StackBuilder, SwitchBuilder, TableBuilder, TextInputBuilder, TextareaBuilder,
-    ToastBuilder,
+    validate_tree_props, Action, Background, BadgeBuilder, ButtonBuilder, CellBuilder,
+    CheckboxBuilder, ColorRef, ColumnHeaderBuilder, ComboboxBuilder, DialogBuilder, GradientStop,
+    GridBuilder, IconButtonBuilder, MultiSelectBuilder, Node, NodeState, NodeStyle, Origin,
+    PaddingBuilder, Role, RowBuilder, SemanticTree, SortDirection, StackBuilder, SwitchBuilder,
+    TableBuilder, TextInputBuilder, TextareaBuilder, ToastBuilder,
 };
 
 fn node(id: &str, role: Role, label: &str) -> Node {
@@ -2296,6 +2296,123 @@ fn node_style_renders_inline_css_for_background_radius_padding_and_foreground() 
     let html = render_document(&tree, &RenderOptions::default());
     assert!(html
         .contains(r#"style="background:#123456;color:#FEDCBA;border-radius:12px;padding:16px;"#));
+}
+
+#[test]
+fn positioned_offsets_render_absolute_css_and_alignment_still_works() {
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo").child(
+            node("screen", Role::Screen, "Demo").child(
+                node("stack", Role::Stack, "Stack")
+                    .description("top-left")
+                    .child(
+                        node("pos", Role::Positioned, "Badge")
+                            .description("top=20 left=30 top-left")
+                            .child(node("pos/text", Role::Text, "Badge")),
+                    )
+                    .child(
+                        node("edge", Role::Positioned, "Corner")
+                            .description("bottom=10 right=15")
+                            .child(node("edge/text", Role::Text, "Corner")),
+                    )
+                    .child(
+                        node("aligned", Role::Positioned, "Aligned").description("bottom-right"),
+                    ),
+            ),
+        ),
+    );
+    assert!(
+        validate_tree_props(&tree).is_empty(),
+        "{:#?}",
+        validate_tree_props(&tree)
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains(
+        r#"<div class="trel-positioned" style="position:absolute;top:20px;left:30px;align-self:start;justify-self:start;" data-node="pos">"#
+    ));
+    assert!(html.contains(
+        r#"<div class="trel-positioned" style="position:absolute;right:15px;bottom:10px;align-self:start;justify-self:start;" data-node="edge">"#
+    ));
+    assert!(html.contains(
+        r#"<div class="trel-positioned" style="align-self:end;justify-self:end;" data-node="aligned">"#
+    ));
+
+    // Tolerant offset parsing matches the native parser and strict schema:
+    // `px` suffixes, percentages, negative values and x/y aliases all validate.
+    let tolerant = SemanticTree::new(node("app", Role::Window, "Demo").child(
+        node("screen", Role::Screen, "Demo").children(vec![
+            node("offset", Role::Positioned, "Offset").description("top=8px right=10%"),
+            node("aliases", Role::Positioned, "Aliases").description("x=12px y=-4"),
+        ]),
+    ));
+    let issues = trel_core::validate_tree_props(&tolerant);
+    assert!(issues.is_empty(), "{issues:#?}");
+    let html = render_document(&tolerant, &RenderOptions::default());
+    assert!(html.contains("position:absolute;top:8px;right:10%;"));
+    assert!(html.contains("position:absolute;top:-4px;left:12px;"));
+}
+
+#[test]
+fn z_index_renders_inline_css() {
+    let stacked = node("overlay", Role::Stack, "Overlay").style(NodeStyle::new().z_index(25));
+    let below = node("underlay", Role::Stack, "Underlay").style(NodeStyle::new().z_index(-5));
+    let tree = SemanticTree::new(
+        node("app", Role::Window, "Demo")
+            .child(node("screen", Role::Screen, "Demo").children(vec![stacked, below])),
+    );
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(html.contains(r#"data-node="overlay">"#));
+    assert!(html.contains("z-index:25;"));
+    assert!(html.contains("z-index:-5;"));
+    assert!(!html.contains("z-index:0;"));
+}
+
+#[test]
+fn linear_gradient_angle_uses_css_convention_and_preserves_stops() {
+    let cases = [
+        (0.0_f32, 90.0_f32),
+        (90.0, 180.0),
+        (180.0, 270.0),
+        (270.0, 0.0),
+        (-90.0, 0.0),
+        (360.0, 90.0),
+        (-450.0, 0.0),
+        (450.0, 180.0),
+    ];
+    for (core_angle, css_angle) in cases {
+        let gradient = node("gradient", Role::Row, "Gradient").style(NodeStyle {
+            background: Some(Background::LinearGradient {
+                angle: core_angle,
+                stops: vec![
+                    GradientStop {
+                        color: ColorRef::hex("#112233"),
+                        position: 0.0,
+                    },
+                    GradientStop {
+                        color: ColorRef::hex("#445566"),
+                        position: 35.5,
+                    },
+                    GradientStop {
+                        color: ColorRef::hex("#778899"),
+                        position: 100.0,
+                    },
+                ],
+            }),
+            ..NodeStyle::new()
+        });
+        let tree = SemanticTree::new(
+            node("app", Role::Window, "Demo")
+                .child(node("screen", Role::Screen, "Demo").child(gradient)),
+        );
+        let html = render_document(&tree, &RenderOptions::default());
+        assert!(
+            html.contains(&format!(
+                "linear-gradient({}deg, #112233 0%, #445566 35.5%, #778899 100%)",
+                crate::util::fmt_num(f64::from(css_angle))
+            )),
+            "core {core_angle} should serialize as CSS {css_angle}: missing gradient"
+        );
+    }
 }
 
 #[test]

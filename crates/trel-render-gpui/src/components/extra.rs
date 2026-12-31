@@ -7,8 +7,8 @@ use crate::components::render::{
     preferred_action, render_children, render_node, styled_text, ActionEvent, RenderContext,
 };
 use crate::components::style::{
-    apply_style, apply_text_style, background_color, border_color, border_width, foreground_color,
-    uniform_radius,
+    apply_style, apply_text_style, background_fill, background_fill_or, border_color, border_width,
+    foreground_color, uniform_radius,
 };
 use crate::icons;
 use crate::layout;
@@ -287,9 +287,9 @@ pub(crate) fn render_column_header(node: &Node, ctx: &RenderContext<'_>) -> AnyE
         );
     }
     let cell = apply_style(cell, &compiled);
-    let stateful = cell.id(node.id.clone()).bg(background_color(&compiled)
-        .unwrap_or(theme.colors.subtle)
-        .to_gpui());
+    let stateful = cell
+        .id(node.id.clone())
+        .bg(background_fill_or(&compiled, theme.colors.subtle));
     let stateful = attach_click_any(stateful, node, ctx, &[Action::Click, Action::Select]);
     stateful.into_any_element()
 }
@@ -344,8 +344,8 @@ pub(crate) fn render_cell(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .py(px(6.0))
         .border_b(px(border_width(&compiled, 1.0)))
         .border_color(border_color(&compiled, theme.colors.hairline).to_hsla());
-    if let Some(bg) = background_color(&compiled) {
-        cell = cell.bg(bg.to_gpui());
+    if let Some(fill) = background_fill(&compiled) {
+        cell = cell.bg(fill);
     } else if node.state.selected {
         cell = cell.bg(theme.colors.accent_soft.to_gpui());
     }
@@ -424,9 +424,7 @@ pub(crate) fn render_table(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border_color(&compiled, theme.colors.hairline).to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.canvas))
         .overflow_hidden();
     if !headers.is_empty() {
         let header_nodes: Vec<AnyElement> = headers

@@ -556,6 +556,9 @@ pub struct NodeStyle {
     pub overflow: Option<Overflow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<Cursor>,
+    /// Stacking order (`z-index`); higher values paint on top. Range `-1000..=1000`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z_index: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -692,6 +695,11 @@ impl NodeStyle {
         self
     }
 
+    pub fn z_index(mut self, z_index: i32) -> Self {
+        self.z_index = Some(z_index);
+        self
+    }
+
     pub fn text(mut self, text: TextStyle) -> Self {
         self.text = Some(text);
         self
@@ -786,6 +794,9 @@ impl NodeStyle {
         }
         if overlay.cursor.is_some() {
             self.cursor = overlay.cursor;
+        }
+        if overlay.z_index.is_some() {
+            self.z_index = overlay.z_index;
         }
         if let Some(text) = &overlay.text {
             self.text = Some(merge_text(self.text.take(), text));
@@ -1006,6 +1017,16 @@ impl NodeStyle {
                     key("opacity"),
                     opacity.to_string(),
                     "a finite value in 0..=1",
+                ));
+            }
+        }
+        if let Some(z_index) = self.z_index {
+            if !(-1000..=1000).contains(&z_index) {
+                out.push(style_range(
+                    role,
+                    key("z_index"),
+                    z_index.to_string(),
+                    "an integer in -1000..=1000",
                 ));
             }
         }
@@ -1641,6 +1662,40 @@ mod tests {
         assert!(diagnostics
             .iter()
             .any(|d| d.code() == "style/invalid-value"));
+    }
+
+    #[test]
+    fn z_index_round_trips_merges_and_validates() {
+        let base = NodeStyle::new().z_index(2);
+        let overlay = NodeStyle::new().z_index(-5);
+        let merged = base.layered(&overlay);
+        assert_eq!(merged.z_index, Some(-5));
+        let kept = base.layered(&NodeStyle::new().opacity(0.5));
+        assert_eq!(kept.z_index, Some(2));
+
+        let json = serde_json::to_string(&base).unwrap();
+        assert_eq!(json, r#"{"z_index":2}"#);
+        let back: NodeStyle = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.z_index, Some(2));
+        assert_eq!(NodeStyle::new().z_index(0).z_index, Some(0));
+
+        assert!(NodeStyle::new()
+            .z_index(-1000)
+            .validate(Role::Stack, None)
+            .is_empty());
+        assert!(NodeStyle::new()
+            .z_index(1000)
+            .validate(Role::Stack, None)
+            .is_empty());
+        for value in [-1001, 1001] {
+            let diagnostics = NodeStyle::new().z_index(value).validate(Role::Stack, None);
+            assert_eq!(diagnostics.len(), 1, "z_index={value}");
+            assert_eq!(diagnostics[0].code(), "style/out-of-range");
+            assert!(matches!(
+                &diagnostics[0].kind,
+                PropDiagnosticKind::StyleOutOfRange { key, .. } if key == "z_index"
+            ));
+        }
     }
 
     #[test]

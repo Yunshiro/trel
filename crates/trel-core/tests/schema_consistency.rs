@@ -160,7 +160,7 @@ fn all_94_role_schemas_are_complete_and_stable() {
                         prop.key
                     );
                 }
-                ValueConstraint::Text | ValueConstraint::YearMonth => {}
+                ValueConstraint::Text | ValueConstraint::YearMonth | ValueConstraint::Offset => {}
             }
             assert!(!prop.constraint.describe().is_empty());
         }
@@ -312,6 +312,29 @@ fn every_schema_constraint_accepts_and_rejects_boundaries() {
                         "abcd-ef",
                         "2026-06-01",
                     ] {
+                        let diagnostics = codes(value);
+                        assert_eq!(
+                            diagnostics.first().map(String::as_str),
+                            Some("props/invalid-value"),
+                            "{role:?} {} `{value}`",
+                            prop.key
+                        );
+                    }
+                }
+                ValueConstraint::Offset => {
+                    for value in ["0", "20", "-10", "8px", "10%", "-8192", "8192"] {
+                        assert!(codes(value).is_empty(), "{role:?} {} `{value}`", prop.key);
+                    }
+                    for value in ["9000", "-9000", "101%", "-1%"] {
+                        let diagnostics = codes(value);
+                        assert_eq!(
+                            diagnostics.first().map(String::as_str),
+                            Some("props/out-of-range"),
+                            "{role:?} {} `{value}`",
+                            prop.key
+                        );
+                    }
+                    for value in ["", "abc", "1em", "NaN"] {
                         let diagnostics = codes(value);
                         assert_eq!(
                             diagnostics.first().map(String::as_str),

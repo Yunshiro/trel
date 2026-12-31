@@ -6,7 +6,7 @@
 //! fallbacks (`Noto Sans SC`, plus `Microsoft YaHei` on Windows) so mixed
 //! Latin/CJK labels render with real glyphs on native GPUI backends.
 
-use gpui::{Font, FontFallbacks, FontWeight, SharedString};
+use gpui::{Font, FontFallbacks, FontStyle, FontWeight, SharedString};
 
 use crate::theme::{Color, ResolvedTheme};
 
@@ -65,6 +65,28 @@ pub fn is_generic_family(name: &str) -> bool {
     )
 }
 
+/// Platform aliases that mean "the OS UI font" rather than a literal family.
+fn is_system_ui_alias(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "-apple-system" | "blinkmacsystemfont" | "system-ui" | "ui-sans-serif"
+    )
+}
+
+fn normalize_family(raw: &str) -> Option<String> {
+    let name = raw.trim().trim_matches(|c| c == '\'' || c == '"').trim();
+    if name.is_empty() {
+        return None;
+    }
+    if is_system_ui_alias(name) {
+        return Some(SYSTEM_UI_FONT.to_string());
+    }
+    if is_generic_family(name) {
+        return None;
+    }
+    Some(name.to_string())
+}
+
 /// Resolved font family list: a primary GPUI family plus fallback families.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontStack {
@@ -79,14 +101,9 @@ impl FontStack {
     pub fn parse(css: &str) -> Self {
         let mut concrete: Vec<String> = Vec::new();
         for raw in css.split(',') {
-            let name = raw
-                .trim()
-                .trim_matches(|c| c == '\'' || c == '"')
-                .trim()
-                .to_string();
-            if name.is_empty() || is_generic_family(&name) {
+            let Some(name) = normalize_family(raw) else {
                 continue;
-            }
+            };
             if !concrete
                 .iter()
                 .any(|existing| existing.eq_ignore_ascii_case(&name))
@@ -111,14 +128,20 @@ impl FontStack {
         Self { primary, fallbacks }
     }
 
-    /// Builds a GPUI [`Font`] for this stack at the given CSS weight.
+    /// Builds a GPUI [`Font`] for this stack at the given CSS weight and
+    /// upright/normal style.
     pub fn font(&self, weight: u16) -> Font {
+        self.font_with_style(weight, FontStyle::Normal)
+    }
+
+    /// Builds a GPUI [`Font`] for this stack at the given CSS weight and style.
+    pub fn font_with_style(&self, weight: u16, style: FontStyle) -> Font {
         Font {
             family: SharedString::from(self.primary.clone()),
             features: Default::default(),
             fallbacks: Some(FontFallbacks::from_fonts(self.fallbacks.clone())),
             weight: FontWeight(weight as f32),
-            style: Default::default(),
+            style,
         }
     }
 
@@ -304,6 +327,24 @@ pub fn ellipsize(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Clamps `text` to at most `max_lines` newline-separated lines.
+///
+/// When lines are dropped, `…` is appended to the last kept line. Whole lines
+/// and grapheme clusters are never split, so combining marks and emoji
+/// sequences stay intact.
+pub fn clamp_lines(text: &str, max_lines: usize) -> String {
+    if max_lines == 0 {
+        return String::new();
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() <= max_lines {
+        return text.to_string();
+    }
+    let mut out = lines[..max_lines].join("\n");
+    out.push('…');
+    out
+}
+
 /// Font/resource policy note surfaced to hosts: the renderer never bundles or
 /// downloads font files; GPUI resolves the theme families from the platform's
 /// installed font database (plus the CJK fallbacks above). Hosts may register
@@ -378,6 +419,86 @@ mod tests {
         let mono = FontStack::parse("'Noto Sans SC', monospace");
         assert_eq!(mono.primary, NOTO_SANS_SC);
         assert!(!mono.fallbacks.iter().any(|family| family == NOTO_SANS_SC));
+    }
+
+    #[test]
+    fn platform_system_ui_aliases_resolve_to_the_gpui_sentinel() {
+        let stack = FontStack::parse(
+            "'Geist', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, ui-sans-serif, sans-serif",
+        );
+        assert_eq!(stack.primary, "Geist");
+        let system_indices: Vec<usize> = stack
+            .fallbacks
+            .iter()
+            .enumerate()
+            .filter(|(_, family)| family.as_str() == SYSTEM_UI_FONT)
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(
+            system_indices.len(),
+            1,
+            "aliases should dedupe: {:?}",
+            stack.fallbacks
+        );
+        assert!(!stack.contains("-apple-system"));
+        assert!(!stack.contains("BlinkMacSystemFont"));
+        let noto_index = stack
+            .fallbacks
+            .iter()
+            .position(|family| family == NOTO_SANS_SC)
+            .unwrap();
+        assert!(noto_index < system_indices[0]);
+
+        let alias_first = FontStack::parse("-apple-system, 'Helvetica Neue', sans-serif");
+        assert_eq!(alias_first.primary, SYSTEM_UI_FONT);
+        assert!(alias_first.contains("Helvetica Neue"));
+    }
+
+    #[test]
+    fn font_with_style_preserves_weight_style_and_fallbacks() {
+        let stack = FontStack::parse("'Geist', 'Noto Sans SC', sans-serif");
+        let italic = stack.font_with_style(650, FontStyle::Italic);
+        assert_eq!(italic.family.as_ref(), "Geist");
+        assert_eq!(italic.weight, FontWeight(650.0));
+        assert_eq!(italic.style, FontStyle::Italic);
+        assert!(italic
+            .fallbacks
+            .expect("fallbacks")
+            .fallback_list()
+            .iter()
+            .any(|family| family == NOTO_SANS_SC));
+        assert_eq!(stack.font(400).style, FontStyle::Normal);
+    }
+
+    #[test]
+    fn clamp_lines_keeps_whole_lines_and_graphemes() {
+        assert_eq!(clamp_lines("", 3), "");
+        assert_eq!(clamp_lines("one two", 0), "");
+        assert_eq!(clamp_lines("one\ntwo", 2), "one\ntwo");
+        assert_eq!(clamp_lines("one\ntwo\nthree", 2), "one\ntwo…");
+        let family = "👨‍👩‍👧‍👦";
+        let text = format!("{family}a\n{family}b\nc");
+        let clamped = clamp_lines(&text, 2);
+        assert_eq!(clamped, format!("{family}a\n{family}b…"));
+        assert!(clamped.contains(family));
+    }
+
+    #[test]
+    fn ellipsize_handles_combining_marks_flags_and_zwj_sequences() {
+        assert_eq!(ellipsize("e\u{301}x", 2), "e\u{301}x");
+        assert_eq!(ellipsize("e\u{301}xy", 2), "e\u{301}…");
+        assert_eq!(ellipsize("e\u{301}xy", 1), "…");
+        let flag = "🇨🇳";
+        assert_eq!(
+            ellipsize(&format!("{flag}{flag}"), 2),
+            format!("{flag}{flag}")
+        );
+        assert_eq!(ellipsize(&format!("{flag}{flag}"), 1), "…");
+        assert_eq!(ellipsize(&format!("{flag}{flag}z"), 2), format!("{flag}…"));
+        let text = "中文👨‍👩‍👧‍👦abc";
+        let clipped = ellipsize(text, 4);
+        assert_eq!(clipped, "中文👨‍👩‍👧‍👦…");
+        assert!(clipped.is_char_boundary(clipped.len()));
     }
 
     #[test]

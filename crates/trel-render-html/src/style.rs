@@ -242,10 +242,15 @@ pub(crate) fn compiled_style_to_css(style: &CompiledStyle) -> String {
                     .collect::<Vec<_>>()
                     .join(", ");
                 if !stops.is_empty() {
+                    // Core/Trel angle semantics: 0deg = left-to-right, 90deg =
+                    // top-to-bottom. CSS/GPUI angles use 0deg = toward top and
+                    // increase clockwise, so shift by +90 and normalize to [0, 360).
+                    let angle = if angle.is_finite() { *angle } else { 0.0 };
+                    let css_angle = (angle + 90.0).rem_euclid(360.0);
                     push_decl(
                         &mut out,
                         "background",
-                        format!("linear-gradient({}deg, {stops})", format_f32(*angle)),
+                        format!("linear-gradient({}deg, {stops})", format_f32(css_angle)),
                     );
                 }
             }
@@ -313,6 +318,9 @@ pub(crate) fn compiled_style_to_css(style: &CompiledStyle) -> String {
     }
     if let Some(cursor) = style.cursor {
         push_decl(&mut out, "cursor", cursor_css(cursor));
+    }
+    if let Some(z_index) = style.z_index {
+        push_decl(&mut out, "z-index", z_index.to_string());
     }
     if let Some(text) = &style.text {
         push_text_decls(&mut out, text);

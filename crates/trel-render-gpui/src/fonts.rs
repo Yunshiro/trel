@@ -20,7 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{App, Font, FontStyle, FontWeight, SharedString, TextSystem};
+use gpui::{App, Font, FontFallbacks, FontStyle, FontWeight, SharedString, TextSystem};
 
 /// Font file extensions accepted by [`load_font_file`]/[`scan_font_dir`].
 pub const FONT_FILE_EXTENSIONS: [&str; 3] = ["ttf", "otf", "ttc"];
@@ -50,12 +50,16 @@ impl FontAsset {
         &self.bytes
     }
 
-    /// Builds a GPUI [`Font`] descriptor for this asset.
+    /// Builds a GPUI [`Font`] descriptor for this asset with the shared CJK
+    /// fallback chain appended so host-provided fonts do not lose mixed-script
+    /// glyph coverage.
     pub fn font(&self) -> Font {
+        let mut fallbacks = crate::text::cjk_fallbacks();
+        fallbacks.retain(|family| !family.eq_ignore_ascii_case(&self.name));
         Font {
             family: SharedString::from(self.name.clone()),
             features: Default::default(),
-            fallbacks: None,
+            fallbacks: Some(FontFallbacks::from_fonts(fallbacks)),
             weight: FontWeight(self.weight as f32),
             style: self.style,
         }
@@ -825,6 +829,31 @@ mod tests {
         assert_eq!(descriptor.family.as_ref(), "Trel Sans");
         assert_eq!(descriptor.weight, FontWeight(650.0));
         assert_eq!(descriptor.style, FontStyle::Italic);
+        let fallbacks = descriptor.fallbacks.expect("asset font has fallbacks");
+        assert!(fallbacks
+            .fallback_list()
+            .iter()
+            .any(|family| family == crate::text::NOTO_SANS_SC));
+        if cfg!(target_os = "windows") {
+            assert!(fallbacks
+                .fallback_list()
+                .iter()
+                .any(|family| family == crate::text::MICROSOFT_YAHEI));
+        }
+        let noto_asset = font_from_bytes(
+            crate::text::NOTO_SANS_SC,
+            ttf_header(),
+            400,
+            FontStyle::Normal,
+        )
+        .expect("valid CJK-named asset");
+        assert!(!noto_asset
+            .font()
+            .fallbacks
+            .expect("fallbacks")
+            .fallback_list()
+            .iter()
+            .any(|family| family == crate::text::NOTO_SANS_SC));
 
         for signature in [&b"OTTO"[..], b"ttcf", b"true", &[0x00, 0x01, 0x00, 0x00]] {
             let mut bytes = signature.to_vec();

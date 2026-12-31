@@ -496,9 +496,10 @@ path (not the CPU software fallback):
 - `render_gpu_image(&tree, &options)` opens a headless `TrelView` window at a pinned
   `1.0` scale factor, draws frames through `Window::draw`, reads back the real RGBA
   image with `Window::render_to_image()`, and reuses the in-crate deterministic PNG
-  encoder/SHA-256. `render_gpu_fixture`/`render_gpu_fixtures` run the same five
+  encoder/SHA-256. `render_gpu_fixture`/`render_gpu_fixtures` run the same six
   fixtures as the software fallback (`dashboard_light`, `dashboard_dark`,
-  `dashboard_custom_theme`, `form_states_light`, `chinese_text_light`).
+  `dashboard_custom_theme`, `form_states_light`, `chinese_text_light`,
+  `app_shell_light`).
 - `tests/gpu_snapshots.rs` (`harness = false`, skips with a message on Windows),
   `examples/gpu_snapshots.rs` and `tests/gpu_snapshots/README.md` manage real GPU
   golden PNGs + `manifest.txt`. `UPDATE_GPU_SNAPSHOTS=1` or `-- --update` renders
@@ -545,7 +546,8 @@ font-independent regression fixtures):
   anti-aliased glyph rasterization, UAX #29 line breaking, shadows, gradients, SVG
   paths, virtual scrolling or animations. Logical pixels map 1:1 to image pixels.
 - Golden fixtures live in `tests/snapshots/` (`dashboard_light`, `dashboard_dark`,
-  `dashboard_custom_theme`, `form_states_light`, `chinese_text_light`) with a
+  `dashboard_custom_theme`, `form_states_light`, `chinese_text_light`,
+  `app_shell_light`) with a
   `manifest.txt` of dimensions/byte counts/SHA-256 hashes. `tests/snapshots.rs` verifies
   PNG bytes, manifest lines and SHA-256, plus determinism; `tests/snapshots/README.md`
   documents the exact scope.
@@ -562,6 +564,26 @@ uses it to cover pointer drag/reorder and threshold/cancel, virtual-list wheel
 Pixels/Lines/clamping with no built-in inertia, keyboard navigation/focus trap/roving
 tabs, IME composition with surrogate pairs and unmark/commit, context-menu overlay
 dismissal/keyboard actions, external file drop sequences and `pick_files` callbacks.
+
+## Native showcase examples
+
+Runnable full-window GPUI examples using the shadcn/ui Zinc baseline (light by default;
+set `TREL_COLOR_SCHEME=dark` for dark mode):
+
+```sh
+cargo run -p trel-render-gpui --example dashboard --locked
+cargo run -p trel-render-gpui --example settings --locked
+cargo run -p trel-render-gpui --example tasks --locked
+cargo run -p trel-render-gpui --example chat_workspace --locked
+cargo run -p trel-render-gpui --example showcase --locked -- dashboard
+cargo run -p trel-render-gpui --example showcase --locked -- assistant
+```
+
+The shared deterministic showcase trees live in `examples/support/showcase.rs`; the
+chat recipes live in `trel_core::recipes::chat`. `tests/showcase_examples.rs` validates
+all showcase trees with strict props/theme style checks and verifies shell/card/input/
+table/composer geometry at `900x700`, `1180x820` and `1440x900` under the mock platform.
+See `docs/GPUI_NATIVE_PARITY_PLAN.md` (local planning doc) for the W0-W7 parity roadmap.
 
 `tests/runtime_integration.rs` wires a real `trel-runtime::Session` to `TrelView`
 (`on_action`/`on_text_change` → queue → `Session::act` → `Session::tree()` →
@@ -589,6 +611,10 @@ streamed `set_tree` updates and reconnect/resume).
 
 ## Known limits
 
+- GPUI 0.3.0 provides no per-element `z-index` style hook (stacking follows element/overlay
+  tree order); `NodeStyle::z_index` is resolved by `trel-theme` and emitted by HTML, while
+  native hosts order overlays by tree placement. GPUI 0.3 `Background` supports two color
+  stops, so multi-stop linear gradients use their first and last stop natively.
 - GPUI 0.3.0 does not provide `PlatformHeadlessRenderer` on Windows, so there is no
   GPU/PNG pixel-snapshot test in this crate. Tests cover pure mapping/editing/overlay/
   scroll/drag/animation/shortcut/layout logic plus GPUI mock-platform layout/draw,

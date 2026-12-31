@@ -21,54 +21,13 @@ fn wrap_probe(node: &Node, ctx: &RenderCtx<'_>, inner: AnyElement) -> AnyElement
 }
 
 pub(crate) fn render_positioned_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
-    let spec = crate::layout::positioned_spec(node);
     let children: Vec<AnyElement> = node
         .children
         .iter()
         .map(|child| render_node_stateful(child, ctx))
         .collect();
-    let mut element = div().flex().flex_col();
-    if spec.has_offsets() {
-        element = element.absolute();
-        if let Some(top) = spec.top {
-            element = match top {
-                crate::layout::Dimension::Pixels(value) => element.top(px(value)),
-                crate::layout::Dimension::Percent(fraction) => element.top(relative(fraction)),
-            };
-        }
-        if let Some(right) = spec.right {
-            element = match right {
-                crate::layout::Dimension::Pixels(value) => element.right(px(value)),
-                crate::layout::Dimension::Percent(fraction) => element.right(relative(fraction)),
-            };
-        }
-        if let Some(bottom) = spec.bottom {
-            element = match bottom {
-                crate::layout::Dimension::Pixels(value) => element.bottom(px(value)),
-                crate::layout::Dimension::Percent(fraction) => element.bottom(relative(fraction)),
-            };
-        }
-        if let Some(left) = spec.left {
-            element = match left {
-                crate::layout::Dimension::Pixels(value) => element.left(px(value)),
-                crate::layout::Dimension::Percent(fraction) => element.left(relative(fraction)),
-            };
-        }
-    } else {
-        element = match spec.align.items {
-            crate::layout::Align::Start => element.self_start(),
-            crate::layout::Align::Center => element.self_center(),
-            crate::layout::Align::End => element.self_end(),
-            crate::layout::Align::Stretch => element.self_stretch(),
-        };
-        element = match spec.align.justify {
-            crate::layout::Align::Start | crate::layout::Align::Stretch => element.justify_start(),
-            crate::layout::Align::Center => element.justify_center(),
-            crate::layout::Align::End => element.justify_end(),
-        };
-    }
     let probe = bounds_probe(ctx, &node.id);
-    more::apply_box_constraints(element, node)
+    more::positioned_element(node, ctx.theme)
         .children(children)
         .child(probe)
         .into_any_element()

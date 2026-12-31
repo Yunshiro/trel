@@ -299,13 +299,11 @@ pub(crate) fn upload_accept(node: &Node) -> String {
     node.compile_props().get("accept").unwrap_or("").to_string()
 }
 
-/// Renders `Positioned` alignment/offset wrapper around children.
-pub(crate) fn positioned_with(
-    node: &Node,
-    render_child: &mut dyn FnMut(&Node) -> AnyElement,
-) -> AnyElement {
+/// Builds the positioned container element with its offsets, alignment, box
+/// constraints and consumed [`CompiledStyle`] (callers append children/probe).
+pub(crate) fn positioned_element(node: &Node, theme: &ResolvedTheme) -> Div {
+    let compiled = resolve_node_style_with_overrides(theme, node, None);
     let spec = layout::positioned_spec(node);
-    let children: Vec<AnyElement> = node.children.iter().map(render_child).collect();
     let mut element = div().flex().flex_col();
     if spec.has_offsets() {
         element = element.absolute();
@@ -346,7 +344,18 @@ pub(crate) fn positioned_with(
             Align::End => element.justify_end(),
         };
     }
-    apply_box_constraints(element, node)
+    let element = apply_box_constraints(element, node);
+    apply_style(element, &compiled)
+}
+
+/// Renders `Positioned` alignment/offset wrapper around children.
+pub(crate) fn positioned_with(
+    node: &Node,
+    theme: &ResolvedTheme,
+    render_child: &mut dyn FnMut(&Node) -> AnyElement,
+) -> AnyElement {
+    let children: Vec<AnyElement> = node.children.iter().map(render_child).collect();
+    positioned_element(node, theme)
         .children(children)
         .into_any_element()
 }
@@ -468,15 +477,11 @@ pub(crate) fn expansion_tile_with(
     } else {
         header_base.into_any_element()
     };
+    let compiled = theme.resolve_style(node);
     let mut column = div()
         .flex()
         .flex_col()
-        .gap(px(theme.spacing.xs))
         .w_full()
-        .rounded(px(theme.radii.md))
-        .border_1()
-        .border_color(theme.colors.hairline.to_hsla())
-        .bg(theme.colors.canvas.to_gpui())
         .overflow_hidden()
         .child(header);
     if expanded && !node.children.is_empty() {
@@ -492,7 +497,11 @@ pub(crate) fn expansion_tile_with(
                 .children(children),
         );
     }
-    column.into_any_element()
+    // ExpansionTile consumes its full compiled style directly (role defaults,
+    // variants, explicit NodeStyle and state overlays) instead of receiving an
+    // extra fallback wrapper, which previously double-painted background,
+    // border, radius and padding around this already-structured block.
+    apply_style(column, &compiled).into_any_element()
 }
 
 /// Breadcrumb row with separators; last crumb is the current page.
@@ -951,6 +960,7 @@ pub(crate) fn scaffold_with_probe(
         .w_full()
         .h_full()
         .min_w(px(0.0))
+        .min_h(px(0.0))
         .bg(theme.colors.canvas.to_gpui())
         .children(children);
     let element = match probe {
@@ -1486,7 +1496,7 @@ pub(crate) fn render_scrollbar(node: &Node, ctx: &RenderContext<'_>) -> AnyEleme
 }
 
 pub(crate) fn render_positioned(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
-    positioned_with(node, &mut |child| render_node(child, ctx))
+    positioned_with(node, ctx.theme, &mut |child| render_node(child, ctx))
 }
 
 pub(crate) fn render_loading_overlay(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {

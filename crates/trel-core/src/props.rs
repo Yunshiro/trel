@@ -156,6 +156,9 @@ pub enum ValueConstraint {
     Text,
     /// Calendar month in `YYYY-MM` form.
     YearMonth,
+    /// Position offset: signed pixels (`-8192..=8192`, optional `px` suffix)
+    /// or percentage (`0..=100%`).
+    Offset,
 }
 
 impl ValueConstraint {
@@ -207,6 +210,37 @@ impl ValueConstraint {
                     return Err(ConstraintFailure::Malformed);
                 }
             }
+            ValueConstraint::Offset => {
+                let raw = raw.trim();
+                if raw.is_empty() {
+                    return Err(ConstraintFailure::Malformed);
+                }
+                if let Some(percent) = raw.strip_suffix('%') {
+                    let value = percent
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite())
+                        .ok_or(ConstraintFailure::Malformed)?;
+                    if !(0.0..=100.0).contains(&value) {
+                        return Err(ConstraintFailure::OutOfRange);
+                    }
+                } else {
+                    let text = raw
+                        .strip_suffix("px")
+                        .or_else(|| raw.strip_suffix("PX"))
+                        .unwrap_or(raw)
+                        .trim();
+                    let value = text
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite())
+                        .ok_or(ConstraintFailure::Malformed)?;
+                    if !(-8192.0..=8192.0).contains(&value) {
+                        return Err(ConstraintFailure::OutOfRange);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -219,6 +253,9 @@ impl ValueConstraint {
             ValueConstraint::Enum(values) => format!("one of {}", values.join("|")),
             ValueConstraint::Text => "non-empty text".to_string(),
             ValueConstraint::YearMonth => "calendar month (YYYY-MM)".to_string(),
+            ValueConstraint::Offset => {
+                "offset in pixels (-8192..=8192) or percent (0..=100%)".to_string()
+            }
         }
     }
 }
@@ -998,6 +1035,11 @@ fn compile_prop_value(constraint: ValueConstraint, raw: &str) -> Option<PropValu
             .then(|| PropValue::Enum(raw.to_string())),
         ValueConstraint::Text => Some(PropValue::Text(raw.to_string())),
         ValueConstraint::YearMonth => YearMonth::parse(raw).map(PropValue::YearMonth),
+        ValueConstraint::Offset => Some(
+            raw.parse::<u32>()
+                .map(PropValue::Int)
+                .unwrap_or_else(|_| PropValue::Text(raw.to_string())),
+        ),
     }
 }
 
@@ -2758,13 +2800,25 @@ static SCHEMAS: [ComponentSchema; 94] = [
     },
     ComponentSchema {
         role: Role::Positioned,
-        summary: "Positioned child inside a Stack, using the same alignment tokens as Stack.",
-        description: DescriptionSchema::tokens(ROLE_ALIGNMENT_FLAGS, &[]),
+        summary: "Positioned child inside a Stack, using Stack alignment tokens or absolute edge offsets.",
+        description: DescriptionSchema::tokens(
+            ROLE_ALIGNMENT_FLAGS,
+            &[
+                PropSpec::new("top", ValueConstraint::Offset, "Top offset in pixels or percent from the parent edge; implies absolute positioning."),
+                PropSpec::new("right", ValueConstraint::Offset, "Right offset in pixels or percent from the parent edge; implies absolute positioning."),
+                PropSpec::new("bottom", ValueConstraint::Offset, "Bottom offset in pixels or percent from the parent edge; implies absolute positioning."),
+                PropSpec::new("left", ValueConstraint::Offset, "Left offset in pixels or percent from the parent edge; implies absolute positioning."),
+                PropSpec::new("x", ValueConstraint::Offset, "Horizontal offset alias for `left` (pixels or percent)."),
+                PropSpec::new("y", ValueConstraint::Offset, "Vertical offset alias for `top` (pixels or percent)."),
+                PropSpec::new("offset-x", ValueConstraint::Offset, "Horizontal offset alias for `left` (pixels or percent)."),
+                PropSpec::new("offset-y", ValueConstraint::Offset, "Vertical offset alias for `top` (pixels or percent)."),
+            ],
+        ),
         value: ValueSpec { kind: ValueKind::None, meaning: "Unused; children carry content.", required: false },
         state: S_NONE,
         actions: A_NONE,
         aria_role: "none",
-        aria_notes: "Rendered as a plain div with `align-self`/`justify-self` styles.",
+        aria_notes: "Rendered as a plain div with `align-self`/`justify-self` alignment or absolute `top`/`right`/`bottom`/`left` offsets.",
         label_required: false,
     },
     ComponentSchema {
@@ -3805,6 +3859,66 @@ mod tests {
         let padding = Role::Padding.schema();
         assert!(padding.prop("p").is_some());
         assert!(padding.prop("pl").is_some());
+    }
+
+    #[test]
+    fn positioned_schema_accepts_offsets_and_alignment_flags() {
+        let schema = Role::Positioned.schema();
+        let parsed = schema.parse(Some("top=20 left=30 bottom-right"));
+        assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
+        assert_eq!(parsed.u32("top"), Some(20));
+        assert_eq!(parsed.u32("left"), Some(30));
+        assert_eq!(parsed.flags, vec!["bottom-right"]);
+
+        let edge = schema.parse(Some("bottom=10 right=15"));
+        assert!(edge.is_valid(), "{:?}", edge.diagnostics());
+        assert_eq!(edge.u32("bottom"), Some(10));
+        assert_eq!(edge.u32("right"), Some(15));
+
+        let compiled = schema.compile_props(Some("top=20 left=30"));
+        assert!(compiled.is_valid());
+        assert_eq!(compiled.int("top"), Some(20));
+        assert_eq!(compiled.int("left"), Some(30));
+        assert!(compiled.flags().is_empty());
+
+        let bad = schema.parse(Some("top=9000 right=abc mystery=1"));
+        let codes: Vec<_> = bad.diagnostics().iter().map(|d| d.code()).collect();
+        assert_eq!(
+            codes,
+            vec![
+                "props/out-of-range",
+                "props/invalid-value",
+                "props/unknown-prop"
+            ]
+        );
+
+        // Tolerant offset grammar accepted by both HTML and GPUI renderers.
+        for description in [
+            "top=8px right=10%",
+            "top=-10 left=30",
+            "x=12 y=50%",
+            "offset-x=4px offset-y=20",
+        ] {
+            let parsed = schema.parse(Some(description));
+            assert!(
+                parsed.is_valid(),
+                "{description}: {:?}",
+                parsed.diagnostics()
+            );
+        }
+        for bad in ["top=101%", "right=-9000px", "bottom=abc", "left=1em"] {
+            let parsed = schema.parse(Some(bad));
+            assert!(!parsed.is_valid(), "{bad} should be rejected");
+        }
+
+        let tree = SemanticTree::new(
+            Node::new("app", Role::Window, "App").child(
+                Node::new("pos", Role::Positioned, "Badge")
+                    .description("top=8px right=10% x=2 y=-4")
+                    .child(Node::new("badge", Role::Text, "Badge")),
+            ),
+        );
+        assert!(validate_tree_props(&tree).is_empty());
     }
 
     #[test]

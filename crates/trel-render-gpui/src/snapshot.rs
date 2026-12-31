@@ -555,6 +555,19 @@ fn node_description(node: &Node) -> &str {
     node.description.as_deref().unwrap_or("")
 }
 
+/// Resolves an explicit pixel/percent width on a node for the deterministic
+/// horizontal layout pass. Theme-token dimensions stay intrinsic because the
+/// snapshot painter does not run the full style resolver.
+fn explicit_px_width(node: &Node, available: i32) -> Option<i32> {
+    match node.style.as_ref()?.width.as_ref()? {
+        trel_core::Dimension::Px(value) => Some(value.round() as i32),
+        trel_core::Dimension::Percent(percent) => {
+            Some((available as f32 * percent / 100.0).round() as i32)
+        }
+        trel_core::Dimension::Token(_) => None,
+    }
+}
+
 fn mix(a: SnapshotColor, b: SnapshotColor, b_weight: u8) -> SnapshotColor {
     let bw = u32::from(b_weight);
     let aw = 255 - bw;
@@ -777,6 +790,20 @@ impl<'a> Painter<'a> {
         let available = available_width.max(1);
         let m = self.metrics;
         match node.role {
+            Role::Scaffold => {
+                let gap = m.space_sm;
+                let mut height = 0;
+                let mut first = true;
+                for child in &node.children {
+                    let (_, child_h) = self.measure(child, available);
+                    if !first {
+                        height += gap;
+                    }
+                    height += child_h;
+                    first = false;
+                }
+                (available, height)
+            }
             Role::Window | Role::Screen => {
                 let pad = m.space_md;
                 let inner = (available - pad * 2).max(1);
@@ -834,7 +861,10 @@ impl<'a> Painter<'a> {
                 let mut row_h = 0;
                 for child in &node.children {
                     let remaining = (inner - x).max(1);
-                    let (child_w, child_h) = self.measure(child, remaining);
+                    let (measured_w, child_h) = self.measure(child, remaining);
+                    let child_w = explicit_px_width(child, remaining)
+                        .map(|width| width.clamp(1, remaining))
+                        .unwrap_or(measured_w);
                     if matches!(node.role, Role::Wrap) && x > 0 && x + child_w > inner {
                         rows += 1;
                         row_h = row_h.max(child_h);
@@ -1060,6 +1090,9 @@ impl<'a> Painter<'a> {
     fn paint_node(&mut self, node: &Node, rect: Rect) {
         let m = self.metrics;
         match node.role {
+            Role::Scaffold => {
+                self.paint_vertical_children(node, rect, 0, m.space_sm);
+            }
             Role::Window => {
                 self.fill_rect(rect, 0, self.palette.canvas);
                 self.paint_vertical_children(node, rect, m.space_md, m.space_sm);
@@ -1113,7 +1146,10 @@ impl<'a> Painter<'a> {
                 let mut row_h = 0;
                 for child in &node.children {
                     let remaining = (inner.right() - cursor_x).max(1);
-                    let (child_w, child_h) = self.measure(child, remaining);
+                    let (measured_w, child_h) = self.measure(child, remaining);
+                    let child_w = explicit_px_width(child, remaining)
+                        .map(|width| width.clamp(1, remaining))
+                        .unwrap_or(measured_w);
                     if matches!(node.role, Role::Wrap)
                         && cursor_x > inner.x
                         && cursor_x + child_w > inner.right()
@@ -2551,8 +2587,33 @@ fn chinese_tree() -> SemanticTree {
     SemanticTree::new(tree)
 }
 
+fn app_shell_tree() -> SemanticTree {
+    let sidebar = Node::new("shell/sidebar", Role::Stack, "Sidebar")
+        .style(trel_core::NodeStyle::new().with_width(trel_core::Dimension::px(220.0)))
+        .children(vec![
+            Node::new("shell/sidebar/title", Role::Heading, "Northstar"),
+            Node::new("shell/sidebar/caption", Role::Text, "Workspace"),
+            Node::new("shell/sidebar/overview", Role::Button, "Overview").description("primary"),
+            Node::new("shell/sidebar/tasks", Role::Button, "Tasks").description("ghost"),
+        ]);
+    let main = Node::new("shell/main", Role::Stack, "Main").children(vec![
+        Node::new("shell/main/title", Role::Heading, "Overview"),
+        Node::new("shell/main/card", Role::Card, "Panel").children(vec![
+            Node::new("shell/main/save", Role::Button, "Save").description("primary"),
+            Node::new("shell/main/name", Role::TextInput, "Name").value("Ada"),
+        ]),
+    ]);
+    let body = Node::new("shell/body", Role::Row, "Workspace")
+        .child(sidebar)
+        .child(main);
+    SemanticTree::new(
+        Node::new("window", Role::Window, "App shell")
+            .child(Node::new("shell", Role::Scaffold, "Shell").child(body)),
+    )
+}
+
 /// Returns the deterministic golden fixture set (light, dark, form states,
-/// Chinese text blocks, and a custom theme override).
+/// Chinese text blocks, a custom theme override, and an app-shell layout).
 pub fn fixtures() -> Vec<SnapshotFixture> {
     let mut list = Vec::new();
     list.push(SnapshotFixture {
@@ -2589,6 +2650,13 @@ pub fn fixtures() -> Vec<SnapshotFixture> {
         name: "chinese_text_light",
         tree: chinese_tree(),
         options: RenderOptions::default().size(300.0, 180.0),
+    });
+    list.push(SnapshotFixture {
+        name: "app_shell_light",
+        tree: app_shell_tree(),
+        options: RenderOptions::default()
+            .size(360.0, 240.0)
+            .color_scheme(ColorScheme::Light),
     });
     list
 }

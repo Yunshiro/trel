@@ -17,8 +17,8 @@ use crate::components::stateful::{
     with_focus_ring, RenderCtx,
 };
 use crate::components::style::{
-    apply_style, apply_text_style, background_color, border_color, border_width, foreground_color,
-    uniform_radius,
+    apply_style, apply_text_style, background_fill, background_fill_or, border_color, border_width,
+    foreground_color, uniform_radius,
 };
 use crate::icons;
 use crate::text::TypeScale;
@@ -105,20 +105,17 @@ fn virtual_viewport(
         state.last_stats = Some(stats.clone());
         (state.offset, state.model.total_height(), stats)
     };
-    let branch = {
+    let (top_gap, bottom_gap) = {
         let lists = ctx.state.virtual_lists.borrow();
         lists
             .get(list_id)
             .map(|state| {
-                (
-                    state.model.offset_of(stats.rendered_range.start),
-                    state.model.offset_of(stats.rendered_range.end),
-                )
+                let start = state.model.offset_of(stats.rendered_range.start);
+                let end = state.model.offset_of(stats.rendered_range.end);
+                (start, (total_height - end).max(0.0))
             })
             .unwrap_or((0.0, total_height))
     };
-    let (top_gap, rendered_bottom) = branch;
-    let bottom_gap = (total_height - rendered_bottom).max(0.0);
     let scroll_view = ctx.view.clone();
     let scroll_id = list_id.to_string();
     let mut viewport = div()
@@ -138,18 +135,28 @@ fn virtual_viewport(
             });
             cx.stop_propagation();
         });
+    // Windowed rows are laid out in absolute model coordinates inside a content
+    // strip translated by the current scroll offset, so scrolled rows stay
+    // inside the viewport instead of rendering far below it.
+    let mut content = div()
+        .absolute()
+        .top(px(-offset))
+        .left(px(0.0))
+        .flex()
+        .flex_col()
+        .w_full();
     if top_gap > 0.0 {
-        viewport = viewport.child(div().h(px(top_gap)).flex_shrink_0());
+        content = content.child(div().h(px(top_gap)).flex_shrink_0());
     }
     for index in stats.rendered_range.clone() {
         if let Some(row) = render_item(index, ctx) {
-            viewport = viewport.child(measured_row(list_id, index, row, ctx));
+            content = content.child(measured_row(list_id, index, row, ctx));
         }
     }
     if bottom_gap > 0.0 {
-        viewport = viewport.child(div().h(px(bottom_gap)).flex_shrink_0());
+        content = content.child(div().h(px(bottom_gap)).flex_shrink_0());
     }
-    let _ = offset;
+    viewport = viewport.child(content);
     (viewport, stats)
 }
 
@@ -213,9 +220,7 @@ pub(crate) fn render_table_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> Any
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border_color(&compiled, theme.colors.hairline).to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.canvas))
         .overflow_hidden();
     if !header_nodes.is_empty() {
         table = table.child(
@@ -843,9 +848,7 @@ pub(crate) fn render_column_header_stateful(node: &Node, ctx: &mut RenderCtx<'_>
         stateful.opacity(0.55)
     };
     with_focus_ring(stateful, enabled && focused, theme)
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.subtle)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.subtle))
         .into_any_element()
 }
 
@@ -876,8 +879,8 @@ pub(crate) fn render_cell_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyE
         .py(px(6.0))
         .border_b(px(border_width(&compiled, 1.0)))
         .border_color(border_color(&compiled, theme.colors.hairline).to_hsla());
-    if let Some(bg) = background_color(&compiled) {
-        cell = cell.bg(bg.to_gpui());
+    if let Some(fill) = background_fill(&compiled) {
+        cell = cell.bg(fill);
     } else if node.state.selected {
         cell = cell.bg(theme.colors.accent_soft.to_gpui());
     }

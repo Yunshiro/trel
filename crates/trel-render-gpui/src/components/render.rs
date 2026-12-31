@@ -3,17 +3,17 @@
 use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, relative, AnyElement, Div, SharedString, Stateful};
-use trel_core::{Action, Node, Role, StyleState};
+use trel_core::{Action, Node, Overflow, Role, StyleState};
 use trel_theme::ResolvedDimension;
 
 use crate::animation::{interaction_graph, InteractionKind, InteractionTarget};
 use crate::components::dispatch::RenderKind;
 use crate::components::more::apply_box_constraints;
 use crate::components::style::{
-    apply_label_text_style, apply_style, apply_text_style, background_color, border_color,
-    border_width, foreground_color, resolve_declared_style, resolve_icon_button_style,
-    resolve_node_style_with_overrides, resolve_with_selected, state_background, state_border,
-    state_foreground, uniform_radius, wrap_explicit_style,
+    apply_label_text_style, apply_style, apply_text_style, background_color, background_fill_or,
+    border_color, border_width, definite_length, foreground_color, resolve_declared_style,
+    resolve_icon_button_style, resolve_node_style_with_overrides, resolve_with_selected,
+    state_background, state_border, state_foreground, uniform_radius, wrap_explicit_style,
 };
 use crate::icons;
 use crate::layout::{self, Align};
@@ -315,6 +315,7 @@ fn render_screen(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .flex_col()
         .w_full()
         .flex_1()
+        .min_w(px(0.0))
         .min_h(px(0.0))
         .children(render_children(node, ctx));
     let element = apply_box_constraints(element, node);
@@ -428,6 +429,7 @@ fn render_spacer() -> AnyElement {
 fn render_scroll(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
     let spec = layout::scroll_spec(node);
+    let compiled = resolve_declared_style(theme, node);
     let show_scrollbar = layout::scrollbar_visible(node);
     if spec.horizontal {
         let mut outer = div()
@@ -436,14 +438,22 @@ fn render_scroll(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
             .flex()
             .flex_col()
             .w_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
             .overflow_x_scroll();
         if let Some(max_width) = spec.max_width {
-            outer = outer.max_w(px(max_width));
+            if compiled.max_width.is_none() {
+                outer = outer.max_w(px(max_width));
+            }
         }
+        let gap = compiled
+            .gap
+            .map(definite_length)
+            .unwrap_or_else(|| px(theme.spacing.sm).into());
         let inner = div()
             .flex()
             .flex_row()
-            .gap(px(theme.spacing.sm))
+            .gap(gap)
             .children(render_children(node, ctx));
         let mut outer = outer.child(inner);
         if show_scrollbar {
@@ -455,7 +465,7 @@ fn render_scroll(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                     .bg(theme.colors.strong.to_gpui()),
             );
         }
-        apply_box_constraints(outer, node).into_any_element()
+        apply_style(outer, &compiled).into_any_element()
     } else {
         let mut outer = div()
             .relative()
@@ -463,9 +473,17 @@ fn render_scroll(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
             .flex()
             .flex_col()
             .w_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
             .overflow_y_scroll();
         if let Some(max_height) = spec.max_height {
-            outer = outer.max_h(px(max_height));
+            if compiled.max_height.is_none()
+                && compiled.height.is_none()
+                && compiled.flex_1 != Some(true)
+                && !compiled.grow.is_some_and(|grow| grow > 0.0)
+            {
+                outer = outer.max_h(px(max_height));
+            }
         }
         let mut outer = outer.children(render_children(node, ctx));
         if show_scrollbar {
@@ -480,7 +498,7 @@ fn render_scroll(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                     .bg(theme.colors.strong.to_gpui()),
             );
         }
-        apply_box_constraints(outer, node).into_any_element()
+        apply_style(outer, &compiled).into_any_element()
     }
 }
 
@@ -619,7 +637,7 @@ fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let normal = graph.normal();
     let hover = graph.colors(InteractionTarget::Hover);
     let press = graph.colors(InteractionTarget::Press);
-    let bg = background_color(&compiled).unwrap_or(normal.background);
+    let bg = background_fill_or(&compiled, normal.background);
     let fg = foreground_color(&compiled, normal.foreground);
     let border = border_color(&compiled, normal.border);
     let radius = uniform_radius(&compiled, theme.radii.md);
@@ -640,7 +658,7 @@ fn render_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded(px(radius))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui())
+        .bg(bg)
         .px(px(fallback_pad_x))
         .py(px(fallback_pad_y));
     let content = if busy {
@@ -725,7 +743,7 @@ fn render_icon_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         },
     );
     let normal = fallback_graph.normal();
-    let bg = background_color(&compiled).unwrap_or(normal.background);
+    let bg = background_fill_or(&compiled, normal.background);
     let fg = foreground_color(&compiled, normal.foreground);
     let border = border_color(&compiled, normal.border);
     let hover_bg = state_background(&compiled, StyleState::Hover).unwrap_or(theme.colors.btn_hover);
@@ -737,7 +755,7 @@ fn render_icon_button(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui())
+        .bg(bg)
         .text_color(fg.to_hsla());
     if busy {
         element = element
@@ -923,7 +941,7 @@ pub(crate) fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElem
         value.clone()
     };
     let border = border_color(&compiled, theme.colors.hairline);
-    let bg = background_color(&compiled).unwrap_or(theme.colors.canvas);
+    let bg = background_fill_or(&compiled, theme.colors.canvas);
     let fg = foreground_color(&compiled, theme.colors.ink);
     let mut input = div()
         .flex()
@@ -937,7 +955,7 @@ pub(crate) fn render_text_input(node: &Node, ctx: &RenderContext<'_>) -> AnyElem
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui());
+        .bg(bg);
     if let Some(prefix) = &options.prefix {
         input = input.child(styled_text(
             div().child(SharedString::from(prefix.clone())),
@@ -1038,7 +1056,7 @@ fn render_textarea(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         column = column.child(header);
     }
     let border = border_color(&compiled, theme.colors.hairline);
-    let bg = background_color(&compiled).unwrap_or(theme.colors.canvas);
+    let bg = background_fill_or(&compiled, theme.colors.canvas);
     let fg = foreground_color(&compiled, theme.colors.ink);
     let show_placeholder = value.is_empty();
     let content = if show_placeholder {
@@ -1066,7 +1084,7 @@ fn render_textarea(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui())
+        .bg(bg)
         .child(apply_text_style(
             styled_text(
                 div()
@@ -1133,11 +1151,14 @@ fn render_checkbox(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let enabled = node.state.enabled;
     let checked = node.state.checked.unwrap_or(false);
     let checked_style = resolve_with_selected(theme, node, checked);
-    let control_bg = background_color(&checked_style).unwrap_or(if checked {
-        theme.colors.btn_bg
-    } else {
-        theme.colors.canvas
-    });
+    let control_bg = background_fill_or(
+        &checked_style,
+        if checked {
+            theme.colors.btn_bg
+        } else {
+            theme.colors.canvas
+        },
+    );
     let border = border_color(
         &checked_style,
         if checked {
@@ -1155,7 +1176,7 @@ fn render_checkbox(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&checked_style, 4.0)))
         .border(px(border_width(&checked_style, 1.0)))
         .border_color(border.to_hsla())
-        .bg(control_bg.to_gpui())
+        .bg(control_bg)
         .font(theme.fonts.body.font(700))
         .text_size(px(11.0))
         .line_height(px(14.0))
@@ -1241,9 +1262,7 @@ fn render_radio(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded_full()
         .border(px(border_width(&checked_style, 1.0)))
         .border_color(border.to_hsla())
-        .bg(background_color(&checked_style)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui());
+        .bg(background_fill_or(&checked_style, theme.colors.canvas));
     if checked {
         circle = circle.child(div().size(px(8.0)).rounded_full().bg(dot_color.to_gpui()));
     }
@@ -1308,11 +1327,14 @@ fn render_switch(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let enabled = node.state.enabled;
     let checked = node.state.checked.unwrap_or(false);
     let checked_style = resolve_with_selected(theme, node, checked);
-    let track_color = background_color(&checked_style).unwrap_or(if checked {
-        theme.colors.btn_bg
-    } else {
-        theme.colors.strong
-    });
+    let track_color = background_fill_or(
+        &checked_style,
+        if checked {
+            theme.colors.btn_bg
+        } else {
+            theme.colors.strong
+        },
+    );
     let knob_color = state_foreground(&checked_style, StyleState::Selected).unwrap_or(if checked {
         theme.colors.btn_ink
     } else {
@@ -1326,7 +1348,7 @@ fn render_switch(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .h(px(20.0))
         .px(px(2.0))
         .rounded_full()
-        .bg(track_color.to_gpui());
+        .bg(track_color);
     track = if checked {
         track.justify_end()
     } else {
@@ -1411,7 +1433,7 @@ fn render_tag(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     } else {
         theme.colors.hairline
     };
-    let bg = background_color(&compiled).unwrap_or(fallback_bg);
+    let bg = background_fill_or(&compiled, fallback_bg);
     let fg = foreground_color(&compiled, fallback_fg);
     let border = border_color(&compiled, fallback_border);
     let dot_color = if tokens.has_flag("ink") {
@@ -1433,7 +1455,7 @@ fn render_tag(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, 999.0)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui())
+        .bg(bg)
         .px(px(theme.spacing.sm))
         .py(px(2.0));
     if let Some(color) = dot_color {
@@ -1725,9 +1747,7 @@ fn render_card(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, theme.radii.lg)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.canvas))
         .p(px(theme.spacing.lg))
         .shadow(theme.shadows.whisper.to_gpui());
     if wide {
@@ -1789,7 +1809,7 @@ fn render_badge(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     } else {
         theme.colors.ink_secondary
     };
-    let bg = background_color(&compiled).unwrap_or(fallback_bg);
+    let bg = background_fill_or(&compiled, fallback_bg);
     let fg = foreground_color(&compiled, fallback_fg);
     let border = border_color(
         &compiled,
@@ -1821,7 +1841,7 @@ fn render_badge(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, 999.0)))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui())
+        .bg(bg)
         .px(px(theme.spacing.sm))
         .py(px(2.0));
     if show_dot {
@@ -1946,28 +1966,36 @@ fn render_image(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 }
 
 fn render_list(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let compiled = resolve_declared_style(ctx.theme, node);
     let tokens = node.compile_props();
     let max_height = tokens
         .u32("max-h")
         .map(|value| value.clamp(32, 4096) as f32);
+    let flex_fills = compiled.height.is_some()
+        || compiled.flex_1 == Some(true)
+        || compiled.grow.is_some_and(|grow| grow > 0.0);
+    let mut list = div()
+        .id(node.id.clone())
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0));
     if let Some(max_height) = max_height {
-        div()
-            .id(node.id.clone())
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_h(px(max_height))
-            .overflow_y_scroll()
-            .children(render_children(node, ctx))
-            .into_any_element()
-    } else {
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .children(render_children(node, ctx))
-            .into_any_element()
+        if compiled.max_height.is_none() && !flex_fills {
+            list = list.max_h(px(max_height));
+        }
     }
+    if max_height.is_some()
+        || flex_fills
+        || compiled.max_height.is_some()
+        || matches!(compiled.overflow, Some(Overflow::Scroll | Overflow::Auto))
+    {
+        list = list.overflow_y_scroll();
+    }
+    let list = apply_style(list.children(render_children(node, ctx)), &compiled);
+    list.into_any_element()
 }
 
 fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
@@ -1981,7 +2009,7 @@ fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     } else {
         Color::TRANSPARENT
     };
-    let bg = background_color(&compiled).unwrap_or(fallback_bg);
+    let bg = background_fill_or(&compiled, fallback_bg);
     let fg = foreground_color(&compiled, theme.colors.ink);
     let border = border_color(&compiled, theme.colors.hairline);
     let mut item = div()
@@ -1994,7 +2022,7 @@ fn render_list_item(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .rounded(px(uniform_radius(&compiled, theme.radii.md)))
         .border_b(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(bg.to_gpui());
+        .bg(bg);
     if node.children.is_empty() {
         let text = join_label_value(node);
         if !text.is_empty() {
@@ -2048,9 +2076,7 @@ fn overlay_panel<E: ParentElement + Styled>(node: &Node, theme: &ResolvedTheme, 
         .rounded(px(radius))
         .border(px(border_width(&compiled, 1.0)))
         .border_color(border.to_hsla())
-        .bg(background_color(&compiled)
-            .unwrap_or(theme.colors.canvas)
-            .to_gpui())
+        .bg(background_fill_or(&compiled, theme.colors.canvas))
         .p(px(theme.spacing.lg))
         .shadow(theme.shadows.dialog.to_gpui());
     apply_style(element, &compiled)
@@ -2447,11 +2473,14 @@ fn tab_strip_item(node: &Node, ctx: &RenderContext<'_>, active: bool, roving: bo
     } else {
         theme.colors.ink_secondary
     };
-    let tab_bg = background_color(&compiled).unwrap_or(if selected {
-        theme.colors.canvas
-    } else {
-        Color::TRANSPARENT
-    });
+    let tab_bg = background_fill_or(
+        &compiled,
+        if selected {
+            theme.colors.canvas
+        } else {
+            Color::TRANSPARENT
+        },
+    );
     let tab_border = border_color(
         &compiled,
         if selected {
@@ -2470,7 +2499,7 @@ fn tab_strip_item(node: &Node, ctx: &RenderContext<'_>, active: bool, roving: bo
         .py(px(6.0))
         .border_b(px(border_width(&compiled, 1.0)))
         .border_color(tab_border.to_hsla())
-        .bg(tab_bg.to_gpui())
+        .bg(tab_bg)
         .child(apply_text_style(
             styled_text(
                 div().child(SharedString::from(node.label.clone())),
@@ -2562,9 +2591,16 @@ fn render_combobox_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let enabled = node.state.enabled;
     let invalid = node.state.invalid.is_some();
     let value = node.value.clone().unwrap_or_default();
-    let mut column = div().flex().flex_col().gap(px(theme.spacing.xs)).w_full();
-    if let Some(header) = field_header(node, theme, &options) {
-        column = column.child(header);
+    let compiled = theme.resolve_style(node);
+    let compact = node.variant.as_deref() == Some("compact");
+    let mut column = div().flex().flex_col().gap(px(theme.spacing.xs));
+    if compiled.width.is_none() {
+        column = column.w_full();
+    }
+    if !compact {
+        if let Some(header) = field_header(node, theme, &options) {
+            column = column.child(header);
+        }
     }
     let trigger = div()
         .flex()
@@ -2573,7 +2609,6 @@ fn render_combobox_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         .justify_between()
         .gap(px(theme.spacing.sm))
         .w_full()
-        .min_h(px(34.0))
         .px(px(10.0))
         .py(px(6.0))
         .rounded(px(theme.radii.md))
@@ -2585,7 +2620,11 @@ fn render_combobox_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         })
         .bg(theme.colors.canvas.to_gpui())
         .child(styled_text(
-            div().flex_1().truncate().child(SharedString::from(value)),
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .child(SharedString::from(value)),
             theme,
             TypeScale::Body,
             theme.colors.ink,
@@ -2595,6 +2634,7 @@ fn render_combobox_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
             14.0,
             theme.colors.ink_muted.to_hsla(),
         ));
+    let trigger = apply_style(trigger, &compiled);
     let mut stateful = trigger.id(node.id.clone());
     if enabled {
         let strong = theme.colors.strong;
@@ -2609,7 +2649,7 @@ fn render_combobox_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         stateful = stateful.opacity(0.55);
     }
     column = column.child(stateful);
-    if !node.children.is_empty() {
+    if !compact && !node.children.is_empty() {
         column = column.child(
             div()
                 .flex()
@@ -2618,8 +2658,10 @@ fn render_combobox_static(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
                 .children(render_children(node, ctx)),
         );
     }
-    if let Some(error) = field_error(theme, node) {
-        column = column.child(error);
+    if !compact {
+        if let Some(error) = field_error(theme, node) {
+            column = column.child(error);
+        }
     }
     column.into_any_element()
 }

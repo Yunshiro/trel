@@ -36,8 +36,8 @@ fn golden_snapshots_match_committed_pngs_and_manifest() {
     });
     assert_eq!(
         rendered.len(),
-        5,
-        "expected five representative software snapshot fixtures"
+        6,
+        "expected six representative software snapshot fixtures"
     );
     assert!(
         dir.join(snapshot::MANIFEST_FILE).is_file(),
@@ -269,7 +269,7 @@ fn update_and_verify_roundtrip_detects_drift() {
     let dir = std::env::temp_dir().join(format!("trel-snapshot-roundtrip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let rendered = update_goldens(&dir).expect("write temporary goldens");
-    assert_eq!(rendered.len(), 5);
+    assert_eq!(rendered.len(), 6);
     let verified = verify_goldens(&dir).expect("fresh goldens verify");
     assert_eq!(verified.len(), rendered.len());
     // Corrupt one golden and ensure verification reports it.

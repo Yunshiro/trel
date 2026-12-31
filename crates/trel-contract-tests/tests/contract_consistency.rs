@@ -8,13 +8,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use trel_core::props::{all_schemas, schema};
-use trel_core::{Node, Role, SemanticTree};
+use trel_core::{
+    validate_tree_props, Background, ColorRef, GradientStop, Node, NodeStyle, Role, SemanticTree,
+};
 use trel_render_gpui::{
     fallback_roles, is_supported, supported_roles, Color, ColorScheme, Easing, FontStack, Radii,
     RenderKind, ResolvedTheme, Shadow, Shadows, Spacing, SUPPORTED_ROLES,
 };
 use trel_render_html::{render_document, RenderOptions};
-use trel_theme::Theme;
+use trel_theme::{CompiledBackground, StyleResolver, Theme, ThemeScheme};
 
 fn parse_css_variables(css: &str) -> BTreeMap<String, String> {
     let mut variables = BTreeMap::new();
@@ -1011,4 +1013,103 @@ fn custom_theme_overrides_resolve_consistently_in_html_and_gpui() {
     assert_eq!(resolved_dark.radii.lg, 16.0);
     assert_eq!(resolved_dark.spacing.lg, 20.0);
     assert_eq!(resolved_dark.motion.duration_base.as_millis(), 260);
+}
+
+#[test]
+fn gradient_angle_shared_convention_matches_compiled_style_and_html() {
+    // Core/Trel convention: 0 degrees = left-to-right, 90 = top-to-bottom.
+    // CSS and GPUI both use 0 = toward top, increasing clockwise, so renderers
+    // map core -> CSS/GPUI with `(angle + 90).rem_euclid(360)`.
+    // `trel-render-gpui` performs the same mapping in `gradient_angle`.
+    let cases = [
+        (0.0_f32, 90.0_f32),
+        (90.0, 180.0),
+        (180.0, 270.0),
+        (270.0, 0.0),
+        (-90.0, 0.0),
+        (360.0, 90.0),
+        (-450.0, 0.0),
+        (450.0, 180.0),
+    ];
+    let theme = Theme::shadcn_zinc();
+    let resolver = StyleResolver::new(&theme, ThemeScheme::Light);
+    for (core_angle, expected_css) in cases {
+        let node = Node::new("gradient", Role::Row, "Gradient").style(NodeStyle {
+            background: Some(Background::LinearGradient {
+                angle: core_angle,
+                stops: vec![
+                    GradientStop {
+                        color: ColorRef::hex("#FF0000"),
+                        position: 0.0,
+                    },
+                    GradientStop {
+                        color: ColorRef::hex("#0000FF"),
+                        position: 100.0,
+                    },
+                ],
+            }),
+            ..NodeStyle::new()
+        });
+        let compiled = resolver.resolve_node(&node);
+        match compiled.background {
+            Some(CompiledBackground::LinearGradient { angle, stops }) => {
+                assert_eq!(angle, core_angle, "compiled style preserves core angle");
+                assert_eq!(stops.len(), 2);
+                assert_eq!(stops[0].position, 0.0);
+                assert_eq!(stops[1].position, 100.0);
+            }
+            other => panic!("expected compiled gradient, got {other:?}"),
+        }
+
+        let tree = SemanticTree::new(
+            Node::new("app", Role::Window, "Demo")
+                .child(Node::new("screen", Role::Screen, "Demo").child(node)),
+        );
+        let html = render_document(&tree, &RenderOptions::default());
+        let expected = format!(
+            "linear-gradient({}deg, #FF0000 0%, #0000FF 100%)",
+            if expected_css.fract() == 0.0 {
+                format!("{}", expected_css as i32)
+            } else {
+                expected_css.to_string()
+            }
+        );
+        assert!(
+            html.contains(&expected),
+            "core {core_angle}deg should emit `{expected}` in HTML"
+        );
+    }
+}
+
+#[test]
+fn positioned_offsets_and_z_index_are_consistent_across_schema_compiled_style_and_html() {
+    let overlay = Node::new("overlay", Role::Positioned, "Overlay")
+        .description("top=20 left=30")
+        .style(NodeStyle::new().z_index(40))
+        .child(Node::new("overlay/content", Role::Text, "Overlay content"));
+    let tree = SemanticTree::new(
+        Node::new("app", Role::Window, "Demo")
+            .child(Node::new("screen", Role::Screen, "Demo").child(overlay)),
+    );
+    let issues = validate_tree_props(&tree);
+    assert!(
+        issues.is_empty(),
+        "positioned offsets must pass strict schema validation: {issues:#?}"
+    );
+
+    let theme = Theme::shadcn_zinc();
+    let compiled = StyleResolver::new(&theme, ThemeScheme::Light)
+        .resolve_node(tree.root.find("overlay").expect("overlay"));
+    assert_eq!(compiled.z_index, Some(40));
+    assert_eq!(compiled.background, None);
+
+    let html = render_document(&tree, &RenderOptions::default());
+    assert!(
+        html.contains("position:absolute;top:20px;left:30px;"),
+        "HTML should emit absolute positioned offsets"
+    );
+    assert!(
+        html.contains("z-index:40;"),
+        "HTML should serialize compiled z_index"
+    );
 }

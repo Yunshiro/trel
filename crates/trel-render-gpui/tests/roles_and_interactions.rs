@@ -292,7 +292,7 @@ fn scrollbar_rating_carousel_color_expansion_and_tree_update_locally() {
     let exp_bounds = bounds_of(&mut cx, &view, "exp");
     let exp_header = point(
         exp_bounds.origin.x + exp_bounds.size.width / 2.0,
-        exp_bounds.origin.y + px(10.0),
+        exp_bounds.origin.y + exp_bounds.size.height / 2.0,
     );
     cx.simulate_click(exp_header, Modifiers::default());
     draw(&mut cx);

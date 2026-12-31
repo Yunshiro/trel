@@ -44,6 +44,9 @@ token wiring.
   states, switch/checkbox/radio/buttons and banner.
 - `chinese_text_light.png` (300x180) — Chinese heading/text/input/buttons/tag
   plus mixed ASCII/CJK text blocks.
+- `app_shell_light.png` (360x240) — full-window `Window -> Scaffold -> Row`
+  shell with a 220px sidebar and a main area containing a heading, card,
+  button and input.
 
 ## Regenerate and verify
 
