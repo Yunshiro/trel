@@ -986,11 +986,23 @@ pub fn open_window(
 /// Runs a native GPUI application loop that displays `tree` in one window.
 ///
 /// This function blocks until the window is closed. Window-open errors are
-/// logged through GPUI's executor because the platform run loop returns `()`.
+/// printed to stderr and quit the app instead of leaving an invisible process.
 pub fn run(tree: SemanticTree, options: RenderOptions) {
     let application = gpui_platform::application();
     application.run(move |cx| {
-        open_window(cx, tree, options).detach_and_log_err(cx);
-        cx.activate(true);
+        let opening = open_window(cx, tree, options);
+        cx.spawn(async move |cx| match opening.await {
+            Ok(handle) => {
+                cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    cx.activate(true);
+                });
+            }
+            Err(error) => {
+                eprintln!("trel: failed to open native window: {error:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
 }
