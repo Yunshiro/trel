@@ -25,7 +25,7 @@ gpu-snapshot = [
 
 [dependencies]
 gpui.workspace = true
-gpui_platform.workspace = true
+gpui_platform = { workspace = true, features = ["font-kit"] }
 raw-window-handle.workspace = true
 accesskit.workspace = true
 serde.workspace = true
