@@ -447,7 +447,7 @@ pub(crate) fn wrap_explicit_style(
     {
         return element;
     }
-    let Some(overlay) = fallback_overlay(node) else {
+    let Some(overlay) = declared_style_overlay(node) else {
         return element;
     };
     let resolver = theme.style_resolver();
@@ -459,7 +459,7 @@ pub(crate) fn wrap_explicit_style(
 
 /// Resolves only the node's declared layers (variant/size/explicit style) on top of
 /// an empty base role so fallback wrappers never inherit unrelated Row geometry.
-fn fallback_overlay(node: &Node) -> Option<trel_core::NodeStyle> {
+fn declared_style_overlay(node: &Node) -> Option<trel_core::NodeStyle> {
     let mut overlay = trel_core::NodeStyle::new();
     if let Some(variant) = node.variant.as_deref() {
         overlay.merge_from(&trel_theme::variant_style(node.role, variant));
@@ -473,6 +473,46 @@ fn fallback_overlay(node: &Node) -> Option<trel_core::NodeStyle> {
     (overlay != trel_core::NodeStyle::new()).then_some(overlay)
 }
 
+/// Resolves a node's declared layers (variant, size, explicit `NodeStyle` and
+/// its active states) against an empty base role. Layout roles use this so
+/// table/list-oriented `Role::Row` defaults never leak into generic layout
+/// rows and component role defaults are not double-applied.
+pub(crate) fn resolve_declared_style(theme: &ResolvedTheme, node: &Node) -> CompiledStyle {
+    let Some(overlay) = declared_style_overlay(node) else {
+        return CompiledStyle::default();
+    };
+    theme
+        .style_resolver()
+        .resolve(Role::Stack, None, None, &node.state, Some(&overlay))
+}
+
+/// Resolves a node's complete style (role default < optional base overlay such
+/// as description layout props < variant/size < explicit `NodeStyle` < active
+/// states). Used by shell roles that keep their role defaults while letting
+/// description spacing and explicit `NodeStyle` override them.
+pub(crate) fn resolve_node_style_with_overrides(
+    theme: &ResolvedTheme,
+    node: &Node,
+    base_overlay: Option<&trel_core::NodeStyle>,
+) -> CompiledStyle {
+    let mut overlay = base_overlay.cloned().unwrap_or_default();
+    if let Some(variant) = node.variant.as_deref() {
+        overlay.merge_from(&trel_theme::variant_style(node.role, variant));
+    }
+    if let Some(size) = node.size.as_deref() {
+        overlay.merge_from(&trel_theme::size_style(node.role, size));
+    }
+    if let Some(style) = node.style.as_ref() {
+        overlay.merge_from(style);
+    }
+    let resolver = theme.style_resolver();
+    if overlay.is_empty() {
+        resolver.resolve(node.role, None, None, &node.state, None)
+    } else {
+        resolver.resolve(node.role, None, None, &node.state, Some(&overlay))
+    }
+}
+
 /// Roles whose static/stateful renderers resolve and apply the full
 /// [`CompiledStyle`] themselves.
 pub(crate) fn role_consumes_compiled_style(role: Role) -> bool {
@@ -484,6 +524,14 @@ pub(crate) fn role_consumes_compiled_style(role: Role) -> bool {
             | Role::Textarea
             | Role::Search
             | Role::NumberInput
+            | Role::Window
+            | Role::Screen
+            | Role::Scaffold
+            | Role::Row
+            | Role::Stack
+            | Role::Grid
+            | Role::Wrap
+            | Role::Padding
             | Role::Card
             | Role::Badge
             | Role::Tag
@@ -615,24 +663,60 @@ mod tests {
         approx(color.b, 0x30 as f32 / 255.0);
         approx(color.a, 0.5);
         assert!(role_consumes_compiled_style(Role::Button));
-        assert!(!role_consumes_compiled_style(Role::Window));
+        assert!(role_consumes_compiled_style(Role::Window));
+        assert!(role_consumes_compiled_style(Role::Screen));
+        assert!(role_consumes_compiled_style(Role::Scaffold));
+        assert!(role_consumes_compiled_style(Role::Row));
+        assert!(role_consumes_compiled_style(Role::Stack));
+        assert!(role_consumes_compiled_style(Role::Grid));
+        assert!(role_consumes_compiled_style(Role::Wrap));
+        assert!(role_consumes_compiled_style(Role::Padding));
     }
     #[test]
-    fn fallback_overlay_uses_only_declared_layers_without_row_defaults() {
+    fn declared_overlay_uses_only_declared_layers_without_row_defaults() {
         let form = Node::new("f", Role::Form, "Form").style(
             trel_core::NodeStyle::new().background(trel_core::ColorRef::token("surface.raised")),
         );
-        let overlay = fallback_overlay(&form).expect("explicit style overlay");
+        let overlay = declared_style_overlay(&form).expect("explicit style overlay");
         assert!(overlay.background.is_some());
         assert!(overlay.border.is_none(), "must not inherit Row border");
         assert!(overlay.padding.is_none(), "must not inherit Row padding");
         assert!(overlay.text.is_none(), "must not inherit Row text style");
 
         let banner = Node::new("a", Role::Banner, "Alert").variant("destructive");
-        let overlay = fallback_overlay(&banner).expect("variant overlay");
+        let overlay = declared_style_overlay(&banner).expect("variant overlay");
         assert!(overlay.background.is_some());
-        assert!(fallback_overlay(&Node::new("x", Role::Banner, "Alert")).is_none());
+        assert!(declared_style_overlay(&Node::new("x", Role::Banner, "Alert")).is_none());
     }
+    #[test]
+    fn declared_layout_style_skips_row_defaults_and_screen_has_default_spacing() {
+        let theme = ResolvedTheme::light();
+        let plain_row = resolve_declared_style(&theme, &Node::new("r", Role::Row, "Row"));
+        assert!(
+            plain_row.is_empty(),
+            "layout Row must not inherit table-row border/padding/text defaults"
+        );
+        let styled_row = Node::new("r", Role::Row, "Row").style(
+            NodeStyle::new()
+                .gap(Dimension::px(20.0))
+                .background(trel_core::ColorRef::hex("#112233")),
+        );
+        let compiled = resolve_declared_style(&theme, &styled_row);
+        assert_eq!(compiled.gap, Some(ResolvedDimension::Px(20.0)));
+        assert!(compiled.border.is_none());
+        assert!(background_color(&compiled).is_some());
+
+        let screen = resolve_node_style_with_overrides(
+            &theme,
+            &Node::new("s", Role::Screen, "Screen"),
+            None,
+        );
+        let padding = screen.padding.expect("default screen padding");
+        assert_eq!(padding.top, Some(ResolvedDimension::Px(24.0)));
+        assert_eq!(padding.left, Some(ResolvedDimension::Px(24.0)));
+        assert_eq!(screen.gap, Some(ResolvedDimension::Px(16.0)));
+    }
+
     #[test]
     fn label_text_style_strips_control_foreground_color() {
         let theme = ResolvedTheme::light();

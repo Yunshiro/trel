@@ -187,10 +187,13 @@ pub(crate) fn render_navigation_drawer_stateful(
 }
 
 pub(crate) fn render_scaffold_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
-    let inner = more::scaffold_with(node, ctx.theme, &mut |child| {
-        render_node_stateful(child, ctx)
-    });
-    wrap_probe(node, ctx, inner)
+    let probe = bounds_probe(ctx, &node.id);
+    more::scaffold_with_probe(
+        node,
+        ctx.theme,
+        &mut |child| render_node_stateful(child, ctx),
+        Some(probe),
+    )
 }
 
 pub(crate) fn render_refresh_indicator_stateful(

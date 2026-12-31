@@ -33,8 +33,9 @@ use crate::components::stateful_editor::{
 };
 use crate::components::style::{
     apply_label_text_style, apply_style, apply_text_style, background_color, border_color,
-    border_width, foreground_color, resolve_icon_button_style, resolve_with_selected,
-    state_background, state_border, uniform_radius, wrap_explicit_style,
+    border_width, foreground_color, resolve_declared_style, resolve_icon_button_style,
+    resolve_node_style_with_overrides, resolve_with_selected, state_background, state_border,
+    uniform_radius, wrap_explicit_style,
 };
 use crate::drag::{hit_test_drop_target, DragDropEvent};
 use crate::focus;
@@ -2245,28 +2246,7 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .font(theme.typography.font(TypeScale::Body));
 
     if root.role == Role::Window {
-        let mut flow = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .w_full()
-            .min_h(px(0.0));
-        let inner = {
-            let children: Vec<AnyElement> = root
-                .children
-                .iter()
-                .filter(|child| !is_root_overlay_role(child.role))
-                .map(|child| render_node_stateful(child, ctx))
-                .collect();
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .max_w(px(1120.0))
-                .children(children)
-        };
-        flow = flow.child(inner);
-        container = container.child(flow);
+        container = container.child(render_window_content(root, ctx));
     } else {
         container = container.child(render_node_stateful(root, ctx));
     }
@@ -2381,12 +2361,40 @@ fn render_window(root: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .into_any_element()
 }
 
+fn render_window_content(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
+    let theme = ctx.theme;
+    let compiled = resolve_node_style_with_overrides(
+        theme,
+        node,
+        layout::description_style_overrides(node).as_ref(),
+    );
+    let children: Vec<AnyElement> = node
+        .children
+        .iter()
+        .filter(|child| !is_root_overlay_role(child.role))
+        .map(|child| render_node_stateful(child, ctx))
+        .collect();
+    let element = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .size_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .bg(theme.colors.canvas.to_gpui())
+        .text_color(theme.colors.ink.to_hsla())
+        .font(theme.typography.font(TypeScale::Body))
+        .children(children);
+    let element = apply_style(element, &compiled);
+    probeable(element, ctx, &node.id).into_any_element()
+}
+
 pub(crate) fn render_node_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     if !node_visible(ctx.root, node, ctx.state) {
         return div().into_any_element();
     }
     let element = match RenderKind::for_role(node.role) {
-        RenderKind::Window => render_window(node, ctx),
+        RenderKind::Window => render_window_content(node, ctx),
         RenderKind::Screen => render_screen(node, ctx),
         RenderKind::Toolbar => render_toolbar(node, ctx),
         RenderKind::Row => render_row(node, ctx),
@@ -2527,6 +2535,11 @@ fn static_ctx<'a>(ctx: &'a RenderCtx<'_>) -> RenderContext<'a> {
 
 fn render_screen(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = resolve_node_style_with_overrides(
+        theme,
+        node,
+        layout::description_style_overrides(node).as_ref(),
+    );
     let children: Vec<AnyElement> = node
         .children
         .iter()
@@ -2537,12 +2550,12 @@ fn render_screen(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .flex()
         .flex_col()
         .w_full()
-        .max_w(px(1120.0))
-        .self_center()
-        .gap(px(theme.spacing.lg))
-        .p(px(theme.spacing.xl))
+        .flex_1()
+        .min_h(px(0.0))
         .children(children);
-    probeable(apply_box_constraints(element, node), ctx, &node.id).into_any_element()
+    let element = apply_box_constraints(element, node);
+    let element = apply_style(element, &compiled);
+    probeable(element, ctx, &node.id).into_any_element()
 }
 
 fn render_toolbar(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -2570,6 +2583,7 @@ fn render_toolbar(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 
 fn render_row(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = resolve_declared_style(theme, node);
     let table_row = node
         .children
         .iter()
@@ -2604,6 +2618,7 @@ fn render_row(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         element = element.opacity(0.6);
     }
     let element = apply_box_constraints(element.children(children), node);
+    let element = apply_style(element, &compiled);
     let mut stateful = element.id(node.id.clone());
     if crate::drag::is_drag_source(node) {
         let view = ctx.view.clone();
@@ -2620,6 +2635,7 @@ fn render_row(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
 
 fn render_stack(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = resolve_declared_style(theme, node);
     let align = layout::stack_alignment(node);
     let mut element = div().relative().flex().flex_col().gap(px(theme.spacing.sm));
     element = match align.items {
@@ -2639,11 +2655,13 @@ fn render_stack(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .map(|child| render_node_stateful(child, ctx))
         .collect();
     let element = apply_box_constraints(element.children(children), node);
+    let element = apply_style(element, &compiled);
     probeable(element, ctx, &node.id).into_any_element()
 }
 
 fn render_grid(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = resolve_declared_style(theme, node);
     let spec = layout::grid_spec(node);
     let drop_active = node.state.drop_target
         || (ctx.state.drag.is_dragging() && ctx.state.drag.target_id() == Some(node.id.as_str()));
@@ -2666,10 +2684,12 @@ fn render_grid(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
             .bg(theme.colors.accent_soft.to_gpui());
     }
     let element = apply_box_constraints(element.children(children), node);
+    let element = apply_style(element, &compiled);
     probeable(element, ctx, &node.id).into_any_element()
 }
 
 fn render_wrap(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
+    let compiled = resolve_declared_style(ctx.theme, node);
     let spec = layout::wrap_spec(node);
     let mut element = div()
         .relative()
@@ -2689,10 +2709,12 @@ fn render_wrap(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .map(|child| render_node_stateful(child, ctx))
         .collect();
     let element = apply_box_constraints(element.children(children), node);
+    let element = apply_style(element, &compiled);
     probeable(element, ctx, &node.id).into_any_element()
 }
 
 fn render_padding(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
+    let compiled = resolve_declared_style(ctx.theme, node);
     let spec = layout::padding_spec(node);
     let children: Vec<AnyElement> = node
         .children
@@ -2709,7 +2731,9 @@ fn render_padding(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .pb(px(spec.bottom))
         .pl(px(spec.left))
         .children(children);
-    probeable(apply_box_constraints(element, node), ctx, &node.id).into_any_element()
+    let element = apply_box_constraints(element, node);
+    let element = apply_style(element, &compiled);
+    probeable(element, ctx, &node.id).into_any_element()
 }
 
 fn render_scroll(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
@@ -2803,6 +2827,7 @@ fn render_card_stateful(node: &Node, ctx: &mut RenderCtx<'_>) -> AnyElement {
         .relative()
         .flex()
         .flex_col()
+        .min_w(px(0.0))
         .gap(px(theme.spacing.sm))
         .rounded(px(uniform_radius(&compiled, theme.radii.lg)))
         .border(px(border_width(&compiled, 1.0)))

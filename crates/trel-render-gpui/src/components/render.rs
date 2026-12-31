@@ -11,8 +11,9 @@ use crate::components::dispatch::RenderKind;
 use crate::components::more::apply_box_constraints;
 use crate::components::style::{
     apply_label_text_style, apply_style, apply_text_style, background_color, border_color,
-    border_width, foreground_color, resolve_icon_button_style, resolve_with_selected,
-    state_background, state_border, state_foreground, uniform_radius, wrap_explicit_style,
+    border_width, foreground_color, resolve_declared_style, resolve_icon_button_style,
+    resolve_node_style_with_overrides, resolve_with_selected, state_background, state_border,
+    state_foreground, uniform_radius, wrap_explicit_style,
 };
 use crate::icons;
 use crate::layout::{self, Align};
@@ -282,40 +283,42 @@ pub(crate) fn pressable(element: Stateful<Div>, enabled: bool, color: Color) -> 
 
 fn render_window(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    div()
+    let compiled = resolve_node_style_with_overrides(
+        theme,
+        node,
+        layout::description_style_overrides(node).as_ref(),
+    );
+    let element = div()
+        .relative()
         .flex()
         .flex_col()
-        .items_center()
         .size_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
         .bg(theme.colors.canvas.to_gpui())
         .text_color(theme.colors.ink.to_hsla())
         .font(theme.typography.font(TypeScale::Body))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .max_w(px(1120.0))
-                .children(render_children(node, ctx)),
-        )
-        .into_any_element()
+        .children(render_children(node, ctx));
+    apply_style(element, &compiled).into_any_element()
 }
 
 fn render_screen(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    apply_box_constraints(
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(1120.0))
-            .self_center()
-            .gap(px(theme.spacing.lg))
-            .p(px(theme.spacing.xl))
-            .children(render_children(node, ctx)),
+    let compiled = resolve_node_style_with_overrides(
+        theme,
         node,
-    )
-    .into_any_element()
+        layout::description_style_overrides(node).as_ref(),
+    );
+    let element = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.0))
+        .children(render_children(node, ctx));
+    let element = apply_box_constraints(element, node);
+    apply_style(element, &compiled).into_any_element()
 }
 
 fn render_toolbar(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
@@ -340,20 +343,20 @@ fn render_toolbar(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
 
 fn render_row(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
-    apply_box_constraints(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(theme.spacing.sm))
-            .children(render_children(node, ctx)),
-        node,
-    )
-    .into_any_element()
+    let compiled = resolve_declared_style(theme, node);
+    let element = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(theme.spacing.sm))
+        .children(render_children(node, ctx));
+    let element = apply_box_constraints(element, node);
+    apply_style(element, &compiled).into_any_element()
 }
 
 fn render_stack(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let theme = ctx.theme;
+    let compiled = resolve_declared_style(theme, node);
     let align = layout::stack_alignment(node);
     let mut element = div().flex().flex_col().gap(px(theme.spacing.sm));
     element = match align.items {
@@ -367,24 +370,25 @@ fn render_stack(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         Align::Center => element.justify_center(),
         Align::End => element.justify_end(),
     };
-    apply_box_constraints(element.children(render_children(node, ctx)), node).into_any_element()
+    let element = apply_box_constraints(element.children(render_children(node, ctx)), node);
+    apply_style(element, &compiled).into_any_element()
 }
 
 fn render_grid(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let compiled = resolve_declared_style(ctx.theme, node);
     let spec = layout::grid_spec(node);
-    apply_box_constraints(
-        div()
-            .grid()
-            .grid_cols(spec.cols)
-            .gap(px(spec.gap as f32))
-            .w_full()
-            .children(render_children(node, ctx)),
-        node,
-    )
-    .into_any_element()
+    let element = div()
+        .grid()
+        .grid_cols(spec.cols)
+        .gap(px(spec.gap as f32))
+        .w_full()
+        .children(render_children(node, ctx));
+    let element = apply_box_constraints(element, node);
+    apply_style(element, &compiled).into_any_element()
 }
 
 fn render_wrap(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let compiled = resolve_declared_style(ctx.theme, node);
     let spec = layout::wrap_spec(node);
     let mut element = div().flex().flex_row().flex_wrap().gap(px(spec.gap as f32));
     element = match spec.align {
@@ -393,24 +397,24 @@ fn render_wrap(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
         Align::End => element.items_end(),
         Align::Stretch => element.items_stretch(),
     };
-    apply_box_constraints(element.children(render_children(node, ctx)), node).into_any_element()
+    let element = apply_box_constraints(element.children(render_children(node, ctx)), node);
+    apply_style(element, &compiled).into_any_element()
 }
 
 fn render_padding(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
+    let compiled = resolve_declared_style(ctx.theme, node);
     let spec = layout::padding_spec(node);
-    apply_box_constraints(
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .pt(px(spec.top))
-            .pr(px(spec.right))
-            .pb(px(spec.bottom))
-            .pl(px(spec.left))
-            .children(render_children(node, ctx)),
-        node,
-    )
-    .into_any_element()
+    let element = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .pt(px(spec.top))
+        .pr(px(spec.right))
+        .pb(px(spec.bottom))
+        .pl(px(spec.left))
+        .children(render_children(node, ctx));
+    let element = apply_box_constraints(element, node);
+    apply_style(element, &compiled).into_any_element()
 }
 
 fn render_spacer() -> AnyElement {
@@ -1716,6 +1720,7 @@ fn render_card(node: &Node, ctx: &RenderContext<'_>) -> AnyElement {
     let mut card = div()
         .flex()
         .flex_col()
+        .min_w(px(0.0))
         .gap(px(theme.spacing.sm))
         .rounded(px(uniform_radius(&compiled, theme.radii.lg)))
         .border(px(border_width(&compiled, 1.0)))

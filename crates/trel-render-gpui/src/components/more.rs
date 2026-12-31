@@ -6,6 +6,7 @@ use trel_core::{Node, Role};
 use crate::components::render::{
     join_label_value, preferred_action, render_node, styled_text, ActionEvent, RenderContext,
 };
+use crate::components::style::{apply_style, resolve_node_style_with_overrides};
 use crate::icons;
 use crate::layout::{self, Align, Dimension};
 use crate::text::TypeScale;
@@ -928,18 +929,36 @@ pub(crate) fn scaffold_with(
     theme: &ResolvedTheme,
     render_child: &mut dyn FnMut(&Node) -> AnyElement,
 ) -> AnyElement {
-    let children: Vec<AnyElement> = node.children.iter().map(render_child).collect();
-    apply_box_constraints(
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .h_full()
-            .bg(theme.colors.canvas.to_gpui())
-            .children(children),
+    scaffold_with_probe(node, theme, render_child, None)
+}
+
+pub(crate) fn scaffold_with_probe(
+    node: &Node,
+    theme: &ResolvedTheme,
+    render_child: &mut dyn FnMut(&Node) -> AnyElement,
+    probe: Option<AnyElement>,
+) -> AnyElement {
+    let compiled = resolve_node_style_with_overrides(
+        theme,
         node,
-    )
-    .into_any_element()
+        layout::description_style_overrides(node).as_ref(),
+    );
+    let children: Vec<AnyElement> = node.children.iter().map(render_child).collect();
+    let element = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .bg(theme.colors.canvas.to_gpui())
+        .children(children);
+    let element = match probe {
+        Some(probe) => element.child(probe),
+        None => element,
+    };
+    let element = apply_box_constraints(element, node);
+    apply_style(element, &compiled).into_any_element()
 }
 
 pub(crate) fn statistic_element(node: &Node, theme: &ResolvedTheme) -> AnyElement {

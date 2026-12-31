@@ -12,6 +12,7 @@ pub mod outcome;
 pub mod params;
 pub mod patch;
 pub mod props;
+pub mod recipes;
 pub mod semantic;
 pub mod style;
 

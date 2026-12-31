@@ -954,9 +954,15 @@ fn overlay_style(radius: &str, padding: f32, gap: f32, shadow: ShadowRef) -> Nod
 fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
     use trel_core::Role::*;
     match role {
-        Window | Screen => NodeStyle::new()
+        Window => NodeStyle::new()
             .background(token("surface.canvas"))
             .foreground(token("text.primary"))
+            .text(body_text("base", 400, 1.5)),
+        Screen => NodeStyle::new()
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .padding(all_edges(24.0))
+            .gap(px(16.0))
             .text(body_text("base", 400, 1.5)),
         Scaffold => NodeStyle::new()
             .background(token("surface.canvas"))

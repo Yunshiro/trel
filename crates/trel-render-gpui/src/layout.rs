@@ -242,6 +242,52 @@ pub fn padding_spec(node: &Node) -> PaddingSpec {
     }
 }
 
+/// Parses optional `gap=N` and padding shorthand tokens (`p`, `px`, `py`,
+/// `pt`, `pr`, `pb`, `pl`) from free-form descriptions such as Window, Screen
+/// and Scaffold. Returns a `NodeStyle` overlay containing only the spacing
+/// fields actually declared, so role defaults stay in effect for absent sides.
+pub fn description_style_overrides(node: &Node) -> Option<trel_core::NodeStyle> {
+    let description = node.description.as_deref()?;
+    let mut values: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+    for token in description.split_whitespace() {
+        let Some((key, raw)) = token.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if !matches!(key, "p" | "px" | "py" | "pt" | "pr" | "pb" | "pl" | "gap") {
+            continue;
+        }
+        let Ok(value) = raw.trim().parse::<u32>() else {
+            continue;
+        };
+        values.insert(key, value);
+    }
+    if values.is_empty() {
+        return None;
+    }
+    let mut style = trel_core::NodeStyle::new();
+    let p = values.get("p").copied().map(|v| v.clamp(0, 256));
+    let px = values.get("px").copied().map(|v| v.clamp(0, 256)).or(p);
+    let py = values.get("py").copied().map(|v| v.clamp(0, 256)).or(p);
+    let top = values.get("pt").copied().map(|v| v.clamp(0, 256)).or(py);
+    let right = values.get("pr").copied().map(|v| v.clamp(0, 256)).or(px);
+    let bottom = values.get("pb").copied().map(|v| v.clamp(0, 256)).or(py);
+    let left = values.get("pl").copied().map(|v| v.clamp(0, 256)).or(px);
+    if top.is_some() || right.is_some() || bottom.is_some() || left.is_some() {
+        let dim = |v: Option<u32>| v.map(|v| trel_core::Dimension::px(v as f32));
+        style = style.padding(trel_core::Edges {
+            top: dim(top),
+            right: dim(right),
+            bottom: dim(bottom),
+            left: dim(left),
+        });
+    }
+    if let Some(gap) = values.get("gap") {
+        style = style.gap(trel_core::Dimension::px((*gap).clamp(0, 96) as f32));
+    }
+    (!style.is_empty()).then_some(style)
+}
+
 /// Parses `max-h=N` / `max-w=N` / `horizontal` with `value` fallback and the
 /// HTML preview clamps (`32..=4096`, vertical default `240`).
 pub fn scroll_spec(node: &Node) -> ScrollSpec {
@@ -549,6 +595,28 @@ mod tests {
                 left: 256.0
             }
         );
+    }
+
+    #[test]
+    fn description_style_overrides_parse_only_declared_spacing() {
+        assert!(description_style_overrides(&node(Role::Screen, "plain text")).is_none());
+        let styled = node(Role::Screen, "p=16 gap=24");
+        let overlay = description_style_overrides(&styled).expect("spacing overlay");
+        assert_eq!(overlay.gap, Some(trel_core::Dimension::px(24.0)));
+        let padding = overlay.padding.expect("padding");
+        assert_eq!(padding.top, Some(trel_core::Dimension::px(16.0)));
+        assert_eq!(padding.right, Some(trel_core::Dimension::px(16.0)));
+        assert_eq!(padding.bottom, Some(trel_core::Dimension::px(16.0)));
+        assert_eq!(padding.left, Some(trel_core::Dimension::px(16.0)));
+
+        let partial = node(Role::Window, "px=20 pl=8 gap=500");
+        let overlay = description_style_overrides(&partial).expect("partial spacing");
+        let padding = overlay.padding.expect("padding");
+        assert_eq!(padding.top, None, "unset sides keep role defaults");
+        assert_eq!(padding.bottom, None);
+        assert_eq!(padding.left, Some(trel_core::Dimension::px(8.0)));
+        assert_eq!(padding.right, Some(trel_core::Dimension::px(20.0)));
+        assert_eq!(overlay.gap, Some(trel_core::Dimension::px(96.0)));
     }
 
     #[test]
