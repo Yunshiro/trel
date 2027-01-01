@@ -5,7 +5,7 @@ set -eu
 # examples/tasks contains generated code that must match `trel gen` byte-for-byte,
 # so rustfmt is checked on the library/CLI crates only (same as CI).
 cargo fmt \
-  -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui \
+  -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-render-wgpu \
   -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite \
   -p trel-runtime -p trel-test -p trel-proto \
   -p trel-macros -p trel-cli -p trel-platform-windows \

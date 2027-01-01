@@ -1,0 +1,46 @@
+[package]
+name = "trel-render-wgpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# wgpu 31 / cosmic-text 0.19 require Rust 1.89+, newer than the rest of the
+# workspace (1.85). Keep this crate out of the workspace MSRV job.
+rust-version = "1.89"
+repository.workspace = true
+description = "Self-hosted wgpu/Taffy/cosmic-text native renderer for Trel semantic trees."
+keywords = ["ui", "wgpu", "renderer", "native", "semantic"]
+categories = ["gui"]
+
+[dependencies]
+wgpu.workspace = true
+winit.workspace = true
+taffy.workspace = true
+cosmic-text.workspace = true
+accesskit.workspace = true
+accesskit_winit.workspace = true
+png.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+raw-window-handle.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+trel-core.workspace = true
+trel-theme.workspace = true
+trel-platform-windows.workspace = true
+unicode-segmentation.workspace = true
+resvg = "0.49.0"
+usvg = "0.49.0"
+tiny-skia = "0.11.4"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+arboard = "3.7.0"
+
+[dev-dependencies]
+trel-runtime.workspace = true
+trel-render-html.workspace = true
+
+[lib]
+name = "trel_render_wgpu"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

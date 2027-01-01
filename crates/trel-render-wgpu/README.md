@@ -1,0 +1,264 @@
+# `trel-render-wgpu`
+
+Self-hosted native renderer for Trel semantic trees using:
+
+- `wgpu` for GPU painting and offscreen readback
+- `taffy` for layout
+- `cosmic-text` for shaping, CJK fallback, measurement and glyph rasterization
+- `winit` for the window/event/IME shell
+- `accesskit` + `accesskit_winit` for accessibility projection
+
+This crate does **not** depend on GPUI. It implements the M0–M3 **core slice** of
+`docs/NATIVE_WGPU_RENDERER_PLAN.md` (remaining M2–M4 gaps are listed below); HTML
+preview and the existing GPUI renderer remain intact.
+
+## Run
+
+```sh
+# Run tests (real GPU skip-gracefully when no adapter is available)
+cargo test -p trel-render-wgpu --locked
+
+# Render all fixtures light+dark to PNG with real wgpu offscreen
+cargo run -p trel-render-wgpu --example render_fixtures --locked -- target/trel-wgpu-fixtures
+
+# Render all 94-role parity sheets light+dark to PNG
+cargo run -p trel-render-wgpu --example render_fixtures --locked -- target/trel-wgpu-roles --roles
+
+# Same-tree HTML vs wgpu 2x comparison export (PNG + HTML + side-by-side index)
+cargo run -p trel-render-wgpu --example compare --locked -- target/trel-wgpu-compare
+
+# 94-role parity: strict props/styles, layout, scene markers, sheets, HTML contract
+cargo test -p trel-render-wgpu --test role_parity --locked
+cargo test -p trel-render-wgpu --test role_interactions --locked
+cargo test -p trel-render-wgpu --test html_contract --locked
+cargo test -p trel-render-wgpu --test role_goldens --locked
+
+# Interactive 94-role gallery application (search/categories/tabs/overlays)
+cargo run -p trel-render-wgpu --example gallery --locked
+cargo run -p trel-render-wgpu --example gallery --locked -- --snapshot gallery.png
+
+# Launch the native winit window (dashboard by default)
+cargo run -p trel-render-wgpu --example showcase --locked
+TREL_COLOR_SCHEME=dark cargo run -p trel-render-wgpu --example showcase --locked
+cargo run -p trel-render-wgpu --example showcase --locked -- --fixture chat_workspace --snapshot chat.png
+cargo run -p trel-render-wgpu --example showcase --locked -- --list
+
+# Timing smoke test
+cargo run --release -p trel-render-wgpu --example bench --locked
+```
+
+Golden snapshots are platform-specific because font rasterization differs per
+OS. Current checked-in goldens are under `tests/snapshots/macos/`; macOS
+requires those checked-in files, while Linux/Windows verify real GPU ink and
+compare platform goldens only when present. Set `TREL_REQUIRE_GPU=1` to fail
+instead of skipping when no wgpu adapter is available (CI sets it on all OSes).
+Regenerate after reviewing the diff:
+
+```sh
+UPDATE_SNAPSHOTS=1 cargo test -p trel-render-wgpu --test gpu_goldens --locked
+UPDATE_SNAPSHOTS=1 cargo test -p trel-render-wgpu --test role_goldens --locked
+```
+
+## Architecture
+
+```text
+SemanticTree + WgpuTheme (CompiledStyle via trel-theme)
+  ├─ tree::TreeReconciler       stable Node.id fingerprints / dirty stats
+  ├─ layout::LayoutEngine       Taffy flex/grid/absolute/scroll + text measure
+  ├─ text::TextEngine           cosmic-text shaping + SwashCache raster cache
+  ├─ icons::render_icon         embedded Lucide-style SVG icons, SVG raster cache
+  ├─ scene::SceneBuilder        role-specific visuals, per-corner radii, multi-stop gradients,
+  │                             multi-layer shadows, focus rings, clips, z-index
+  ├─ paint::WgpuRenderer        rounded-rect/text/image pipelines, surface or offscreen PNG
+  ├─ motion::MotionController   eased hover/press/focus transitions + overlay fade-in
+  ├─ input::InputState          hit-test, hover/press/focus, edits/IME, scroll
+  ├─ a11y::AccessibilityTree    AccessKit projection with stable FNV node ids
+  ├─ renderer::NativeRenderer   stateful integration + scene/a11y helpers
+  └─ platform::run              winit ApplicationHandler + accesskit_winit adapter
+```
+
+The interactive gallery application lives in `src/gallery.rs` +
+`examples/gallery.rs`: it uses all 94 roles across inline sample cards and
+open-on-demand overlay demos, with category sidebar/tabs, live search
+(`SetText`), sample value/checkbox/tag toggles, overlay open/close via
+`run_dynamic`, and an offscreen `--snapshot` mode. `run_dynamic` lets a host
+rebuild the semantic tree from `ActionEvent`s while preserving renderer-local
+drafts/motion/IME/accessibility.
+
+Fixtures (`snapshot.rs`): the primary `dashboard_light`, `form_states`, and
+`chat_workspace` (using `trel_core::recipes::chat`) fixtures plus
+`role_sample_node(role)`, `role_sample_tree(role)`, and `role_sheets()`. Role
+samples cover all 94 roles; `role_sheets()` returns 12 sheet fixtures:
+`roles_core`, `roles_core_2`, `roles_overlay` (anchored overlays + Toast), six
+modal overlay preview fixtures (`roles_overlay_dialog`,
+`roles_overlay_confirm_dialog`, `roles_overlay_drawer`,
+`roles_overlay_bottom_sheet`, `roles_overlay_command_palette`,
+`roles_overlay_loading_overlay`), `roles_form`, `roles_data`, and
+`roles_placeholders`. Each sheet includes the default sample plus compact state
+previews where the role schema supports them (hovered / selected or checked /
+focused / disabled, capped at three).
+
+## Current status (plan mapping)
+
+This is a working M0–M3 core slice with the 94-role parity closure implemented
+against `Role::ALL` (see `role_matrix.rs` and
+`docs/WGPU_94_ROLE_PARITY_PLAN.md`), still subject to the documented placeholder
+and pixel-parity boundaries below.
+
+| Plan item | Status |
+|---|---|
+| M0 spike | Done: real wgpu window/offscreen path, Taffy boxes, cosmic-text ASCII/CJK, PNG readback, release benchmark. Parley-vs-cosmic-text comparison spike was not run (cosmic-text chosen for this iteration). |
+| M1 static closure | 94/94 roles covered: `role_matrix` records 49 Core / 12 Overlay / 13 Form / 16 Data / 4 Placeholder with 90 dedicated role implementations and 4 explicit safe placeholders; deterministic role samples pass strict prop and style validation; layout + scene tests run light/dark at 900×700 and 360×700; per-role structural marker table covers all 94 samples; 12 role sheets rendered in light/dark (24 images) as real GPU goldens; HTML contract covers all 94 role sample trees with no diagnostics fallback; primary 3 fixtures + 6 goldens retained. Full HTML computed-box/pixel parity is not claimed. |
+| M2 interaction | Broad coverage: scroll-aware hit-test, pointer/hover/press/click, painted hover/pressed/focus overlays with eased motion, focus/Tab, edits/selection math, IME preedit/commit, wheel propagation, scroll translation + clip, Scrollbar drag/track-click scrolling, Calendar/TreeView/Carousel/picker keyboard interactions, Upload `FileDropped` action routing, CodeViewer/RichText internal scrolling, overlay placement/scrim/z-order with modal focus trap, Escape/outside dismiss and focus restore, renderer-local caret/selection/preedit overlays, clipboard copy/cut/paste, hover/focus tooltip visibility, virtualized layout metrics. Real-device IME/screen-reader QA remains pending. |
+| M3 accessibility/platform | Core done / partial: winit shell, HiDPI conversion, IME enable/cursor area, AccessKit tree/stable ids/action mapping/`accesskit_winit` adapter, draft/focus/scroll/clip bounds, 60fps animation loop only while motion is active. Real screen-reader and per-OS IME QA remain pending. |
+| M4 polish | 94-role visuals closed with dedicated anatomy for controls, overlays, pickers, data/rich content (chart paths, Markdown blocks, code syntax/diff, heatmap, timeline/tree/table, local image decode) and explicit safe placeholders for embedded/media roles. Bundled Geist/Geist Mono, SVG icons, per-corner radii, 4-stop gradients, multi-layer shadows, focus rings, state motion and same-tree 2x HTML comparison remain. Remaining limits are listed below. |
+
+### Review-hardened behavior
+
+The first-round adversarial review findings are addressed in code/tests:
+
+- HiDPI pointer and wheel coordinates convert physical→logical.
+- IME is enabled for editable focus, cursor area follows layout, preedit
+  (including empty cancel) is shown via the effective tree, and focus changes
+  clear composition.
+- Renderer-local hover/pressed/focus state is applied to resolved styles for
+  layout/scene/accessibility; edits and preedit are measured and exposed to
+  layout/a11y; drafts reconverge when the host accepts/rejects/removes values.
+- Scroll-aware hit-testing/caret coordinates, wheel propagation past
+  non-scrolling nodes, List max-height/overflow clipping, offscreen paint
+  culling, inherited/group opacity, and Tooltip-child exclusion are tested.
+- AccessKit actions ignore disabled nodes; tree remap preserves metadata;
+  scrolled/clipped nodes expose translated/clamped physical bounds.
+- Offscreen/text targets validate device limits; surface Outdated/Lost retries
+  reconfigure; winit window instances pass a display handle for GLES/Wayland.
+- Non-macOS golden tests verify real GPU ink without requiring missing platform
+  goldens (macOS requires its checked-in goldens); `TREL_REQUIRE_GPU` turns a
+  missing adapter into a hard failure and CI sets it on all matrix OSes.
+- Role parity tests assert a structural marker for every one of the 94 roles,
+  state-preview scene differences for applicable roles, action/focus/scroll or
+  overlay effects for interactive roles, and focused integration interactions
+  for Scrollbar/Calendar/TreeView/Carousel/pickers/Upload/Pagination/
+  Breadcrumb/Stepper.
+
+### Deliberate decisions / known limits
+
+- **Fonts**: Geist Regular/Italic/Medium/SemiBold/Bold and Geist Mono Regular/Medium
+  are bundled under `assets/fonts/` (SIL OFL, see `LICENSE.txt`) and loaded before
+  host system fonts for CJK fallback. Fallback diagnostics remain available via
+  `TextEngine::fallback_report()`.
+- **Gradients**: up to 4 stops render exactly; >4 stops are deterministically
+  resampled to 4 points in linear space.
+- **Shadows**: multiple non-inset CSS layers are rendered; `inset` and malformed
+  layer syntax are skipped. Soft shadows are approximate blurred rectangles.
+- **Radii**: all four corners are respected by the wgpu shader.
+- **Icons**: embedded Lucide-style SVG set (search, inbox, upload, x, check,
+  chevrons, settings, plus, send, arrow-up, more, bell, moon, sun, home, folder,
+  file, file-text, terminal, message-square, user, users, code, git-branch, play,
+  pause, square, circle, loader, alert-circle, info, trash, edit, copy,
+  refresh-cw, star, heart, external-link, aliases) rendered with `resvg` and
+  cached. Unknown icon names fall back to glyphs/none.
+- **Role visuals**: all 94 roles have dedicated scene/anatomy or an explicit safe
+  placeholder: 90 implemented roles cover layout/controls/text, overlays/menus,
+  forms/pickers, data/rich content (Table/TreeView/Timeline/Carousel/Statistic/
+  Heatmap/Chart/CodeViewer/RichText/Image/Scrollbar/Breadcrumb/Pagination/
+  Stepper), and the 4 placeholder roles are `Map`, `WebView`, `Video`, `Canvas`.
+  `Canvas` paints a deterministic demo grid/path; arbitrary host draw callbacks
+  are not wired into `SceneBuilder`.
+- **Media limits**: `Image` loads only local relative raster images when
+  `SceneOptions.allow_local_images` + `asset_root` are explicitly configured;
+  remote URLs, `data:` sources and traversal/unsafe paths fall back to the
+  labelled placeholder with no network access. `WebView` is a static labelled
+  placeholder (no embedded browser, no URL fetch); `Map` is an offline stylized
+  map placeholder; `Video` is a poster/play/duration placeholder with no decode,
+  autoplay or network. `Chart` supports line/area/bar/pie/donut from CSV values.
+- **Text**: cosmic-text shaping/CJK, alignment, underline, transform,
+  ellipsis/clamp truncation; single-line controls are vertically centered.
+- **Motion**: hover/press/focus colors/borders/opacity ease over 180ms; overlay
+  roles fade in over 180ms. Headless snapshots stay static/immediate; the winit
+  window runs 60fps redraw only while a transition is active.
+- **Editing**: renderer-local drafts/preedit are shown in layout/scene/a11y without
+  mutating the host tree; hosts receive `SetText` events. Focused editors paint
+  caret/selection/IME composition-underline overlays; copy/cut/paste/select-all
+  use an internal clipboard with best-effort OS `arboard` mirroring. Upload
+  handles focus/click and `InputEvent::FileDropped` (emits the declared
+  `Drag`/`Click` action with the dropped path and highlights the drop target)
+  but does not perform network upload transport; winit OS file-drop event
+  wiring and platform candidate-window positioning still need desktop QA/host
+  wiring.
+- **List virtualization**: `List`/`Table`/`TreeView` use fixed-height windowed
+  layout (visible rows + overscan; spacers/absolute model positions; scroll
+  extent via `VirtualMetrics`) when more than 32 children or `virtual`/`item-h`
+  tokens are present. Dynamic per-row height caching is not implemented yet.
+- **Overlays**: overlay roles are measured against the viewport, placed with
+  anchoring/flip/clamp, z-ordered (descendants inherit the overlay layer and
+  nested overlays stack above hosts) and given modal scrims; input routes
+  Escape / outside dismissal to the top modal or dismissable overlay, traps
+  focus within modals and restores focus; Tooltip bubbles only paint while
+  their trigger is hovered or focused. DatePicker/TimePicker/ColorPicker and
+  Combobox/MultiSelect do not synthesize popup contents themselves: the host
+  tree supplies the calendar/time/palette/listbox overlay and keyboard
+  activation/option navigation emits declared actions. Hover-delay timers,
+  pointer-anchor placement for context menus and carousel autoplay still
+  depend on the host loop; TreeView has no type-ahead search and Stepper only
+  navigates through declared child actions.
+- **Scrollbar**: visual track/thumb, wheel/PageUp/Down scrolling and direct
+  pointer thumb dragging/track click are wired into `InputState` (mapping to
+  the enclosing scrollable node's offset); disabled scrollbars ignore input.
+- **Canvas**: emits deterministic grid/path demo content and exposes
+  `SceneCommand::Path(PathCommand)` plus `content::path_command` for hosts;
+  arbitrary per-node host draw callbacks are not called from `SceneBuilder` yet.
+- **Platform drag/drop + multi-window**: winit single-window shell maps OS
+  `WindowEvent::DroppedFile` to `InputEvent::FileDropped`, which `InputState`
+  routes to Upload actions; end-to-end desktop drag/drop QA, multi-window state
+  persistence and platform tray/notifications reuse of `trel-platform-*` remain
+  follow-up.
+- **Cross-platform CI**: workspace tests run on Linux/macOS/Windows; the
+  `native-render-wgpu` job runs on Ubuntu (lavapipe software Vulkan), macOS
+  (Metal) and Windows with `TREL_REQUIRE_GPU=1`, so real wgpu offscreen
+  rendering/ink checks cannot skip. macOS goldens are checked in and required;
+  Linux/Windows verify ink and compare platform goldens when present (their
+  platform goldens still need generation/commit). Real screen-reader/IME
+  candidate testing remains a manual QA checklist.
+- **Platform shell**: `run()` hosts a static tree; dynamic hosts should drive
+  `NativeRenderer` + `WgpuRenderer` directly or rebuild their tree around action
+  callbacks. Surface errors do not busy-loop redraws.
+- **MSRV**: this crate declares `rust-version = "1.89"` isolated from the
+  workspace 1.85 MSRV job like GPUI.
+
+## Benchmark notes
+
+Local macOS release build (`examples/bench`, dashboard fixture 960×680, 1x,
+including GPU→CPU readback):
+
+- renderer/device init: ~156 ms cold (varies with shader/font cache warmup)
+- first frame: ~0.95 s cold (Metal first submit/pipeline warmup + first text
+  rasterization); warm frame build+scene+paint+readback: ~7.1 ms average over 20
+  frames after measure/raster cache hits.
+- Text raster images/measurements are cached in `TextEngine`; `WgpuRenderer`
+  keeps a cross-frame texture cache (512 entries / 64 MiB, LRU) for text,
+  image and path textures with hit/miss stats (`PaintStats`). Cold first-frame
+  and steady-state numbers are only a dashboard 960×680@1x smoke benchmark;
+  the full §8.5 matrix (10k/100k list scroll, streaming tokens, IME latency)
+  remains to be recorded.
+
+## Not implemented yet (next steps)
+
+- Parley spike comparison; additional script/CJK font assets beyond system fallback.
+- Remote/network media or embedded browser/map/video decoding, SVG images in
+  `Image`, arbitrary host Canvas draw callbacks, richer chart types, and
+  pixel-exact HTML parity for all 94 roles.
+- Host-synthesized popup contents for DatePicker/TimePicker/ColorPicker and
+  Combobox/MultiSelect beyond declared actions; Carousel autoplay, TreeView
+  type-ahead, and built-in Stepper navigation.
+- Large-scale windowed List/Table/TreeView performance hardening and benchmark
+  matrix; offscreen culling/virtual metrics exist but full 10k/100k parity
+  benchmarks are follow-up; virtualization remains fixed-row-height.
+- End-to-end desktop file-drop QA (winit `DroppedFile` → `InputEvent::FileDropped`
+  → Upload action path exists); Upload network transport is intentionally out of
+  scope.
+- More animation types (dialog slide/scale, stagger/list enter), reduced-motion option.
+- Real-device screen-reader/IME QA and Linux/Windows role golden
+  generation/commit (checked-in goldens are macOS; other platforms verify real
+  GPU ink and compare goldens when present).
+- Full HTML computed-box contract matrix and §8.5 benchmark matrix beyond the
+  dashboard smoke benchmark.

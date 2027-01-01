@@ -20,7 +20,7 @@ jobs:
       # that must match `trel gen` byte-for-byte, so rustfmt is checked on the library/CLI crates.
       - run: >-
           cargo fmt
-          -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui
+          -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-render-wgpu
           -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite
           -p trel-runtime -p trel-test -p trel-proto
           -p trel-macros -p trel-cli -p trel-platform-windows -p trel-platform-macos
@@ -49,6 +49,47 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked --all-targets
+
+  native-render-wgpu:
+    name: native render (wgpu 94-role parity: ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUST_BACKTRACE: "1"
+      UPDATE_SNAPSHOTS: "0"
+      # Every matrix OS must provide a real (or software Vulkan) wgpu adapter;
+      # GPU golden tests fail instead of silently skipping if none is found.
+      TREL_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install software Vulkan (lavapipe) and fonts on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri \
+            libxkbcommon0 libfontconfig1 fonts-dejavu-core fonts-noto-cjk
+          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+            echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
+            echo "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
+          fi
+          echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
+      - name: wgpu renderer tests (lib + integration + 94-role parity/interactions)
+        run: >-
+          cargo test -p trel-render-wgpu --locked
+          --lib --test renderer_integration --test role_parity
+          --test role_interactions --test html_contract
+      - name: Real GPU offscreen golden verification
+        run: |
+          cargo test -p trel-render-wgpu --test gpu_goldens --locked
+          cargo test -p trel-render-wgpu --test role_goldens --locked
+      - name: Offscreen fixture export smoke
+        run: cargo run -p trel-render-wgpu --example render_fixtures --locked -- target/trel-wgpu-fixtures
 
   native-render-windows:
     name: native render (windows, headless mock platform)
@@ -184,7 +225,7 @@ jobs:
       # on it are excluded from the 1.85 MSRV job.
       - run: >-
           cargo check --workspace --all-targets --locked
-          --exclude trel-render-gpui --exclude trel-contract-tests --exclude trel-bench
+          --exclude trel-render-gpui --exclude trel-render-wgpu --exclude trel-contract-tests --exclude trel-bench
 
   example-and-scaffold:
     name: example + scaffold e2e
