@@ -1045,6 +1045,7 @@ pub(crate) fn field_wrapper_role(role: Role) -> bool {
             | Role::MaskedInput
             | Role::OtpInput
             | Role::TagInput
+            | Role::MultiSelect
     )
 }
 
@@ -1052,7 +1053,7 @@ pub(crate) fn field_wrapper_role(role: Role) -> bool {
 pub(crate) fn field_wrapper_hint(node: &Node) -> String {
     if matches!(
         node.role,
-        Role::TextInput | Role::Textarea | Role::Search | Role::Combobox
+        Role::TextInput | Role::Textarea | Role::Search | Role::Combobox | Role::MultiSelect
     ) {
         node.compile_props().free_text().trim().to_string()
     } else {
@@ -1228,6 +1229,7 @@ pub(crate) fn collapsed_expansion_descendants(tree: &SemanticTree) -> HashSet<St
         }
         let child_hidden = hidden
             || expanded_hidden
+            || (node.role == Role::MultiSelect && node.state.expanded == Some(false))
             || (node.role == Role::ExpansionTile && node.state.expanded != Some(true))
             || (node.role == Role::TabPanel && !node.state.selected)
             || (node.role == Role::ListItem && node.state.expanded == Some(false));
@@ -2198,6 +2200,68 @@ fn build_node_style(
         style.padding.top = LengthPercentage::length(base + 22.0);
     }
 
+    if role == Role::TagInput {
+        style.flex_direction = FlexDirection::Row;
+        style.flex_wrap = FlexWrap::Wrap;
+        style.align_items = AlignItems::CENTER;
+        style.justify_content = JustifyContent::FLEX_START;
+        style.size.width = TaffyDimension::percent(1.0);
+        style.size.height = TaffyDimension::auto();
+        style.min_size.height = LengthPercentageAuto::length(36.0);
+        style.gap = square_lp(8.0);
+    }
+    if role == Role::Upload {
+        let reserved = geometry::upload_reserved_height(node);
+        style.flex_direction = FlexDirection::Row;
+        style.flex_wrap = FlexWrap::Wrap;
+        style.align_items = AlignItems::CENTER;
+        style.justify_content = JustifyContent::CENTER;
+        style.size.width = TaffyDimension::percent(1.0);
+        style.size.height = TaffyDimension::auto();
+        style.padding = taffy::Rect {
+            left: LengthPercentage::length(24.0),
+            right: LengthPercentage::length(24.0),
+            top: LengthPercentage::length(24.0 + reserved),
+            bottom: LengthPercentage::length(24.0),
+        };
+        style.gap = square_lp(8.0);
+        if node.children.is_empty() {
+            style.min_size.height = LengthPercentageAuto::length(24.0 + reserved + 24.0);
+        } else {
+            style.min_size.height = LengthPercentageAuto::length(0.0);
+        }
+    }
+    if role == Role::MultiSelect {
+        style.size.width = TaffyDimension::percent(1.0);
+        if node.state.expanded == Some(false) {
+            style.flex_direction = FlexDirection::Row;
+            style.align_items = AlignItems::CENTER;
+            style.justify_content = JustifyContent::SPACE_BETWEEN;
+            style.size.height = TaffyDimension::length(36.0);
+            style.min_size.height = LengthPercentageAuto::length(0.0);
+            style.max_size.height = LengthPercentageAuto::auto();
+            style.padding = taffy::Rect {
+                left: LengthPercentage::length(12.0),
+                right: LengthPercentage::length(12.0),
+                top: LengthPercentage::length(0.0),
+                bottom: LengthPercentage::length(0.0),
+            };
+            style.gap = square_lp(12.0);
+            style.overflow.x = TaffyOverflow::Visible;
+            style.overflow.y = TaffyOverflow::Visible;
+        } else {
+            style.flex_direction = FlexDirection::Column;
+            style.align_items = AlignItems::STRETCH;
+            style.justify_content = JustifyContent::FLEX_START;
+            style.size.height = TaffyDimension::auto();
+            style.min_size.height = LengthPercentageAuto::length(0.0);
+            style.max_size.height = LengthPercentageAuto::length(180.0);
+            style.padding = taffy::Rect::length(12.0);
+            style.gap = square_lp(12.0);
+            style.overflow.x = TaffyOverflow::Visible;
+            style.overflow.y = TaffyOverflow::Scroll;
+        }
+    }
     if role == Role::Rating {
         style.flex_direction = FlexDirection::Row;
         style.align_items = AlignItems::CENTER;
@@ -2925,7 +2989,7 @@ fn display_text(node: &Node) -> Option<String> {
                 label.to_string()
             }
         }
-        Role::DatePicker => return None,
+        Role::DatePicker | Role::Upload | Role::MultiSelect => return None,
         Role::TextInput
         | Role::Search
         | Role::NumberInput
@@ -2935,7 +2999,6 @@ fn display_text(node: &Node) -> Option<String> {
         | Role::Textarea
         | Role::RichText
         | Role::Combobox
-        | Role::MultiSelect
         | Role::TimePicker
         | Role::ColorPicker => {
             if !value.is_empty() {
@@ -4259,7 +4322,7 @@ mod tests {
             (Role::Heatmap, Some(160.0), None),
             (Role::Image, Some(160.0), None),
             (Role::Carousel, Some(200.0), None),
-            (Role::Upload, Some(120.0), None),
+            (Role::Upload, Some(98.25), None),
             (Role::CodeViewer, None, None),
             (Role::RichText, None, None),
             (Role::TreeView, None, None),

@@ -367,3 +367,233 @@ pub fn is_synthesized_control(role: Role) -> bool {
         Role::Pagination | Role::Calendar | Role::DatePicker | Role::Rating
     )
 }
+
+/// Reserved height inside an Upload card for the synthetic icon/title/desc
+/// stack (does not include the card's 24px top/bottom padding).
+pub fn upload_reserved_height(node: &Node) -> f32 {
+    const GAP: f32 = 8.0;
+    const ICON: f32 = 22.0;
+    const TITLE_H: f32 = 20.25;
+    const DESC_H: f32 = 18.0;
+    let title = {
+        let label = node.label.trim();
+        if !label.is_empty() {
+            label.to_string()
+        } else {
+            node.value.as_deref().unwrap_or("").trim().to_string()
+        }
+    };
+    let desc = node
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_some();
+    let mut height = ICON;
+    if !title.is_empty() {
+        height += GAP + TITLE_H;
+    }
+    if desc {
+        height += GAP + DESC_H;
+    }
+    if !node.children.is_empty() {
+        // Flex gap before the actions wrapper plus its 8px top margin.
+        height += GAP + 8.0;
+    }
+    height
+}
+
+#[derive(Clone, Debug)]
+pub struct TagChipGeometry {
+    pub rect: Rect,
+    pub label: Rect,
+    pub remove: Option<Rect>,
+    pub tag: String,
+    pub index: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct TagInputGeometry {
+    pub chips: Vec<TagChipGeometry>,
+    pub field: Rect,
+    pub pending: String,
+}
+
+pub const TAG_CHIP_HEIGHT: f32 = 24.0;
+pub const TAG_CHIP_RADIUS: f32 = 999.0;
+pub const TAG_FIELD_HEIGHT: f32 = 36.0;
+pub const TAG_FIELD_MIN_WIDTH: f32 = 120.0;
+
+/// Splits a tag-input value into committed chips and the pending input text.
+/// When focused, the last comma-delimited segment is the editable input text.
+pub fn tag_value_parts(value: &str, focused: bool) -> (Vec<String>, String) {
+    let raw = value.trim_end();
+    let mut tags = Vec::new();
+    let pending;
+    if focused {
+        let mut segments = raw.split(',').collect::<Vec<_>>();
+        let last = segments.pop().unwrap_or("");
+        pending = last.trim().to_string();
+        for segment in segments {
+            let tag = segment.trim();
+            if !tag.is_empty() && !tags.iter().any(|existing| existing == tag) {
+                tags.push(tag.to_string());
+            }
+        }
+    } else {
+        pending = String::new();
+        for segment in raw.split([',', '\n']) {
+            let tag = segment.trim();
+            if !tag.is_empty() && !tags.iter().any(|existing| existing == tag) {
+                tags.push(tag.to_string());
+            }
+        }
+    }
+    (tags, pending)
+}
+
+fn tag_text_width(tag: &str) -> f32 {
+    tag.chars()
+        .map(|ch| if ch.is_ascii() { 6.4 } else { 11.5 })
+        .sum()
+}
+
+pub fn tag_chip_width(tag: &str, has_remove: bool) -> f32 {
+    // Border-box: padding-left 8 + label + [gap 4 + remove 16] + padding-right 4 + borders 2.
+    let base = 8.0 + tag_text_width(tag) + 4.0 + 2.0;
+    if has_remove {
+        base + 4.0 + 16.0
+    } else {
+        base
+    }
+}
+
+/// Lays out wrapped tag chips and the trailing auto-width input field inside
+/// the control rectangle.
+pub fn tag_input_geometry(
+    value: &str,
+    focused: bool,
+    has_remove: bool,
+    rect: Rect,
+) -> TagInputGeometry {
+    let (tags, pending) = tag_value_parts(value, focused);
+    let gap = 8.0f32;
+    let max_right = rect.right().max(rect.x);
+    let mut rows: Vec<Vec<(usize, f32, f32)>> = Vec::new();
+    let mut row_end = rect.x;
+    let mut current: Vec<(usize, f32, f32)> = Vec::new();
+    let widths: Vec<f32> = tags
+        .iter()
+        .map(|tag| tag_chip_width(tag, has_remove))
+        .collect();
+    for (index, width) in widths.iter().enumerate() {
+        let width = width.min((rect.width).max(0.0));
+        let start = if current.is_empty() {
+            rect.x
+        } else {
+            row_end + gap
+        };
+        if !current.is_empty() && start + width > max_right + 0.01 {
+            rows.push(std::mem::take(&mut current));
+            let start = rect.x;
+            row_end = start + width;
+            current.push((index, start, width));
+        } else {
+            row_end = start + width;
+            current.push((index, start, width));
+        }
+    }
+    if !current.is_empty() {
+        rows.push(current);
+    }
+    // Decide whether the input field fits on the last chip row.
+    let last_end = rows
+        .last()
+        .and_then(|row| row.last())
+        .map(|(_, x, width)| x + width)
+        .unwrap_or(rect.x);
+    let has_chips = !rows.is_empty();
+    let gap_before_field = if has_chips { gap } else { 0.0 };
+    let remaining = max_right - (last_end + gap_before_field);
+    let field_on_last_row = remaining >= TAG_FIELD_MIN_WIDTH;
+    if has_chips && !field_on_last_row {
+        rows.push(Vec::new());
+    }
+    let row_count = rows.len().max(1);
+    let field_row = if !has_chips {
+        0
+    } else if field_on_last_row {
+        rows.len() - 1
+    } else {
+        row_count - 1
+    };
+    let row_heights: Vec<f32> = (0..row_count)
+        .map(|row| {
+            if row == field_row {
+                TAG_FIELD_HEIGHT
+            } else {
+                TAG_CHIP_HEIGHT
+            }
+        })
+        .collect();
+    let mut row_tops = Vec::with_capacity(row_count);
+    let mut y = rect.y;
+    for height in &row_heights {
+        row_tops.push(y);
+        y += height + gap;
+    }
+    let mut chips = Vec::new();
+    if has_chips {
+        for (row_index, items) in rows.iter().enumerate() {
+            for &(index, x, width) in items {
+                let row_top = row_tops.get(row_index).copied().unwrap_or(rect.y);
+                let row_height = row_heights
+                    .get(row_index)
+                    .copied()
+                    .unwrap_or(TAG_CHIP_HEIGHT);
+                let chip_y = row_top + ((row_height - TAG_CHIP_HEIGHT) / 2.0).max(0.0);
+                let chip_rect = Rect::new(x, chip_y, width, TAG_CHIP_HEIGHT);
+                let remove = has_remove.then(|| {
+                    Rect::new(
+                        chip_rect.right() - 1.0 - 4.0 - 16.0,
+                        chip_rect.y + 4.0,
+                        16.0,
+                        16.0,
+                    )
+                });
+                let label_width =
+                    (chip_rect.width - 8.0 - 4.0 - 2.0 - if has_remove { 4.0 + 16.0 } else { 0.0 })
+                        .max(0.0);
+                let label = Rect::new(
+                    chip_rect.x + 1.0 + 8.0,
+                    chip_rect.y,
+                    label_width,
+                    chip_rect.height,
+                );
+                chips.push(TagChipGeometry {
+                    rect: chip_rect,
+                    label,
+                    remove,
+                    tag: tags[index].clone(),
+                    index,
+                });
+            }
+        }
+    }
+    let field_y = row_tops.get(field_row).copied().unwrap_or(rect.y);
+    let field_x = if has_chips && field_on_last_row {
+        last_end + gap
+    } else {
+        rect.x
+    };
+    let field_width = if has_chips && field_on_last_row {
+        (max_right - field_x).max(0.0)
+    } else {
+        rect.width.max(0.0)
+    };
+    TagInputGeometry {
+        chips,
+        field: Rect::new(field_x, field_y, field_width, TAG_FIELD_HEIGHT),
+        pending,
+    }
+}

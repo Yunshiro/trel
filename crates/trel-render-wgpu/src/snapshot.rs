@@ -409,8 +409,12 @@ pub fn role_sample_node(role: Role) -> Node {
                     })),
             ),
         MultiSelect => Node::new("sample", MultiSelect, "Tags")
-            .value("Alpha, Beta")
-            .action(Action::Click),
+            .description("Choose tags")
+            .expanded(false)
+            .action(Action::Click)
+            .child(Node::new("sample/alpha", Checkbox, "Alpha").checked(true))
+            .child(Node::new("sample/beta", Checkbox, "Beta").checked(true))
+            .child(Node::new("sample/gamma", Checkbox, "Gamma")),
         DatePicker => Node::new("sample", DatePicker, "Due date")
             .description("month=2027-01")
             .value("2027-01-15")
@@ -423,6 +427,7 @@ pub fn role_sample_node(role: Role) -> Node {
             .value("#2563EB")
             .action(Action::Click),
         TagInput => Node::new("sample", TagInput, "Tags")
+            .description("Add tags")
             .value("alpha, beta, gamma")
             .action(Action::SetText),
         MaskedInput => Node::new("sample", MaskedInput, "Card number")
@@ -451,7 +456,8 @@ pub fn role_sample_node(role: Role) -> Node {
             .action(Action::Click),
         Upload => Node::new("sample", Upload, "Drop files here")
             .description("PNG or JPG up to 5 MB")
-            .action(Action::Click),
+            .action(Action::Click)
+            .child(sample_button("sample/browse", "Browse")),
         Table => Node::new("sample", Table, "Team").children(vec![
             Node::new("sample/header/name", ColumnHeader, "Name")
                 .value("asc")

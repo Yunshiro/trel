@@ -283,6 +283,20 @@ impl SceneBuilder {
                     text.color = Some(fg);
                 }
             }
+            if node.role == Role::MultiSelect && node.state.expanded == Some(false) {
+                style =
+                    theme
+                        .style_resolver()
+                        .resolve(Role::Combobox, None, None, &node.state, None);
+                if let Some(text) = style.text.as_mut() {
+                    text.font_size = Some(CompiledFontSize::Px(14.0));
+                    text.font_weight = Some(400);
+                    text.line_height = Some(trel_core::LineHeight::Multiple(1.5));
+                    text.color = Some(compiled_color(
+                        theme.token_color_or("--text-primary", theme.foreground()),
+                    ));
+                }
+            }
             if node.role == Role::Drawer
                 && crate::overlay::drawer_side(node) == crate::overlay::OverlaySide::Left
             {
@@ -596,6 +610,7 @@ impl SceneBuilder {
                 && !choice_role
                 && !slider_role
                 && !segment_child
+                && node.role != Role::TagInput
                 && !crate::overlay::is_overlay_role(node.role)
             {
                 let base = theme.focus_ring();
@@ -2430,7 +2445,7 @@ impl<'a> RoleDraw<'a> {
                 let muted = self.theme.token_color_or("--text-tertiary", self.muted());
                 self.icon("search", Rect::new(ix, iy, isz, isz), isz, muted);
             }
-            Combobox | MultiSelect | TimePicker => {
+            Combobox | TimePicker => {
                 let size = 16.0f32.min(rect.height.max(1.0)).min(rect.width.max(1.0));
                 let x = rect.right() - 10.0 - size;
                 let y = rect.y + (rect.height - size) / 2.0;
@@ -2452,10 +2467,8 @@ impl<'a> RoleDraw<'a> {
                         self.icon(icon_name, Rect::new(ix, iy, isz, isz), isz, muted);
                     }
                 }
-                if self.node.role == MultiSelect {
-                    self.draw_multi_select();
-                }
             }
+            MultiSelect => self.draw_multi_select(),
             ColorPicker => {
                 self.draw_color_picker();
             }
@@ -2607,6 +2620,11 @@ impl<'a> RoleDraw<'a> {
                 self.theme.token_color_or("--text-tertiary", self.muted()),
             ),
         )
+    }
+
+    fn focus_token(&self) -> Color {
+        self.theme
+            .token_color_or("--focus-ring", self.theme.focus_ring())
     }
 
     fn ink_secondary(&self) -> Color {
@@ -3108,75 +3126,66 @@ impl<'a> RoleDraw<'a> {
     }
 
     fn draw_multi_select(&mut self) {
-        let rect = self.rect;
-        let raw = self.node.value.as_deref().unwrap_or("").trim().to_string();
-        let label = self.node.label.trim().to_string();
-        let tags: Vec<String> = raw
-            .split(',')
-            .map(|part| part.trim().to_string())
-            .filter(|part| !part.is_empty())
-            .collect();
-        let max_x = rect.right() - 10.0 - 22.0;
-        if tags.len() > 1 {
-            let style = self.styled(11.5, 500, self.foreground);
-            let bg = self.surface_subtle();
-            let border = self.border_color();
-            let mut x = rect.x + 8.0;
-            let mut y = rect.y + ((rect.height - 20.0) / 2.0).max(4.0);
-            for tag in &tags {
-                let w_text = self.text.measure(tag, &style, None).width;
-                let chip_w = (w_text + 14.0).max(20.0);
-                if x + chip_w > max_x && x > rect.x + 8.0 {
-                    x = rect.x + 8.0;
-                    y += 22.0;
-                }
-                if y + 20.0 > rect.bottom() + 0.5 || x + chip_w > rect.right() {
-                    break;
-                }
-                let chip = Rect::new(x, y, chip_w, 20.0);
-                self.push_rect(
-                    chip,
-                    Radii::uniform(4.0),
-                    Some(bg),
-                    Some(BorderSpec {
-                        width: 1.0,
-                        colors: [border; 4],
-                    }),
-                    None,
-                );
-                let mut ts = style.clone();
-                ts.size = 11.5;
-                ts.text_align = TextAlign::Center;
-                self.text_centered(chip, tag, ts, 0);
-                x += chip_w + 4.0;
-            }
-        } else {
-            let text = if !tags.is_empty() {
-                tags[0].clone()
-            } else if !label.is_empty() {
-                label
-            } else {
-                raw
-            };
-            if !text.is_empty() {
-                let placeholder = tags.is_empty();
-                let color = if placeholder {
-                    self.muted()
-                } else {
-                    self.foreground
-                };
-                let style = self.styled(12.5, 400, color);
+        let expanded = self.node.state.expanded == Some(false);
+        if !expanded {
+            if self.node.children.is_empty() {
+                let content = self.content_rect;
+                let mut style = self.styled(12.5, 400, self.ink_muted());
+                style.line_height = 1.5;
                 let area = Rect::new(
-                    rect.x + 10.0,
-                    rect.y + 2.0,
-                    (max_x - (rect.x + 10.0)).max(0.0),
-                    (rect.height - 4.0).max(0.0),
+                    content.x,
+                    content.y,
+                    content.width.max(1.0),
+                    18.75_f32.min(content.height.max(0.0)),
                 );
                 if !area.is_empty() {
-                    let r = center_text_rect(self.text, &text, &style, area);
-                    self.push_text(r, &text, style, 0);
+                    self.push_text(area, "No options", style, 0);
                 }
             }
+            return;
+        }
+        let selected: Vec<String> = self
+            .node
+            .children
+            .iter()
+            .filter(|child| child.state.checked == Some(true))
+            .map(|child| child.label.trim().to_string())
+            .filter(|label| !label.is_empty())
+            .collect();
+        let summary = if selected.is_empty() {
+            "Select…".to_string()
+        } else {
+            selected.join(", ")
+        };
+        let content = self.content_rect;
+        if content.is_empty() {
+            return;
+        }
+        let icon_size = 16.0_f32.min(content.height.max(1.0));
+        let chevron_x = content.right() - icon_size;
+        self.icon(
+            "chevron-down",
+            Rect::new(
+                chevron_x,
+                content.y + (content.height - icon_size) / 2.0,
+                icon_size,
+                icon_size,
+            ),
+            icon_size,
+            self.ink_primary(),
+        );
+        let text_x = content.x;
+        let text_w = (chevron_x - 12.0 - text_x).max(0.0);
+        let mut style = self.styled(14.0, 400, self.ink_primary());
+        style.line_height = 1.5;
+        if text_w > 0.0 {
+            let r = center_text_rect(
+                self.text,
+                &summary,
+                &style,
+                Rect::new(text_x, content.y, text_w, content.height),
+            );
+            self.push_text(r, &summary, style, 0);
         }
     }
 
@@ -3296,123 +3305,175 @@ impl<'a> RoleDraw<'a> {
     }
 
     fn draw_tag_input(&mut self) {
-        let raw = self.node.value.as_deref().unwrap_or("").to_string();
-        let tags: Vec<String> = raw
-            .split([',', '\n'])
-            .map(|part| part.trim().to_string())
-            .filter(|part| !part.is_empty())
-            .collect();
-        let inner = self.rect.inset(6.0);
-        if inner.is_empty() {
+        let rect = self.rect;
+        if rect.is_empty() {
             return;
         }
-        if tags.is_empty() {
-            let placeholder = if !self.node.label.trim().is_empty() {
-                self.node.label.trim().to_string()
-            } else {
-                self.node
-                    .description
-                    .as_deref()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string()
-            };
-            if !placeholder.is_empty() {
-                let style = self.styled(12.5, 400, self.muted());
-                let area = Rect::new(
-                    inner.x + 4.0,
-                    inner.y,
-                    (inner.width - 8.0).max(0.0),
-                    inner.height,
-                );
-                let r = center_text_rect(self.text, &placeholder, &style, area);
-                self.push_text(r, &placeholder, style, 0);
-            }
-            return;
-        }
-        let style = self.styled(11.5, 500, self.foreground);
-        let bg = self.surface_subtle();
+        let focused = self.node.state.focused;
+        let has_remove = self.node.actions.contains(&Action::SetText);
+        let raw = self.node.value.as_deref().unwrap_or("");
+        let layout = crate::geometry::tag_input_geometry(raw, focused, has_remove, rect);
+        let chip_bg = self.theme.token_color_or(
+            "--surface-subtle",
+            self.theme
+                .token_color_or("--bg-subtle", self.surface_subtle()),
+        );
         let border = self.border_color();
-        let muted = self.muted();
-        let chip_h = 20.0f32;
-        let row_gap = 4.0f32;
-        let mut x = inner.x;
-        let mut y = inner.y + ((inner.height - chip_h) / 2.0).max(0.0);
-        let max_x = inner.right();
-        for tag in &tags {
-            let text_w = self.text.measure(tag, &style, None).width;
-            let chip_w = (text_w + 24.0).max(24.0);
-            if x + chip_w > max_x && x > inner.x {
-                x = inner.x;
-                y += chip_h + row_gap;
-            }
-            if y + chip_h > inner.bottom() + 0.5 {
-                break;
-            }
-            let width = chip_w.min((max_x - inner.x).max(0.0));
-            if width <= 0.0 {
-                break;
-            }
-            let chip = Rect::new(x, y, width, chip_h);
+        let secondary = self.ink_secondary();
+        let muted = self.ink_muted();
+        let mut label_style = self.styled(11.5, 400, secondary);
+        label_style.line_height = 1.5;
+        for chip in &layout.chips {
             self.push_rect(
-                chip,
-                Radii::uniform(4.0),
-                Some(bg),
+                chip.rect,
+                Radii::uniform(999.0),
+                Some(chip_bg),
                 Some(BorderSpec {
                     width: 1.0,
                     colors: [border; 4],
                 }),
                 None,
             );
-            let text_area = Rect::new(
-                chip.x + 7.0,
-                chip.y,
-                (chip.width - 22.0).max(0.0),
-                chip.height,
+            let label_area = Rect::new(
+                chip.label.x,
+                chip.label.y,
+                chip.label.width.max(0.0),
+                chip.label.height,
             );
-            let mut ts = style.clone();
-            ts.text_align = TextAlign::Start;
-            let r = center_text_rect(self.text, tag, &ts, text_area);
-            self.push_text(r, tag, ts, 0);
-            let ix = chip.right() - 15.0;
-            let iy = chip.y + (chip.height - 9.0) / 2.0;
-            self.icon("x", Rect::new(ix, iy, 9.0, 9.0), 9.0, muted);
-            x += chip_w + 4.0;
+            if !label_area.is_empty() {
+                let r = center_text_rect(self.text, &chip.tag, &label_style, label_area);
+                self.push_text(r, &chip.tag, label_style.clone(), 0);
+            }
+            if let Some(remove) = chip.remove {
+                self.icon("x", remove, 11.0, muted);
+            }
+        }
+        let field = layout.field;
+        if field.is_empty() {
+            return;
+        }
+        let canvas = self
+            .theme
+            .token_color_or("--surface-canvas", self.theme.background());
+        let field_border = if focused {
+            self.theme.token_color_or(
+                "--border-focus",
+                self.theme.token_color_or("--border-strong", border),
+            )
+        } else {
+            border
+        };
+        let shadow = ShadowSpec {
+            offset_x: 0.0,
+            offset_y: 1.0,
+            blur: 2.0,
+            spread: 0.0,
+            color: Color::new(0.0, 0.0, 0.0, 0.05),
+        };
+        if focused {
+            let focus_color = self
+                .theme
+                .token_color_or("--border-focus", self.focus_token());
+            // Two-layer shadcn ring: 2px canvas + 2px border-focus.
+            let white = self.theme.token_color_or("--bg-canvas", canvas);
+            self.push_rect(
+                field.inset(-4.0),
+                Radii::uniform(12.0),
+                None,
+                Some(BorderSpec {
+                    width: 2.0,
+                    colors: [focus_color; 4],
+                }),
+                None,
+            );
+            self.push_rect(
+                field.inset(-2.0),
+                Radii::uniform(10.0),
+                None,
+                Some(BorderSpec {
+                    width: 2.0,
+                    colors: [white; 4],
+                }),
+                None,
+            );
+        }
+        self.push_rect(
+            field,
+            Radii::uniform(8.0),
+            Some(canvas),
+            Some(BorderSpec {
+                width: 1.0,
+                colors: [field_border; 4],
+            }),
+            Some(shadow),
+        );
+        let text_area = Rect::new(
+            field.x + 12.0,
+            field.y,
+            (field.width - 24.0).max(0.0),
+            field.height,
+        );
+        if !text_area.is_empty() {
+            let (text, color) = if !layout.pending.is_empty() {
+                (layout.pending.clone(), self.ink_primary())
+            } else {
+                let placeholder = self
+                    .node
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+                (placeholder, muted)
+            };
+            if !text.is_empty() {
+                let mut style = self.styled(14.0, 400, color);
+                style.line_height = 1.5;
+                let r = center_text_rect(self.text, &text, &style, text_area);
+                self.push_text(r, &text, style, 0);
+            }
         }
     }
 
     fn draw_masked_input(&mut self) {
-        let value = self.node.value.as_deref().unwrap_or("").trim().to_string();
+        let raw = self.node.value.as_deref().unwrap_or("").trim().to_string();
         let description = self.node.description.as_deref().unwrap_or("");
-        let mut display = content::format_masked_input(&value, description);
-        if display.trim().is_empty() {
-            display = self.node.label.trim().to_string();
-        }
+        let placeholder = raw.is_empty();
+        let display = if placeholder {
+            content::mask_pattern(description)
+        } else {
+            content::format_masked_input(&raw, description)
+        };
         if display.is_empty() {
             return;
         }
-        let style = self.styled(
-            12.5,
-            400,
-            if value.is_empty() {
-                self.muted()
-            } else {
-                self.foreground
-            },
-        );
-        let area = self.rect.inset(8.0);
-        if area.is_empty() {
+        let color = if placeholder {
+            self.ink_muted()
+        } else {
+            self.ink_primary()
+        };
+        let mut style = self.mono_style(13.0, color);
+        style.weight = 400;
+        style.line_height = 1.5;
+        style.letter_spacing = 0.0;
+        let content = self.content_rect;
+        if content.is_empty() {
             return;
         }
-        let r = center_text_rect(self.text, &display, &style, area);
+        let r = center_text_rect(self.text, &display, &style, content);
         self.push_text(r, &display, style, 0);
     }
 
     fn draw_upload(&mut self) {
         let rect = self.rect;
-        let hot = self.node.state.hovered || self.node.state.drop_target;
-        let dash_color = if hot {
-            self.accent()
+        let drop_hot = self.node.state.drop_target || self.node.state.dragging;
+        let dash_color = if drop_hot {
+            self.theme.token_color_or(
+                "--accent-dot",
+                self.theme.token_color_or("--accent-default", self.accent()),
+            )
+        } else if self.node.state.focused {
+            self.ink_primary()
         } else {
             self.border_color()
         };
@@ -3424,42 +3485,47 @@ impl<'a> RoleDraw<'a> {
             self.opacity,
             self.clip,
         );
-        let inner = self.content_rect;
-        if inner.is_empty() {
-            return;
-        }
         let label = self.node.label.trim().to_string();
         let value = self.node.value.as_deref().unwrap_or("").trim().to_string();
+        let title = if !label.is_empty() { label } else { value };
         let detail = self
             .node
             .description
             .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let text = if !label.is_empty() { label } else { value };
-        let icon_size = 24.0f32
-            .min(inner.height * 0.4)
-            .max(12.0)
-            .min((inner.width * 0.3).max(8.0));
-        let text_h = if text.is_empty() { 0.0 } else { 18.0 };
-        let detail_h = if detail.is_empty() { 0.0 } else { 14.0 };
-        let block_h = icon_size + 6.0 + text_h + detail_h;
-        let mut y = inner.y + ((inner.height - block_h) / 2.0).max(0.0);
-        let icon_rect = Rect::new(inner.center().x - icon_size / 2.0, y, icon_size, icon_size);
-        let icon_color = if hot { dash_color } else { self.muted() };
-        self.icon("upload", icon_rect, icon_size, icon_color);
-        y += icon_size + 6.0;
-        if !text.is_empty() {
-            let style = self.styled(12.5, 500, self.foreground);
-            let area = Rect::new(inner.x + 4.0, y, (inner.width - 8.0).max(0.0), text_h);
-            self.text_centered(area, &text, style, 0);
-            y += text_h;
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let icon_size = 22.0f32;
+        let x = rect.x + 24.0;
+        let width = (rect.width - 48.0).max(0.0);
+        if width <= 0.0 || rect.height < 24.0 + 22.0 {
+            return;
         }
-        if !detail.is_empty() && y + 14.0 <= inner.bottom() {
-            let style = self.styled(10.5, 400, self.muted());
-            let area = Rect::new(inner.x + 4.0, y, (inner.width - 8.0).max(0.0), 14.0);
-            self.text_centered(area, &detail, style, 0);
+        let mut y = rect.y + 24.0;
+        let icon_rect = Rect::new(rect.center().x - icon_size / 2.0, y, icon_size, icon_size);
+        let icon_color = self.ink_secondary();
+        self.icon("upload", icon_rect, icon_size, icon_color);
+        y += icon_size;
+        if !title.is_empty() {
+            y += 8.0;
+            let mut style = self.styled(13.5, 500, self.ink_primary());
+            style.line_height = 1.5;
+            let area = Rect::new(x, y, width, 20.25_f32.min((rect.bottom() - y).max(0.0)));
+            if !area.is_empty() {
+                let r = center_text_rect(self.text, &title, &style, area);
+                self.push_text(r, &title, style, 0);
+            }
+            y += 20.25;
+        }
+        if let Some(detail) = detail {
+            y += 8.0;
+            let mut style = self.styled(12.0, 400, self.ink_secondary());
+            style.line_height = 1.5;
+            let area = Rect::new(x, y, width, 18.0_f32.min((rect.bottom() - y).max(0.0)));
+            if !area.is_empty() {
+                let r = center_text_rect(self.text, &detail, &style, area);
+                self.push_text(r, &detail, style, 0);
+            }
         }
     }
 
@@ -7244,35 +7310,59 @@ mod tests {
     }
 
     #[test]
-    fn multi_select_and_tag_input_render_chips() {
+    fn multi_select_and_tag_input_match_html_layout() {
         let multi = Node::new("multi", Role::MultiSelect, "Tags")
-            .value("Alpha,Beta")
+            .description("Choose tags")
+            .expanded(false)
+            .child(Node::new("a", Role::Checkbox, "Alpha").checked(true))
+            .child(Node::new("b", Role::Checkbox, "Beta").checked(true))
+            .child(Node::new("c", Role::Checkbox, "Gamma"))
             .style(fixed_size_style(240.0, 36.0));
         let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(multi));
         let (layout, scene) = build_scene_with_scene_options(&tree);
         let rect = layout.boxes["multi"].rect;
         let all_texts = texts(&scene);
-        assert!(all_texts.contains(&"Alpha".to_string()));
+        assert!(all_texts.contains(&"Tags".to_string()), "{all_texts:?}");
+        assert!(all_texts.contains(&"Choose tags".to_string()));
+        assert!(
+            all_texts.contains(&"Alpha, Beta".to_string()),
+            "{all_texts:?}"
+        );
+        assert!(
+            !all_texts.contains(&"Gamma".to_string()),
+            "hidden options not painted"
+        );
+        assert_eq!(images_in(&scene, rect).len(), 1, "trigger chevron");
+
+        let list = Node::new("list", Role::MultiSelect, "Tags")
+            .description("Choose tags")
+            .child(Node::new("a", Role::Checkbox, "Alpha").checked(true))
+            .child(Node::new("b", Role::Checkbox, "Beta"))
+            .style(fixed_size_style(240.0, 120.0));
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(list));
+        let (layout, scene) = build_scene_with_scene_options(&tree);
+        let list_rect = layout.boxes["list"].rect;
+        let all_texts = texts(&scene);
+        assert!(all_texts.contains(&"Tags".to_string()));
+        assert!(all_texts.contains(&"Choose tags".to_string()));
+        assert!(all_texts.contains(&"Alpha".to_string()), "{all_texts:?}");
         assert!(all_texts.contains(&"Beta".to_string()));
-        assert!(!images_in(&scene, rect).is_empty(), "chevron");
-        let chips = scene
-            .commands
-            .iter()
-            .filter(|command| {
-                matches!(
-                    command,
-                    SceneCommand::Rect(cmd)
-                        if cmd.fill.is_some()
-                            && cmd.rect.height <= 22.0
-                            && cmd.rect.x >= rect.x
-                            && cmd.rect.right() <= rect.right() + 1.0
-                )
-            })
-            .count();
-        assert!(chips >= 2);
+        assert_eq!(
+            images_in(&scene, list_rect).len(),
+            1,
+            "list mode has checkbox check icon but no chevron"
+        );
+
+        let empty =
+            Node::new("empty", Role::MultiSelect, "Tags").style(fixed_size_style(240.0, 60.0));
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(empty));
+        let (_, scene) = build_scene_with_scene_options(&tree);
+        assert!(texts(&scene).contains(&"No options".to_string()));
 
         let tag_input = Node::new("tags", Role::TagInput, "Keywords")
+            .description("Add tags")
             .value("one,two")
+            .action(Action::SetText)
             .style(fixed_size_style(240.0, 36.0));
         let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(tag_input));
         let (layout, scene) = build_scene_with_scene_options(&tree);
@@ -7280,7 +7370,8 @@ mod tests {
         let all_texts = texts(&scene);
         assert!(all_texts.contains(&"one".to_string()));
         assert!(all_texts.contains(&"two".to_string()));
-        assert!(images_in(&scene, rect).len() >= 2, "remove x icons");
+        assert!(all_texts.contains(&"Add tags".to_string()));
+        assert_eq!(images_in(&scene, rect).len(), 2, "remove x icons");
         assert!(all_texts.iter().any(|text| text == "Keywords"));
     }
 

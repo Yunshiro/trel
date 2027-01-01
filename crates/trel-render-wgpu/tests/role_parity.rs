@@ -282,20 +282,8 @@ fn role_scene_markers_cover_dedicated_visuals() {
     let (layout, scene) = scene_for(Role::MultiSelect);
     let rect = layout.boxes["sample"].rect;
     let texts = texts_in(&scene, rect);
-    assert!(texts.iter().any(|text| text == "Alpha"), "{texts:?}");
-    assert!(texts.iter().any(|text| text == "Beta"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Alpha, Beta"), "{texts:?}");
     assert!(images_in(&scene, rect) >= 1, "multi-select chevron");
-    let chips = scene
-        .commands
-        .iter()
-        .filter(|command| match command {
-            SceneCommand::Rect(cmd) => {
-                cmd.fill.is_some() && rect_inside(cmd.rect, rect, 1.0) && cmd.rect.height <= 22.0
-            }
-            _ => false,
-        })
-        .count();
-    assert!(chips >= 2, "multi-select chips: {chips}");
 
     let (layout, scene) = scene_for(Role::MaskedInput);
     let rect = layout.boxes["sample"].rect;
@@ -1244,7 +1232,7 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
     ),
     (
         Role::MultiSelect,
-        &[RoleMarker::Texts(&["Alpha", "Beta"]), RoleMarker::Image(1)],
+        &[RoleMarker::Texts(&["Alpha, Beta"]), RoleMarker::Image(1)],
     ),
     (
         Role::DatePicker,

@@ -197,6 +197,17 @@ The first-round adversarial review findings are addressed in code/tests:
   the HTML primary/secondary heuristic (`save`/`create`/`new` primary, others
   secondary subtle). Remaining visual differences are mostly CSS-only effects,
   component-specific rich recipes, reduced-motion/preference hooks,
+  Form controls now match the HTML `.field`/control anatomy: MultiSelect
+  switches between the subtle bordered checkbox-list container (`expanded` is
+  not false, with `No options` empty state) and the 36px trigger summary with
+  chevron (`expanded=false`, hiding option children); TagInput renders pill
+  24px chips with 16px remove targets plus the 36px auto-width input field
+  (comma/Enter commits normalized deduped tags, Backspace pops the last chip,
+  remove x emits the remaining list); MaskedInput is left-aligned mono 13px
+  with the `XXXX-XXXX` placeholder and HTML `applyMask` live formatting
+  (`X` alnum, `9` digit, `A` alpha, uppercase conversion, caret preservation);
+  Upload is an auto-height subtle dashed panel with 22px icon, 13.5px title,
+  12px helper copy, inline action children row and basename summary on drop.
   Data controls now follow the HTML anatomy: Table draws its 1px border/radius
   and aligned column tracks (headers wrap as a row, rows/cells share the same
   column widths, hidden columns collapse, row hover/selected backgrounds and
@@ -252,15 +263,18 @@ The first-round adversarial review findings are addressed in code/tests:
   pointer clicks on days/prev/next to declared actions with ISO args; Rating
   routes per-star clicks and Home/End/arrow navigation with index args;
   Pagination routes prev/page/next clicks with page args; editable Table cells
-  open a renderer-local draft (Enter commits, Escape cancels). TimePicker/
-  ColorPicker/Combobox/MultiSelect do not synthesize popup contents themselves:
-  the host tree supplies the time/palette/listbox overlay and keyboard
-  activation/option navigation emits declared actions. Modal initial
-  focus/inert background/scroll lock, per-day/calendar roving focus, live
-  CommandPalette filtering, hover-delay timers, pointer-anchor placement for
-  context menus and carousel autoplay still depend on the host loop; TreeView
-  has no type-ahead search and Stepper only navigates through declared child
-  actions.
+  open a renderer-local draft (Enter commits, Escape cancels). MultiSelect
+  trigger mode exists only via host `expanded=false` state; TagInput commits
+  through SetText while its pending text stays renderer-local; Upload emits
+  dropped basenames and does not open a native file picker or paint the
+  selected-file summary inline. TimePicker/ColorPicker/Combobox/MultiSelect
+  do not synthesize popup contents themselves: the host tree supplies the
+  time/palette/listbox overlay and keyboard activation/option navigation emits
+  declared actions. Modal initial focus/inert background/scroll lock,
+  per-day/calendar roving focus, live CommandPalette filtering, hover-delay
+  timers, pointer-anchor placement for context menus and carousel autoplay
+  still depend on the host loop; TreeView has no type-ahead search and Stepper
+  only navigates through declared child actions.
 - **Scrollbar**: visual track/thumb, wheel/PageUp/Down scrolling and direct
   pointer thumb dragging/track click are wired into `InputState` (mapping to
   the enclosing scrollable node's offset); disabled scrollbars ignore input.

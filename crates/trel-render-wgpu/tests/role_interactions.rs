@@ -481,7 +481,7 @@ fn upload_file_drop_emits_declared_action_with_path_and_highlights() {
     assert_eq!(events[0].node_id, "sample");
     assert_eq!(events[0].role, Role::Upload);
     assert_eq!(events[0].action, Action::Drag);
-    assert_eq!(events[0].arg.as_deref(), Some("/tmp/report.pdf"));
+    assert_eq!(events[0].arg.as_deref(), Some("report.pdf"));
     let after = renderer.build_scene(VIEWPORT, 1.0).1;
     assert_ne!(
         format!("{:?}", before.commands),

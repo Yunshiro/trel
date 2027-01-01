@@ -9,7 +9,7 @@ use trel_core::{Node, Overflow, Role, SemanticTree};
 use trel_theme::{CompiledStyle, Theme};
 
 use crate::a11y::{self, AccessibilityTree};
-use crate::input::{ActionEvent, EditState, InputEvent, InputState};
+use crate::input::{initial_edit_value, ActionEvent, EditState, InputEvent, InputState};
 use crate::layout::{LayoutEngine, LayoutResult};
 use crate::motion::{blend_compiled_style, MotionController};
 use crate::overlay::is_overlay_role;
@@ -749,10 +749,9 @@ impl NativeRenderer {
             if !self.input.edits.contains_key(&focused_id) {
                 if let Some(node) = self.tree.find(&focused_id) {
                     if node.state.enabled && !node.state.read_only && is_draft_editable_node(node) {
-                        self.input.edits.insert(
-                            focused_id,
-                            EditState::new(node.value.clone().unwrap_or_default()),
-                        );
+                        self.input
+                            .edits
+                            .insert(focused_id, EditState::new(initial_edit_value(node)));
                     }
                 }
             }

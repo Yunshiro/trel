@@ -1160,36 +1160,82 @@ pub fn extract_mask_pattern(description: &str) -> Option<String> {
     None
 }
 
-/// Formats `value` into the mask pattern derived from `description`.
+/// Returns the mask pattern for a description, defaulting to `XXXX-XXXX`.
+pub fn mask_pattern(description: &str) -> String {
+    extract_mask_pattern(description).unwrap_or_else(|| "XXXX-XXXX".to_string())
+}
+
+fn mask_kind(ch: char) -> u8 {
+    match ch {
+        'X' | 'x' => 1, // alphanumeric
+        '9' | '0' => 2, // digit
+        'A' | 'a' => 3, // alpha
+        _ => 0,         // literal
+    }
+}
+
+fn mask_char_matches(kind: u8, ch: char) -> bool {
+    match kind {
+        2 => ch.is_ascii_digit(),
+        3 => ch.is_ascii_alphabetic(),
+        1 => ch.is_ascii_alphanumeric(),
+        _ => false,
+    }
+}
+
+/// Applies the HTML `applyMask` algorithm: placeholder runs consume matching
+/// source characters, literals only emit while more alphanumerics remain, and
+/// alpha/alnum input is uppercased.
+pub fn apply_mask(pattern: &str, raw: &str) -> String {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let source: Vec<char> = raw.chars().collect();
+    if pattern.is_empty() {
+        return source.into_iter().collect();
+    }
+    let mut out = String::new();
+    let mut p = 0usize;
+    let mut s = 0usize;
+    while p < pattern.len() {
+        let kind = mask_kind(pattern[p]);
+        if kind == 0 {
+            let remaining = source[s..].iter().any(|ch| ch.is_ascii_alphanumeric());
+            if !remaining {
+                break;
+            }
+            out.push(pattern[p]);
+            if s < source.len() && source[s] == pattern[p] {
+                s += 1;
+            }
+            p += 1;
+            continue;
+        }
+        while s < source.len() && !mask_char_matches(kind, source[s]) {
+            s += 1;
+        }
+        if s >= source.len() {
+            break;
+        }
+        let ch = source[s];
+        if kind == 1 || kind == 3 {
+            out.push(ch.to_ascii_uppercase());
+        } else {
+            out.push(ch);
+        }
+        s += 1;
+        p += 1;
+    }
+    out
+}
+
+/// Formats `value` into the mask pattern derived from `description`. An empty
+/// value returns the placeholder mask itself.
 pub fn format_masked_input(value: &str, description: &str) -> String {
     let value = value.trim();
-    match extract_mask_pattern(description) {
-        Some(pattern) => {
-            if value.is_empty() {
-                return pattern;
-            }
-            let mut chars = value.chars();
-            let mut output = String::with_capacity(pattern.len());
-            for ch in pattern.chars() {
-                if is_mask_placeholder(ch) {
-                    if let Some(next) = chars.next() {
-                        output.push(next);
-                    } else {
-                        output.push(ch);
-                    }
-                } else {
-                    output.push(ch);
-                }
-            }
-            output
-        }
-        None => {
-            if !value.is_empty() {
-                value.to_string()
-            } else {
-                description.trim().to_string()
-            }
-        }
+    let pattern = mask_pattern(description);
+    if value.is_empty() {
+        pattern
+    } else {
+        apply_mask(&pattern, value)
     }
 }
 
@@ -1646,10 +1692,10 @@ mod tests {
 
     #[test]
     fn masked_input_formats_values() {
-        assert_eq!(format_masked_input("1234", "mask=XXXX-XXXX"), "1234-XXXX");
+        assert_eq!(format_masked_input("1234", "mask=XXXX-XXXX"), "1234");
         assert_eq!(format_masked_input("12345678", "XXXX-XXXX"), "1234-5678");
         assert_eq!(format_masked_input("", "mask=XXX-XXX"), "XXX-XXX");
-        assert_eq!(format_masked_input("abc", "prefix"), "abc");
+        assert_eq!(format_masked_input("abc", "mask=AAA-999"), "ABC");
     }
 
     #[test]

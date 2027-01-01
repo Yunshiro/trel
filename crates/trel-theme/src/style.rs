@@ -1116,7 +1116,25 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
         Banner => alert_style(),
         Button => button_style(false),
         IconButton => icon_button_style(),
-        TextInput | NumberInput | MaskedInput | TagInput => input_style(),
+        TextInput | NumberInput => input_style(),
+        MaskedInput => input_style().padding(edges(12.0, 0.0)).text(TextStyle {
+            font_family: Some("mono".into()),
+            font_size: Some(FontSize::Px(13.0)),
+            font_weight: Some(400),
+            line_height: Some(LineHeight::Multiple(1.5)),
+            letter_spacing: Some(0.0),
+            ..TextStyle::default()
+        }),
+        TagInput => NodeStyle::new()
+            .foreground(token("text.primary"))
+            .border(no_border())
+            .radius(Radius::Uniform(0.0))
+            .padding(all_edges(0.0))
+            .gap(px(8.0))
+            .min_height(px(36.0))
+            .align(Align::Center)
+            .cursor(Cursor::Text)
+            .text(body_text("sm", 400, 1.5)),
         Search => input_style().padding(Edges {
             top: Some(px(4.0)),
             right: Some(px(12.0)),
@@ -1137,7 +1155,19 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
                 ..TextStyle::default()
             }),
         Textarea => textarea_style(),
-        Combobox | MultiSelect | TimePicker | ColorPicker => select_style(),
+        Combobox | TimePicker | ColorPicker => select_style(),
+        MultiSelect => NodeStyle::new()
+            .background(token("surface.subtle"))
+            .foreground(token("text.primary"))
+            .border(border("border.default"))
+            .radius(radius_tok("md"))
+            .padding(all_edges(12.0))
+            .gap(px(12.0))
+            .max_height(px(180.0))
+            .with_width(Dimension::Percent(100.0))
+            .overflow(Overflow::Auto)
+            .align(Align::Start)
+            .text(body_text_px(13.0, 400, 1.5)),
         RichText => textarea_style()
             .min_height(px(96.0))
             .text(body_text("sm", 400, 1.6)),
@@ -1498,9 +1528,9 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .gap(px(4.0))
             .text(body_text("xs", 400, 1.3)),
         Upload => NodeStyle::new()
-            .background(token("surface.canvas"))
+            .background(token("surface.subtle"))
             .foreground(token("text.primary"))
-            .border(dashed_border("border.default"))
+            .border(no_border())
             .radius(radius_tok("lg"))
             .padding(all_edges(24.0))
             .gap(px(8.0))
@@ -1509,31 +1539,15 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .cursor(Cursor::Pointer)
             .text(body_text("sm", 400, 1.5))
             .state(
-                StyleState::Hover,
-                NodeStyle::new().border(Border {
-                    width: Some(1.0),
-                    color: Some(token("border.strong")),
-                    style: Some(BorderStyle::Dashed),
-                    sides: None,
-                }),
-            )
-            .state(StyleState::Focused, focus_style())
-            .state(
                 StyleState::Dragging,
-                NodeStyle::new()
-                    .background(token("surface.selected"))
-                    .border(dashed_border("border.focus")),
+                NodeStyle::new().background(token("surface.hover")),
             )
             .state(
                 StyleState::DropTarget,
-                NodeStyle::new()
-                    .background(token("surface.selected"))
-                    .border(dashed_border("border.focus")),
+                NodeStyle::new().background(token("surface.hover")),
             )
-            .state(
-                StyleState::Invalid,
-                NodeStyle::new().border(dashed_border("status.danger.solid")),
-            )
+            .state(StyleState::Focused, NodeStyle::new())
+            .state(StyleState::Invalid, NodeStyle::new())
             .state(StyleState::Disabled, disabled_style()),
         Rating => NodeStyle::new()
             .foreground(token("text.primary"))

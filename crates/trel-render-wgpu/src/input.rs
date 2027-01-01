@@ -532,6 +532,120 @@ fn sanitize_otp_edit(node: &Node, edit: &mut EditState) {
     }
 }
 
+fn normalize_tag_list(raw: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for segment in raw.split([',', '\n']) {
+        let tag = segment.trim();
+        if !tag.is_empty() && !tags.iter().any(|existing| existing == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+    tags
+}
+
+fn tag_pending(raw: &str) -> String {
+    raw.rsplit(',').next().unwrap_or("").trim().to_string()
+}
+
+pub(crate) fn initial_edit_value(node: &Node) -> String {
+    let raw = node.value.clone().unwrap_or_default();
+    match node.role {
+        Role::TagInput => {
+            let tags = normalize_tag_list(&raw);
+            if tags.is_empty() {
+                String::new()
+            } else {
+                format!("{}, ", tags.join(", "))
+            }
+        }
+        Role::MaskedInput => {
+            if raw.trim().is_empty() {
+                String::new()
+            } else {
+                crate::content::format_masked_input(&raw, node.description.as_deref().unwrap_or(""))
+            }
+        }
+        _ => raw,
+    }
+}
+
+fn commit_tag_draft(node: &Node, edit: &mut EditState, events: &mut Vec<ActionEvent>) {
+    let pending = tag_pending(&edit.value);
+    if pending.is_empty() {
+        return;
+    }
+    let tags = normalize_tag_list(&edit.value);
+    let raw = tags.join(", ");
+    edit.value = if raw.is_empty() {
+        String::new()
+    } else {
+        format!("{raw}, ")
+    };
+    edit.caret = edit.value.len();
+    edit.selection_anchor = None;
+    push_text_event(node, &raw, events);
+}
+
+fn backspace_tag_draft(node: &Node, edit: &mut EditState, events: &mut Vec<ActionEvent>) {
+    if !tag_pending(&edit.value).is_empty() {
+        return;
+    }
+    let mut tags = normalize_tag_list(&edit.value);
+    if tags.pop().is_some() {
+        let raw = tags.join(", ");
+        edit.value = if raw.is_empty() {
+            String::new()
+        } else {
+            format!("{raw}, ")
+        };
+        edit.caret = edit.value.len();
+        edit.selection_anchor = None;
+        push_text_event(node, &raw, events);
+    } else {
+        edit.value.clear();
+        edit.caret = 0;
+        edit.selection_anchor = None;
+    }
+}
+
+fn sanitize_masked_edit(node: &Node, edit: &mut EditState) {
+    let pattern = crate::content::mask_pattern(node.description.as_deref().unwrap_or(""));
+    let old = edit.value.clone();
+    let formatted = crate::content::apply_mask(&pattern, &old);
+    if formatted == old {
+        return;
+    }
+    let caret = edit.caret.min(old.len());
+    let consumed = old[..caret]
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .count();
+    let mut position = 0usize;
+    let mut count = 0usize;
+    for ch in formatted.chars() {
+        if count >= consumed {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            count += 1;
+        }
+        position += ch.len_utf8();
+    }
+    edit.value = formatted;
+    edit.caret = position;
+    if edit.selection_anchor.is_some() {
+        edit.selection_anchor = Some(position);
+    }
+}
+
+fn sanitize_edit(node: &Node, edit: &mut EditState) {
+    match node.role {
+        Role::OtpInput => sanitize_otp_edit(node, edit),
+        Role::MaskedInput => sanitize_masked_edit(node, edit),
+        _ => {}
+    }
+}
+
 /// Renderer-local interaction state fed by raw input events.
 #[derive(Clone, Debug, Default)]
 pub struct InputState {
@@ -838,6 +952,26 @@ impl InputState {
                     {
                         if pressed_id == release_id {
                             if let Some(node) = index.node(pressed_id) {
+                                if node.role == Role::TagInput {
+                                    if let Some(arg) = tag_remove_hit(node, layout, position) {
+                                        if let Some(edit) = self.edits.get_mut(&node.id) {
+                                            edit.value = if arg.is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!("{arg}, ")
+                                            };
+                                            edit.caret = edit.value.len();
+                                            edit.selection_anchor = None;
+                                        }
+                                        events.push(ActionEvent {
+                                            node_id: node.id.clone(),
+                                            role: node.role,
+                                            action: Action::SetText,
+                                            arg: Some(arg),
+                                        });
+                                        return events;
+                                    }
+                                }
                                 if let Some((action, arg)) =
                                     synthesized_click(node, layout, position)
                                 {
@@ -932,7 +1066,7 @@ impl InputState {
                                     node_id: node.id.clone(),
                                     role: node.role,
                                     action,
-                                    arg: Some(path),
+                                    arg: Some(upload_file_summary(&path)),
                                 });
                             }
                         }
@@ -978,9 +1112,9 @@ impl InputState {
                         {
                             if let Some(edit) = self.edits.get_mut(&focused) {
                                 if edit.insert_text(&text) {
-                                    sanitize_otp_edit(node, edit);
+                                    sanitize_edit(node, edit);
                                     let value = edit.value.clone();
-                                    push_text_event(node, &value, &mut events);
+                                    push_edit_text_event(node, &value, &mut events);
                                 }
                             }
                         }
@@ -1196,7 +1330,7 @@ impl InputState {
             }
             if let Some(focused) = self.focused.clone() {
                 if let Some(node) = index.node(&focused) {
-                    if node.role == Role::Cell {
+                    if matches!(node.role, Role::Cell | Role::TagInput) {
                         self.edits.remove(&focused);
                         self.clear_focus();
                     } else if is_edit_init_node(node) {
@@ -1321,7 +1455,7 @@ impl InputState {
         let focused = node.id.clone();
         match key {
             Key::Escape => {
-                if node.role == Role::Cell {
+                if matches!(node.role, Role::Cell | Role::TagInput) {
                     self.edits.remove(&focused);
                     self.clear_focus();
                     return;
@@ -1337,6 +1471,19 @@ impl InputState {
                 }
                 self.clear_preedit_for(&focused);
                 let word = modifiers.ctrl || modifiers.alt;
+                if node.role == Role::TagInput && !word {
+                    let mut handled = true;
+                    if let Some(edit) = self.edits.get_mut(&focused) {
+                        if tag_pending(&edit.value).is_empty() {
+                            backspace_tag_draft(node, edit, events);
+                        } else {
+                            handled = false;
+                        }
+                    }
+                    if handled {
+                        return;
+                    }
+                }
                 if let Some(edit) = self.edits.get_mut(&focused) {
                     let changed = if word {
                         edit.backspace_word()
@@ -1344,8 +1491,9 @@ impl InputState {
                         edit.backspace()
                     };
                     if changed {
+                        sanitize_edit(node, edit);
                         let value = edit.value.clone();
-                        push_text_event(node, &value, events);
+                        push_edit_text_event(node, &value, events);
                     }
                 }
             }
@@ -1362,8 +1510,9 @@ impl InputState {
                         edit.delete()
                     };
                     if changed {
+                        sanitize_edit(node, edit);
                         let value = edit.value.clone();
-                        push_text_event(node, &value, events);
+                        push_edit_text_event(node, &value, events);
                     }
                 }
             }
@@ -1371,15 +1520,19 @@ impl InputState {
                 if node.role == Role::Cell {
                     if let Some(edit) = self.edits.get(&focused) {
                         let value = edit.value.clone();
-                        push_text_event(node, &value, events);
+                        push_edit_text_event(node, &value, events);
                     }
                     self.clear_focus();
+                } else if node.role == Role::TagInput {
+                    if let Some(edit) = self.edits.get_mut(&focused) {
+                        commit_tag_draft(node, edit, events);
+                    }
                 } else if multiline && !read_only {
                     self.clear_preedit_for(&focused);
                     if let Some(edit) = self.edits.get_mut(&focused) {
                         if edit.insert_text("\n") {
                             let value = edit.value.clone();
-                            push_text_event(node, &value, events);
+                            push_edit_text_event(node, &value, events);
                         }
                     }
                 }
@@ -1461,6 +1614,16 @@ impl InputState {
                 }
             }
             Key::Character(character) => {
+                if node.role == Role::TagInput
+                    && !modifiers.ctrl
+                    && !modifiers.meta
+                    && (character == ',' || character == '，')
+                {
+                    if let Some(edit) = self.edits.get_mut(&focused) {
+                        commit_tag_draft(node, edit, events);
+                    }
+                    return;
+                }
                 if modifiers.ctrl || modifiers.meta {
                     match character.to_ascii_lowercase() {
                         'a' => {
@@ -1493,7 +1656,7 @@ impl InputState {
                                 if let Some((start, end)) = edit.selected_range() {
                                     if edit.replace_range(start, end, "") {
                                         let value = edit.value.clone();
-                                        push_text_event(node, &value, events);
+                                        push_edit_text_event(node, &value, events);
                                     }
                                 }
                             }
@@ -1520,9 +1683,9 @@ impl InputState {
                             self.clear_preedit_for(&focused);
                             if let Some(edit) = self.edits.get_mut(&focused) {
                                 if edit.insert_text(&sanitized) {
-                                    sanitize_otp_edit(node, edit);
+                                    sanitize_edit(node, edit);
                                     let value = edit.value.clone();
-                                    push_text_event(node, &value, events);
+                                    push_edit_text_event(node, &value, events);
                                 }
                             }
                         }
@@ -1551,9 +1714,9 @@ impl InputState {
                 }
                 if let Some(edit) = self.edits.get_mut(&focused) {
                     if edit.insert_text(&sanitized) {
-                        sanitize_otp_edit(node, edit);
+                        sanitize_edit(node, edit);
                         let value = edit.value.clone();
-                        push_text_event(node, &value, events);
+                        push_edit_text_event(node, &value, events);
                     }
                 }
             }
@@ -1693,7 +1856,7 @@ impl InputState {
         if is_edit_init_node(node) {
             self.edits
                 .entry(node.id.clone())
-                .or_insert_with(|| EditState::new(node.value.clone().unwrap_or_default()));
+                .or_insert_with(|| EditState::new(initial_edit_value(node)));
         }
         if changed && node.actions.contains(&Action::Focus) {
             events.push(ActionEvent {
@@ -1728,9 +1891,9 @@ impl InputState {
                     self.preedit = None;
                     self.selecting = None;
                     if is_edit_init_node(node) {
-                        self.edits.entry(node.id.clone()).or_insert_with(|| {
-                            EditState::new(node.value.clone().unwrap_or_default())
-                        });
+                        self.edits
+                            .entry(node.id.clone())
+                            .or_insert_with(|| EditState::new(initial_edit_value(node)));
                     }
                     return;
                 }
@@ -1957,10 +2120,12 @@ impl InputState {
         let mut options = Vec::new();
         collect_option_nodes(group, &mut options);
         let is_group_root = node.id == group.id;
-        if is_group_root
-            && matches!(node.role, Role::Combobox | Role::MultiSelect)
-            && node.state.expanded != Some(true)
-        {
+        let closed_trigger = match node.role {
+            Role::Combobox => node.state.expanded != Some(true),
+            Role::MultiSelect => node.state.expanded == Some(false),
+            _ => false,
+        };
+        if is_group_root && closed_trigger {
             if matches!(key, Key::ArrowDown | Key::ArrowUp) {
                 if let Some(action) = activation_action(node) {
                     events.push(ActionEvent {
@@ -2701,6 +2866,13 @@ fn scroll_extents(index: &NodeIndex<'_>, layout: &LayoutResult, node_id: &str) -
     )
 }
 
+fn push_edit_text_event(node: &Node, value: &str, events: &mut Vec<ActionEvent>) {
+    if node.role == Role::TagInput {
+        return;
+    }
+    push_text_event(node, value, events);
+}
+
 fn push_text_event(node: &Node, value: &str, events: &mut Vec<ActionEvent>) {
     let action = if node.actions.contains(&Action::SetText) {
         Action::SetText
@@ -2740,6 +2912,38 @@ fn preferred_action(node: &Node, actions: &[Action]) -> Option<Action> {
         .iter()
         .copied()
         .find(|action| node.actions.contains(action))
+}
+
+fn upload_file_summary(path: &str) -> String {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path);
+    if name.chars().count() <= 240 {
+        name.to_string()
+    } else {
+        let mut out: String = name.chars().take(237).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+fn tag_remove_hit(node: &Node, layout: &LayoutResult, point: Point) -> Option<String> {
+    if !node.state.enabled || !node.actions.contains(&Action::SetText) {
+        return None;
+    }
+    let rect = layout.boxes.get(&node.id)?.rect;
+    let raw = node.value.as_deref().unwrap_or("");
+    let geometry = geometry::tag_input_geometry(raw, false, true, rect);
+    let hit = geometry
+        .chips
+        .iter()
+        .find(|chip| chip.remove.is_some_and(|remove| remove.contains(point)))?;
+    let mut tags = normalize_tag_list(raw);
+    if hit.index < tags.len() {
+        tags.remove(hit.index);
+    }
+    Some(tags.join(", "))
 }
 
 fn synthesized_click(
@@ -4965,6 +5169,223 @@ mod tests {
     }
 
     #[test]
+    fn masked_input_formats_live_digits() {
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "Demo").child(
+                Node::new("card", Role::MaskedInput, "Card")
+                    .description("mask=999-99-9999")
+                    .action(Action::SetText),
+            ),
+        );
+        let layout = make_layout(
+            Size::new(260.0, 80.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 260.0, 80.0)),
+                ("card", layout_box(0.0, 0.0, 220.0, 36.0)),
+            ],
+        );
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+        pointer_click(
+            &mut state,
+            Point::new(20.0, 18.0),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(state.focused.as_deref(), Some("card"));
+        let mut last_arg = None;
+        for digit in ['1', '2', '3', '4', '5'] {
+            let events = state.handle_event(
+                key(Key::Character(digit)),
+                &tree,
+                &layout,
+                &theme,
+                &mut text,
+            );
+            last_arg = events.last().and_then(|event| event.arg.clone());
+        }
+        assert_eq!(last_arg.as_deref(), Some("123-45"));
+        assert_eq!(state.edit_state("card").unwrap().value, "123-45");
+        // Non-digit letters are ignored and uppercase alpha masks uppercase input.
+        state.handle_event(key(Key::Character('a')), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.edit_state("card").unwrap().value, "123-45-");
+        let alpha_tree = SemanticTree::new(
+            Node::new("root", Role::Window, "Demo").child(
+                Node::new("code", Role::MaskedInput, "Code")
+                    .description("mask=AAA-999")
+                    .action(Action::SetText),
+            ),
+        );
+        let alpha_layout = make_layout(
+            Size::new(260.0, 80.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 260.0, 80.0)),
+                ("code", layout_box(0.0, 0.0, 220.0, 36.0)),
+            ],
+        );
+        pointer_click(
+            &mut state,
+            Point::new(20.0, 18.0),
+            &alpha_tree,
+            &alpha_layout,
+            &theme,
+            &mut text,
+        );
+        for ch in ['a', 'b', '1'] {
+            state.handle_event(
+                key(Key::Character(ch)),
+                &alpha_tree,
+                &alpha_layout,
+                &theme,
+                &mut text,
+            );
+        }
+        assert_eq!(state.edit_state("code").unwrap().value, "AB");
+    }
+
+    #[test]
+    fn tag_input_commits_on_enter_comma_backspace_and_remove() {
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "Demo").child(
+                Node::new("tags", Role::TagInput, "Tags")
+                    .description("Add tags")
+                    .value("alpha, beta")
+                    .action(Action::SetText),
+            ),
+        );
+        let layout = make_layout(
+            Size::new(320.0, 80.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 320.0, 80.0)),
+                ("tags", layout_box(0.0, 0.0, 300.0, 36.0)),
+            ],
+        );
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+        pointer_click(
+            &mut state,
+            Point::new(200.0, 18.0),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(state.focused.as_deref(), Some("tags"));
+        assert_eq!(state.edit_state("tags").unwrap().value, "alpha, beta, ");
+        let events =
+            state.handle_event(key(Key::Character('g')), &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty(), "typing pending tag does not emit");
+        state.handle_event(key(Key::Character('a')), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.edit_state("tags").unwrap().value, "alpha, beta, ga");
+        let events =
+            state.handle_event(key(Key::Character(',')), &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, Action::SetText);
+        assert_eq!(events[0].arg.as_deref(), Some("alpha, beta, ga"));
+        assert_eq!(state.edit_state("tags").unwrap().value, "alpha, beta, ga, ");
+        // Duplicate pending tags normalize away on Enter.
+        for ch in "alpha".chars() {
+            state.handle_event(key(Key::Character(ch)), &tree, &layout, &theme, &mut text);
+        }
+        let events = state.handle_event(key(Key::Enter), &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].arg.as_deref(), Some("alpha, beta, ga"));
+        assert_eq!(state.edit_state("tags").unwrap().value, "alpha, beta, ga, ");
+        // Backspace with an empty pending field removes the last chip.
+        let events = state.handle_event(key(Key::Backspace), &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].arg.as_deref(), Some("alpha, beta"));
+        assert_eq!(state.edit_state("tags").unwrap().value, "alpha, beta, ");
+        // Clicking a chip remove x emits the remaining list.
+        let geometry = geometry::tag_input_geometry(
+            "alpha, beta",
+            false,
+            true,
+            Rect::new(0.0, 0.0, 300.0, 36.0),
+        );
+        let remove_point = geometry.chips[0].remove.unwrap().center();
+        let events = pointer_click(&mut state, remove_point, &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, Action::SetText);
+        assert_eq!(events[0].arg.as_deref(), Some("beta"));
+    }
+
+    #[test]
+    fn multi_select_trigger_and_list_modes_interact() {
+        let trigger = Node::new("multi", Role::MultiSelect, "Tags")
+            .description("Choose tags")
+            .expanded(false)
+            .action(Action::Click)
+            .child(Node::new("a", Role::Checkbox, "Alpha").checked(true))
+            .child(Node::new("b", Role::Checkbox, "Beta").checked(true));
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "Demo").child(trigger));
+        let layout = make_layout(
+            Size::new(300.0, 200.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 300.0, 200.0)),
+                ("multi", layout_box(0.0, 0.0, 240.0, 36.0)),
+            ],
+        );
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+        let events = pointer_click(
+            &mut state,
+            Point::new(40.0, 18.0),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, Action::Click);
+        assert_eq!(state.focused.as_deref(), Some("multi"));
+        let events = state.handle_event(key(Key::ArrowDown), &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, Action::Click);
+
+        let list = Node::new("multi", Role::MultiSelect, "Tags")
+            .description("Choose tags")
+            .child(Node::new("a", Role::Checkbox, "Alpha").action(Action::Click))
+            .child(Node::new("b", Role::Checkbox, "Beta").action(Action::Click));
+        let list_tree = SemanticTree::new(Node::new("root", Role::Window, "Demo").child(list));
+        let list_layout = make_layout(
+            Size::new(300.0, 200.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 300.0, 200.0)),
+                ("multi", layout_box(0.0, 0.0, 240.0, 100.0)),
+                ("a", layout_box(12.0, 12.0, 216.0, 20.0)),
+                ("b", layout_box(12.0, 44.0, 216.0, 20.0)),
+            ],
+        );
+        let mut state = InputState::new();
+        let events = pointer_click(
+            &mut state,
+            Point::new(40.0, 20.0),
+            &list_tree,
+            &list_layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].node_id, "a");
+        state.focused = Some("multi".into());
+        let events = state.handle_event(
+            key(Key::ArrowDown),
+            &list_tree,
+            &list_layout,
+            &theme,
+            &mut text,
+        );
+        assert!(events.is_empty());
+        assert_eq!(state.focused.as_deref(), Some("a"));
+    }
+
+    #[test]
     fn tree_view_arrow_navigation_and_activation() {
         let tree = SemanticTree::new(
             Node::new("root", Role::Window, "Demo").child(
@@ -5119,7 +5540,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].node_id, "upload");
         assert_eq!(events[0].action, Action::Drag);
-        assert_eq!(events[0].arg.as_deref(), Some("/tmp/report.pdf"));
+        assert_eq!(events[0].arg.as_deref(), Some("report.pdf"));
 
         let click_tree = SemanticTree::new(
             Node::new("root", Role::Window, "Demo")
@@ -5136,7 +5557,7 @@ mod tests {
             &mut text,
         );
         assert_eq!(events[0].action, Action::Click);
-        assert_eq!(events[0].arg.as_deref(), Some("/tmp/report.pdf"));
+        assert_eq!(events[0].arg.as_deref(), Some("report.pdf"));
     }
 
     #[test]
