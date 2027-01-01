@@ -19,7 +19,7 @@ use crate::content;
 use crate::layout::{icon_glyph, LayoutResult};
 use crate::text::{TextEngine, TextStyleSpec};
 use crate::theme::WgpuTheme;
-use crate::types::{Color, PathCommand, Point, Radii, Rect, Size};
+use crate::types::{Color, PathCommand, PathOp as PathCommandOp, Point, Radii, Rect, Size};
 
 /// Drop shadow description in logical pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -235,6 +235,20 @@ impl SceneBuilder {
                 .get(id.as_str())
                 .and_then(|parent_id| nodes.get(parent_id))
                 .map(|parent| parent.role);
+            let parent_node = parents
+                .get(id.as_str())
+                .and_then(|parent_id| nodes.get(parent_id).copied());
+            let table_last_row = node.role == Role::Row
+                && parent_role == Some(Role::Table)
+                && parent_node
+                    .and_then(|parent| {
+                        parent
+                            .children
+                            .iter()
+                            .rev()
+                            .find(|child| child.role == Role::Row)
+                    })
+                    .is_some_and(|last| last.id == node.id);
             let menu_item_child = matches!(
                 parent_role,
                 Some(Role::PopupMenu | Role::ContextMenu | Role::CommandPalette)
@@ -374,6 +388,102 @@ impl SceneBuilder {
                     text.font_weight = Some(500);
                     text.color = Some(fg);
                 }
+            }
+            let in_table = matches!(parent_role, Some(Role::Table | Role::Row))
+                && matches!(node.role, Role::ColumnHeader | Role::Cell | Role::Row);
+            if in_table {
+                style.border = None;
+                style.shadow = None;
+                if node.role == Role::ColumnHeader {
+                    style.background = None;
+                    style.radius = None;
+                    let color = theme.token_color_or(
+                        "--text-muted",
+                        theme.token_color_or("--ink-muted", self_muted(theme)),
+                    );
+                    style.foreground = Some(compiled_color(color));
+                    set_style_text(&mut style, Some("body"), 13.0, 500, 1.5, color, false);
+                } else if node.role == Role::Cell {
+                    style.background = None;
+                    style.radius = None;
+                    let mono = cell_is_mono(node);
+                    let raw = node.value.as_deref().unwrap_or("").trim();
+                    let editable = node.actions.contains(&Action::SetText)
+                        || node.actions.contains(&Action::SetValue);
+                    let hovered_row = parent_role == Some(Role::Row)
+                        && parent_node.is_some_and(|parent| parent.state.hovered);
+                    if mono {
+                        let color = if raw.is_empty() {
+                            theme.token_color_or(
+                                "--text-muted",
+                                theme.token_color_or("--ink-muted", self_muted(theme)),
+                            )
+                        } else {
+                            theme.token_color_or(
+                                "--text-secondary",
+                                theme.token_color_or("--ink-secondary", self_muted(theme)),
+                            )
+                        };
+                        style.foreground = Some(compiled_color(color));
+                        set_style_text(
+                            &mut style,
+                            Some("mono"),
+                            12.5,
+                            400,
+                            1.5,
+                            color,
+                            editable && hovered_row,
+                        );
+                    } else {
+                        let color = theme.token_color_or("--text-primary", theme.foreground());
+                        style.foreground = Some(compiled_color(color));
+                        set_style_text(
+                            &mut style,
+                            Some("body"),
+                            14.0,
+                            400,
+                            1.5,
+                            color,
+                            editable && hovered_row,
+                        );
+                    }
+                } else if node.role == Role::Row {
+                    style.radius = None;
+                }
+            }
+            if parent_role == Some(Role::Breadcrumb) {
+                let last = parent_node
+                    .and_then(|parent| parent.children.last())
+                    .is_some_and(|child| child.id == node.id);
+                let color = if last || node.state.hovered {
+                    theme.token_color_or("--text-primary", theme.foreground())
+                } else {
+                    theme.token_color_or(
+                        "--text-secondary",
+                        theme.token_color_or("--ink-secondary", self_muted(theme)),
+                    )
+                };
+                style.background = None;
+                style.border = None;
+                style.shadow = None;
+                style.radius = None;
+                style.foreground = Some(compiled_color(color));
+                set_style_text(
+                    &mut style,
+                    Some("body"),
+                    12.5,
+                    if last { 500 } else { 400 },
+                    1.5,
+                    color,
+                    !last && node.state.hovered && node.actions.contains(&Action::Click),
+                );
+            }
+            if parent_role == Some(Role::Stepper) {
+                style.background = None;
+                style.border = None;
+                style.shadow = None;
+                style.radius = None;
+                style.padding = None;
             }
             let mut opacity =
                 effective_opacity(id, &nodes, &parents, theme, style.opacity, style_overrides);
@@ -656,6 +766,8 @@ impl SceneBuilder {
                     tab_line_parent,
                     nav_child,
                     menu_item: menu_item_child,
+                    parent_role,
+                    table_last_row,
                 };
                 draw.draw()
             };
@@ -829,6 +941,21 @@ impl SceneBuilder {
 
             let display = if node.role == Role::Icon {
                 visual.icon_fallback_text
+            } else if parent_role == Some(Role::Breadcrumb) {
+                let label = node.label.trim();
+                (!label.is_empty()).then(|| label.to_string())
+            } else if parent_role == Some(Role::Stepper) {
+                None
+            } else if node.role == Role::Cell
+                && cell_is_mono(node)
+                && node
+                    .value
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                Some("—".to_string())
             } else if node.role == Role::IconButton && visual.rendered_icon && !nav_child {
                 None
             } else if nav_child && matches!(node.role, Role::IconButton | Role::Button) {
@@ -1247,6 +1374,66 @@ fn list_item_header_rect(rect: Rect, style: &CompiledStyle) -> Option<Rect> {
     header.intersect(rect)
 }
 
+fn compiled_color(color: Color) -> ResolvedColor {
+    let [r, g, b, a] = color.to_rgba8();
+    ResolvedColor::new(r, g, b, f32::from(a) / 255.0)
+}
+
+fn set_style_text(
+    style: &mut CompiledStyle,
+    family: Option<&str>,
+    size: f32,
+    weight: u16,
+    line_height: f32,
+    color: Color,
+    underline: bool,
+) {
+    let text = style.text.get_or_insert(trel_theme::CompiledTextStyle {
+        font_family: None,
+        font_size: None,
+        font_weight: None,
+        line_height: None,
+        letter_spacing: None,
+        italic: None,
+        text_transform: None,
+        text_align: None,
+        truncate: None,
+        underline: None,
+        color: None,
+    });
+    text.font_family = family.map(str::to_string);
+    text.font_size = Some(CompiledFontSize::Px(size));
+    text.font_weight = Some(weight);
+    text.line_height = Some(trel_core::LineHeight::Multiple(line_height));
+    text.letter_spacing = Some(0.0);
+    text.color = Some(compiled_color(color));
+    text.underline = Some(underline);
+}
+
+fn looks_like_iso_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+}
+
+fn cell_is_mono(node: &Node) -> bool {
+    if node.role != Role::Cell {
+        return false;
+    }
+    let label = node.label.to_ascii_lowercase();
+    let value = node.value.as_deref().unwrap_or("").trim();
+    label.contains("due") || label.contains("date") || looks_like_iso_date(value)
+}
+
+fn self_muted(theme: &WgpuTheme) -> Color {
+    theme.muted_foreground()
+}
+
 fn resolve_style_for(
     id: &str,
     node: &Node,
@@ -1388,6 +1575,8 @@ fn vertically_centered_text_role(role: Role) -> bool {
             | SegmentedButton
             | Breadcrumb
             | Pagination
+            | Cell
+            | ColumnHeader
     )
 }
 
@@ -1853,6 +2042,14 @@ fn display_text(node: &Node) -> Option<String> {
                 value.to_string()
             }
         }
+        ColumnHeader => label.to_string(),
+        Cell => {
+            if !value.is_empty() {
+                value.to_string()
+            } else {
+                label.to_string()
+            }
+        }
         Badge | Tag | Chip => {
             if !value.is_empty() {
                 value.to_string()
@@ -1938,6 +2135,8 @@ struct RoleDraw<'a> {
     tab_line_parent: bool,
     nav_child: bool,
     menu_item: bool,
+    parent_role: Option<Role>,
+    table_last_row: bool,
 }
 
 impl<'a> RoleDraw<'a> {
@@ -2165,6 +2364,8 @@ impl<'a> RoleDraw<'a> {
         let mut visual = RoleVisual::default();
         let rect = self.rect;
         match self.node.role {
+            ColumnHeader => self.draw_column_header(),
+            Row if self.parent_role == Some(Role::Table) => self.draw_table_row(),
             Checkbox | Radio | Switch => self.draw_choice(),
             Progress => self.draw_progress(),
             Spinner => {
@@ -3015,161 +3216,81 @@ impl<'a> RoleDraw<'a> {
 
     fn draw_calendar(&mut self) {
         let rect = self.rect;
-        let selected = self
-            .desc_value("selected")
-            .and_then(|value| content::parse_iso_date(&value))
-            .or_else(|| self.node.value.as_deref().and_then(content::parse_iso_date));
-        let month = self
-            .desc_value("month")
-            .and_then(|value| content::parse_year_month(&value))
-            .or_else(|| selected.map(|(year, month, _)| (year, month)))
-            .or_else(|| {
-                self.node
-                    .value
-                    .as_deref()
-                    .and_then(content::parse_year_month)
-            })
-            .unwrap_or((2026, 1));
-        let grid = content::month_grid(month.0, month.1);
-        let inner = if self.content_rect.is_empty() {
-            rect.inset(16.0)
-        } else {
-            self.content_rect
-        };
-        if inner.is_empty() {
-            return;
-        }
-        let title = format!("{} {}", content::month_name(grid.month), grid.year);
-        let head_h = 28.0f32.min(inner.height);
-        let nav = 28.0f32.min(head_h);
-        let prev_rect = Rect::new(inner.x, inner.y + (head_h - nav) / 2.0, nav, nav);
-        let next_rect = Rect::new(
-            inner.right() - nav,
-            inner.y + (head_h - nav) / 2.0,
-            nav,
-            nav,
-        );
-        let muted = self.theme.token_color_or("--text-tertiary", self.muted());
-        let secondary = self.theme.token_color_or("--text-secondary", self.muted());
-        self.icon("chevron-left", prev_rect, 15.0, secondary);
-        self.icon("chevron-right", next_rect, 15.0, secondary);
-        let mut title_style = self.styled(13.5, 600, self.foreground);
-        title_style.line_height = 1.4;
+        let layout = crate::geometry::calendar_layout(self.node, rect);
+        let ink = self.ink_primary();
+        let secondary = self.ink_secondary();
+        let muted = self.ink_muted();
+        let title = format!("{} {}", content::month_name(layout.month), layout.year);
+        let mut title_style = self.styled(13.5, 600, ink);
+        title_style.line_height = 1.5;
         title_style.letter_spacing = -0.135;
-        let title_rect = Rect::new(
-            prev_rect.right() + 8.0,
-            inner.y,
-            (next_rect.x - prev_rect.right() - 16.0).max(0.0),
-            head_h,
-        );
-        let title_rect = center_text_rect(self.text, &title, &title_style, title_rect);
+        let title_rect = center_text_rect(self.text, &title, &title_style, layout.title);
         self.push_text(title_rect, &title, title_style, 0);
-
-        let gap = 12.0_f32;
+        self.icon("chevron-left", layout.prev, 15.0, secondary);
+        self.icon("chevron-right", layout.next, 15.0, secondary);
         let weekdays = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-        let grid_y = inner.y + head_h + gap;
-        let footer_h = if selected.is_some() { 16.0 + gap } else { 0.0 };
-        let grid_h = (inner.bottom() - grid_y - footer_h).max(0.0);
-        let cell_gap = 2.0_f32;
-        let rows = grid.weeks.len().max(1) as f32;
-        let week_h = 16.0_f32;
-        let cell_h =
-            ((grid_h - week_h - cell_gap - (rows - 1.0) * cell_gap) / rows).clamp(18.0, 30.0);
-        let cell_w = ((inner.width - cell_gap * 6.0) / 7.0).max(1.0);
-        let mut week_style = self.mono_style(10.0, muted);
-        week_style.letter_spacing = 0.4;
-        week_style.line_height = 1.2;
-        week_style.text_align = TextAlign::Center;
         for (col, name) in weekdays.iter().enumerate() {
-            let cell = Rect::new(
-                inner.x + col as f32 * (cell_w + cell_gap),
-                grid_y,
-                cell_w,
-                week_h,
-            );
-            let r = center_text_rect(self.text, name, &week_style, cell);
-            self.push_text(r, name, week_style.clone(), 0);
+            let mut style = self.mono_style(10.0, muted);
+            style.weight = 400;
+            style.line_height = 1.5;
+            style.letter_spacing = 0.4;
+            style.text_align = TextAlign::Center;
+            let area = crate::geometry::calendar_layout(self.node, rect).weekdays[col];
+            let r = center_text_rect(self.text, name, &style, area);
+            self.push_text(r, name, style, 0);
         }
-        let days_y = grid_y + week_h + cell_gap;
-        let accent = self.theme.token_color_or(
-            "--accent-default",
-            self.theme.token_color_or("--btn-bg", self.accent()),
+        let accent_bg = self.theme.token_color_or(
+            "--btn-bg",
+            self.theme.token_color_or("--accent-default", self.accent()),
         );
         let accent_ink = self.theme.token_color_or(
-            "--accent-ink",
-            self.theme.token_color_or("--btn-ink", Color::WHITE),
+            "--btn-ink",
+            self.theme.token_color_or("--accent-ink", Color::WHITE),
         );
-        let hover_bg = self.theme.token_color_or(
-            "--surface-hover",
-            self.theme
-                .token_color_or("--bg-hover", self.surface_subtle()),
-        );
-        let fg = self.foreground;
-        for (row, week) in grid.weeks.iter().enumerate() {
-            for (col, cell) in week.iter().enumerate() {
-                if !cell.in_month {
-                    continue;
-                }
-                let area = Rect::new(
-                    inner.x + col as f32 * (cell_w + cell_gap),
-                    days_y + row as f32 * (cell_h + cell_gap),
-                    cell_w,
-                    cell_h,
-                );
-                let is_selected = selected == Some((grid.year, grid.month, cell.day));
-                if is_selected {
-                    self.push_rect(area, Radii::uniform(6.0), Some(accent), None, None);
-                } else if self.node.state.hovered {
-                    self.push_rect(area, Radii::uniform(6.0), Some(hover_bg), None, None);
-                }
-                let mut style = self.mono_style(11.5, if is_selected { accent_ink } else { fg });
-                style.weight = if is_selected { 600 } else { 400 };
-                style.line_height = 1.2;
-                style.text_align = TextAlign::Center;
-                let text = cell.day.to_string();
-                let r = center_text_rect(self.text, &text, &style, area);
-                self.push_text(r, &text, style, 0);
+        for day in &layout.days {
+            if day.selected {
+                self.push_rect(day.rect, Radii::uniform(6.0), Some(accent_bg), None, None);
             }
+            let mut style = self.mono_style(11.5, if day.selected { accent_ink } else { ink });
+            style.weight = if day.selected { 600 } else { 400 };
+            style.line_height = 1.5;
+            style.letter_spacing = 0.0;
+            style.text_align = TextAlign::Center;
+            let text = day.day.to_string();
+            let r = center_text_rect(self.text, &text, &style, day.rect);
+            self.push_text(r, &text, style, 0);
         }
-        if let Some((year, month_num, day)) = selected {
-            let footer = format!("Selected · {year:04}-{month_num:02}-{day:02}");
+        if let (Some(footer), Some((year, month, day))) =
+            (layout.footer, crate::geometry::calendar_selected(self.node))
+        {
+            let text = format!("Selected · {year:04}-{month:02}-{day:02}");
             let mut style = self.mono_style(10.5, muted);
+            style.weight = 400;
+            style.line_height = 1.5;
             style.letter_spacing = 0.42;
             style.text_transform = TextTransform::Uppercase;
-            style.line_height = 1.4;
-            let footer_rect = Rect::new(inner.x, inner.bottom() - 16.0, inner.width, 16.0);
-            let r = center_text_rect(self.text, &footer, &style, footer_rect);
-            self.push_text(r, &footer, style, 0);
+            let r = center_text_rect(self.text, &text, &style, footer);
+            self.push_text(r, &text, style, 0);
         }
     }
 
     fn draw_rating(&mut self) {
-        let rect = self.rect;
-        let (rating, max) = parse_rating_parts(
-            self.node.value.as_deref(),
-            self.node.description.as_deref().unwrap_or(""),
-        );
-        if max == 0 {
-            return;
-        }
-        let gap = 3.0f32;
-        let available = (rect.width - gap * (max as f32 - 1.0)).max(0.0);
-        let size = (available / max as f32)
-            .min(rect.height.max(1.0))
-            .clamp(8.0, 22.0);
-        let total = size * max as f32 + gap * (max as f32 - 1.0);
-        let start_x = rect.x + ((rect.width - total) / 2.0).max(0.0);
-        let cy = rect.center().y;
-        let active_color = self.accent();
-        let inactive_color = self.muted().with_alpha(0.55);
-        for index in 0..max {
-            let x = start_x + index as f32 * (size + gap);
-            let center_rect = Rect::new(x, cy - size / 2.0, size, size);
-            let active = rating >= (index as f32 + 1.0) - 0.5;
-            if active {
-                self.icon("star-filled", center_rect, size, active_color);
+        let value = crate::geometry::rating_value(self.node);
+        let stars = crate::geometry::rating_layout(self.node, self.rect);
+        let active_color = self.ink_primary();
+        let border_strong = self
+            .theme
+            .token_color_or("--border-strong", Color::new(0.831, 0.831, 0.847, 1.0));
+        let inactive_color = if self.node.state.hovered && self.node.state.enabled {
+            self.ink_secondary()
+        } else {
+            border_strong
+        };
+        for (index, star) in stars.into_iter().enumerate() {
+            if crate::geometry::rating_active(value, index + 1) {
+                self.icon("star-filled", star, 18.0, active_color);
             } else {
-                self.icon("star", center_rect, size, inactive_color);
+                self.icon("star", star, 18.0, inactive_color);
             }
         }
     }
@@ -4022,236 +4143,277 @@ impl<'a> RoleDraw<'a> {
         }
     }
 
+    fn draw_column_header(&mut self) {
+        let rect = self.rect;
+        let border = self.border_color();
+        if rect.height >= 1.0 {
+            self.fill(
+                Rect::new(rect.x, rect.bottom() - 1.0, rect.width, 1.0),
+                Radii::ZERO,
+                border,
+            );
+        }
+        if !self.node.actions.contains(&Action::Click) {
+            return;
+        }
+        let label = self.node.label.trim();
+        let mut label_style = self.styled(13.0, 500, self.ink_muted());
+        label_style.line_height = 1.5;
+        let content = self.content_rect;
+        let label_w = self
+            .text
+            .measure(label, &label_style, Some(content.width.max(1.0)))
+            .width;
+        let x = content.x + label_w + 8.0;
+        if x + 9.0 > rect.right() {
+            return;
+        }
+        let y = content.y + ((content.height - 12.0) / 2.0).max(0.0);
+        let icon_rect = Rect::new(x, y, 9.0, 12.0);
+        let direction = self.node.value.as_deref().unwrap_or("").trim();
+        let asc = direction.eq_ignore_ascii_case("asc");
+        let desc = direction.eq_ignore_ascii_case("desc");
+        let primary = self.ink_primary();
+        let inactive = if self.node.state.hovered {
+            self.ink_muted()
+        } else {
+            self.theme
+                .token_color_or("--border-strong", Color::new(0.831, 0.831, 0.847, 1.0))
+        };
+        let up_color = if asc { primary } else { inactive };
+        let down_color = if desc { primary } else { inactive };
+        let up = vec![
+            PathCommandOp::MoveTo(Point::new(x + 4.5, y + 1.0)),
+            PathCommandOp::LineTo(Point::new(x + 8.0, y + 5.0)),
+            PathCommandOp::LineTo(Point::new(x + 1.0, y + 5.0)),
+            PathCommandOp::Close,
+        ];
+        let down = vec![
+            PathCommandOp::MoveTo(Point::new(x + 4.5, y + 11.0)),
+            PathCommandOp::LineTo(Point::new(x + 8.0, y + 7.0)),
+            PathCommandOp::LineTo(Point::new(x + 1.0, y + 7.0)),
+            PathCommandOp::Close,
+        ];
+        self.commands.push(content::path_command(
+            icon_rect,
+            up,
+            Some(up_color),
+            None,
+            self.clip,
+            self.z_index,
+            self.opacity,
+        ));
+        self.commands.push(content::path_command(
+            icon_rect,
+            down,
+            Some(down_color),
+            None,
+            self.clip,
+            self.z_index,
+            self.opacity,
+        ));
+    }
+
+    fn draw_table_row(&mut self) {
+        let rect = self.rect;
+        if !self.table_last_row && rect.height >= 1.0 {
+            let color = self.border_color();
+            self.fill(
+                Rect::new(rect.x, rect.bottom() - 1.0, rect.width, 1.0),
+                Radii::ZERO,
+                color,
+            );
+        }
+        if self.node.state.selected && rect.width >= 2.0 {
+            let color = self.ink_primary();
+            self.fill(
+                Rect::new(rect.x, rect.y, 2.0, rect.height),
+                Radii::ZERO,
+                color,
+            );
+        }
+    }
+
     fn draw_breadcrumb(&mut self) {
         let children: Vec<Rect> = self
-            .node
-            .children
-            .iter()
-            .filter_map(|child| self.layout.boxes.get(&child.id).map(|b| b.rect))
+            .direct_children()
+            .into_iter()
+            .map(|(_, rect)| rect)
             .collect();
-        let color = self.muted().with_alpha(0.7);
+        let mut sep_style = self.styled(12.5, 400, self.ink_muted());
+        sep_style.line_height = 1.5;
+        sep_style.text_align = TextAlign::Center;
         for pair in children.windows(2) {
             let a = pair[0];
             let b = pair[1];
-            let gap_x = if b.x > a.right() {
-                (a.right() + b.x) / 2.0
-            } else {
-                b.x - 6.0
-            };
-            let y = a.center().y;
-            let icon_rect = Rect::new(gap_x - 6.0, y - 6.0, 12.0, 12.0);
-            if icon_rect.x >= self.rect.x && icon_rect.right() <= self.rect.right() {
-                self.icon("chevron-right", icon_rect, 12.0, color);
+            if (a.y - b.y).abs() > 4.0 {
+                continue;
             }
+            let mid = (a.right() + b.x) / 2.0;
+            if mid <= a.right() || mid >= b.x {
+                continue;
+            }
+            let area = Rect::new(mid - 4.0, a.y, 8.0, a.height);
+            let r = center_text_rect(self.text, "/", &sep_style, area);
+            self.push_text(r, "/", sep_style.clone(), 0);
         }
     }
 
     fn draw_pagination(&mut self) {
-        if !self.node.children.is_empty() {
-            return;
-        }
-        enum Piece {
-            Page(u32),
-            Gap,
-        }
-        let rect = self.rect;
-        let mut pages = self
-            .desc_value("pages")
-            .and_then(|raw| raw.parse::<u32>().ok())
-            .unwrap_or(5)
-            .max(1);
-        let mut current = 1u32;
-        if let Some(raw) = self
-            .node
-            .value
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-        {
-            if let Some((page_raw, total_raw)) = raw.split_once(',') {
-                if let Ok(page) = page_raw.trim().parse::<u32>() {
-                    current = page;
-                }
-                if self.desc_value("pages").is_none() {
-                    if let Ok(total) = total_raw.trim().parse::<u32>() {
-                        pages = total.max(1);
-                    }
-                }
-            } else if let Ok(page) = raw.parse::<u32>() {
-                current = page;
-            }
-        }
-        current = current.clamp(1, pages);
-        let mut pieces: Vec<Piece> = Vec::new();
-        if pages <= 7 {
-            for page in 1..=pages {
-                pieces.push(Piece::Page(page));
-            }
-        } else {
-            let mut shown: Vec<u32> = vec![1];
-            let start = current.saturating_sub(1).max(2);
-            let end = (current + 1).min(pages - 1);
-            for page in start..=end {
-                if page > 1 && page < pages {
-                    shown.push(page);
-                }
-            }
-            shown.push(pages);
-            shown.sort_unstable();
-            shown.dedup();
-            let mut previous = 0u32;
-            for page in shown {
-                if previous != 0 && page > previous + 1 {
-                    pieces.push(Piece::Gap);
-                }
-                pieces.push(Piece::Page(page));
-                previous = page;
-            }
-        }
-        let item_w = 28.0f32;
-        let item_h = 26.0f32.min((rect.height - 4.0).max(0.0)).max(12.0);
-        let gap = 4.0f32;
-        let total_items = pieces.len() + 2;
-        let natural_width = total_items as f32 * item_w + (total_items as f32 - 1.0) * gap;
-        let scale_w = if natural_width > rect.width && rect.width > 0.0 {
-            (rect.width / natural_width).clamp(0.5, 1.0)
-        } else {
-            1.0
-        };
-        let iw = item_w * scale_w;
-        let ih = item_h;
-        let gap = gap * scale_w;
-        let total = total_items as f32 * iw + (total_items as f32 - 1.0) * gap;
-        let mut cursor = rect.x + ((rect.width - total) / 2.0).max(0.0);
-        let y = rect.y + (rect.height - ih) / 2.0;
-        let accent = self.accent();
-        let accent_ink = self
+        let (pages, current) = crate::geometry::pagination_model(self.node);
+        let buttons = crate::geometry::pagination_layout(self.node, self.rect);
+        let canvas = self
             .theme
-            .token_color_or("--accent-ink-color", Color::WHITE);
-        let fg = self.foreground;
-        let muted = self.muted();
+            .token_color_or("--surface-canvas", self.theme.background());
         let border = self.border_color();
-        let bg = self.surface_subtle();
-
-        let prev_area = Rect::new(cursor, y, iw, ih);
-        let prev_color = if current > 1 {
-            fg
-        } else {
-            muted.with_alpha(0.4)
-        };
-        self.push_rect(
-            prev_area,
-            Radii::uniform(6.0),
-            Some(bg),
-            Some(BorderSpec {
-                width: 1.0,
-                colors: [border; 4],
-            }),
-            None,
+        let secondary = self.ink_secondary();
+        let primary = self.ink_primary();
+        let accent_bg = self.theme.token_color_or(
+            "--btn-bg",
+            self.theme.token_color_or("--accent-default", self.accent()),
         );
-        self.icon("chevron-left", prev_area, 14.0, prev_color);
-        cursor += iw + gap;
-
-        for piece in pieces {
-            let area = Rect::new(cursor, y, iw, ih);
-            match piece {
-                Piece::Page(page) => {
-                    if page == current {
-                        self.push_rect(area, Radii::uniform(6.0), Some(accent), None, None);
-                    } else {
-                        self.push_rect(
-                            area,
-                            Radii::uniform(6.0),
-                            Some(bg),
-                            Some(BorderSpec {
-                                width: 1.0,
-                                colors: [border; 4],
-                            }),
-                            None,
-                        );
-                    }
-                    let style = self.styled(
-                        12.0,
-                        if page == current { 600 } else { 400 },
-                        if page == current { accent_ink } else { fg },
-                    );
-                    let text = page.to_string();
-                    self.text_centered(area, &text, style, 0);
+        let accent_ink = self.theme.token_color_or(
+            "--btn-ink",
+            self.theme.token_color_or("--accent-ink", Color::WHITE),
+        );
+        for (button, hit) in buttons {
+            let is_current =
+                matches!(hit, crate::geometry::PaginationHit::Page(page) if page == current);
+            let (fill, outline) = if is_current {
+                (accent_bg, accent_bg)
+            } else {
+                (canvas, border)
+            };
+            self.push_rect(
+                button,
+                Radii::uniform(8.0),
+                Some(fill),
+                Some(BorderSpec {
+                    width: 1.0,
+                    colors: [outline; 4],
+                }),
+                None,
+            );
+            match hit {
+                crate::geometry::PaginationHit::Prev(_) => {
+                    let color = if is_current { accent_ink } else { secondary };
+                    self.icon("chevron-left", button, 14.0, color);
                 }
-                Piece::Gap => {
-                    let style = self.styled(12.0, 400, muted);
-                    self.text_centered(area, "…", style, 0);
+                crate::geometry::PaginationHit::Next(_) => {
+                    let color = if is_current { accent_ink } else { secondary };
+                    self.icon("chevron-right", button, 14.0, color);
+                }
+                crate::geometry::PaginationHit::Page(page) => {
+                    let mut style =
+                        self.mono_style(11.5, if is_current { accent_ink } else { secondary });
+                    style.weight = 400;
+                    style.line_height = 1.5;
+                    style.letter_spacing = 0.0;
+                    style.text_align = TextAlign::Center;
+                    let text = page.to_string();
+                    let r = center_text_rect(self.text, &text, &style, button);
+                    self.push_text(r, &text, style, 0);
                 }
             }
-            cursor += iw + gap;
         }
-
-        let next_area = Rect::new(cursor, y, iw, ih);
-        let next_color = if current < pages {
-            fg
-        } else {
-            muted.with_alpha(0.4)
-        };
-        self.push_rect(
-            next_area,
-            Radii::uniform(6.0),
-            Some(bg),
-            Some(BorderSpec {
-                width: 1.0,
-                colors: [border; 4],
-            }),
-            None,
-        );
-        self.icon("chevron-right", next_area, 14.0, next_color);
+        let _ = (pages, primary);
     }
 
     fn draw_stepper(&mut self) {
-        let rect = self.rect;
-        let vertical = self.description_has_word("vertical");
-        let children: Vec<Rect> = self
-            .direct_children()
-            .into_iter()
-            .map(|(_, child_rect)| child_rect)
-            .collect();
-        let states: Vec<(bool, bool)> = self
+        let current = self
             .node
             .children
             .iter()
-            .map(|child| (child.state.selected, child.state.checked == Some(true)))
+            .position(|child| child.state.selected)
+            .unwrap_or(0);
+        let children: Vec<(Rect, String, String)> = self
+            .node
+            .children
+            .iter()
+            .filter_map(|child| {
+                let rect = self.layout.boxes.get(&child.id)?.rect;
+                let props = child.compile_props();
+                let free = props.free_text().trim();
+                let desc = if !free.is_empty() {
+                    free.to_string()
+                } else {
+                    child
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                Some((rect, child.label.trim().to_string(), desc))
+            })
             .collect();
-        let current_index = states.iter().position(|(selected, _)| *selected);
-        let accent = self.accent();
-        let muted = self.muted().with_alpha(0.4);
-        for index in 0..children.len().saturating_sub(1) {
-            let a = children[index];
-            let b = children[index + 1];
-            let completed = states.get(index).is_some_and(|(selected, checked)| {
-                *selected || *checked || current_index.is_some_and(|current| index < current)
-            });
-            let color = if completed { accent } else { muted };
-            if vertical {
-                let x = a.center().x;
-                let y0 = a.bottom().min(rect.bottom());
-                let y1 = b.y.max(rect.y);
-                if y1 > y0 {
-                    self.fill(
-                        Rect::new(x - 1.0, y0, 2.0, y1 - y0),
-                        Radii::uniform(1.0),
-                        color,
-                    );
-                }
+        let ink = self.ink_primary();
+        let secondary = self.ink_secondary();
+        let canvas = self
+            .theme
+            .token_color_or("--surface-canvas", self.theme.background());
+        let border_strong = self
+            .theme
+            .token_color_or("--border-strong", Color::new(0.831, 0.831, 0.847, 1.0));
+        let accent_bg = self.theme.token_color_or(
+            "--btn-bg",
+            self.theme.token_color_or("--accent-default", self.accent()),
+        );
+        let accent_ink = self.theme.token_color_or(
+            "--btn-ink",
+            self.theme.token_color_or("--accent-ink", Color::WHITE),
+        );
+        for (index, (rect, title, desc)) in children.iter().enumerate() {
+            let marker = Rect::new(rect.x, rect.y, 24.0, 24.0);
+            let done = index < current;
+            let is_current = index == current;
+            if done {
+                self.push_rect(marker, Radii::uniform(12.0), Some(accent_bg), None, None);
+                self.icon("check", marker, 13.0, accent_ink);
             } else {
-                let x0 = a.right().min(rect.right());
-                let x1 = b.x.max(rect.x);
-                let y = a.center().y;
-                if x1 > x0 {
-                    self.fill(
-                        Rect::new(x0, y - 1.0, x1 - x0, 2.0),
-                        Radii::uniform(1.0),
-                        color,
-                    );
-                }
+                let outline = if is_current { ink } else { border_strong };
+                self.push_rect(
+                    marker,
+                    Radii::uniform(12.0),
+                    Some(canvas),
+                    Some(BorderSpec {
+                        width: 1.0,
+                        colors: [outline; 4],
+                    }),
+                    None,
+                );
+                let mut style = self.mono_style(11.0, if is_current { ink } else { secondary });
+                style.weight = if is_current { 600 } else { 400 };
+                style.line_height = 1.5;
+                style.letter_spacing = 0.0;
+                style.text_align = TextAlign::Center;
+                let text = (index + 1).to_string();
+                let r = center_text_rect(self.text, &text, &style, marker);
+                self.push_text(r, &text, style, 0);
+            }
+            let text_x = rect.x + 36.0;
+            let width = (rect.right() - text_x).max(0.0);
+            if width <= 0.0 {
+                continue;
+            }
+            let mut title_style = self.styled(13.0, 500, ink);
+            title_style.line_height = 1.5;
+            self.push_text(
+                Rect::new(text_x, rect.y + 4.0, width, 19.5_f32.min(rect.height)),
+                title,
+                title_style,
+                0,
+            );
+            if !desc.is_empty() && rect.height >= 43.0 {
+                let mut desc_style = self.styled(12.0, 400, secondary);
+                desc_style.line_height = 1.5;
+                self.push_text(
+                    Rect::new(text_x, rect.y + 25.5, width, 18.0),
+                    desc,
+                    desc_style,
+                    0,
+                );
             }
         }
     }
@@ -5645,26 +5807,6 @@ fn parse_inline_spans(input: &str) -> Vec<InlineSpan> {
     }
     flush_plain(&mut plain, &mut spans);
     spans
-}
-
-fn parse_rating_parts(value: Option<&str>, description: &str) -> (f32, usize) {
-    let raw = value.unwrap_or("").trim();
-    let (main, denominator) = match raw.split_once('/') {
-        Some((left, right)) => (left.trim(), right.trim().parse::<usize>().ok()),
-        None => (raw, None),
-    };
-    let rating = main
-        .parse::<f32>()
-        .ok()
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0)
-        .max(0.0);
-    let description_max = description
-        .split_whitespace()
-        .filter_map(|token| token.strip_prefix("max="))
-        .find_map(|raw| raw.parse::<usize>().ok());
-    let max = description_max.or(denominator).unwrap_or(5).clamp(1, 10);
-    (rating.min(max as f32), max)
 }
 
 #[cfg(test)]
@@ -7296,12 +7438,13 @@ mod tests {
         let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(breadcrumb));
         let (layout, scene) = build_scene_with_scene_options(&tree);
         let rect = layout.boxes["crumb"].rect;
-        assert_eq!(images_in(&scene, rect).len(), 2);
+        assert!(images_in(&scene, rect).is_empty(), "slash separators only");
+        assert_eq!(all_texts_slash(&scene), 2, "two breadcrumb slashes");
         let home = scene
             .commands
             .iter()
             .find_map(|command| match command {
-                SceneCommand::Text(text) if text.text == "Home" => Some(text.style.color),
+                SceneCommand::Text(text) if text.text == "Home" => Some(&text.style),
                 _ => None,
             })
             .expect("home text");
@@ -7309,11 +7452,22 @@ mod tests {
             .commands
             .iter()
             .find_map(|command| match command {
-                SceneCommand::Text(text) if text.text == "Page" => Some(text.style.color),
+                SceneCommand::Text(text) if text.text == "Page" => Some(&text.style),
                 _ => None,
             })
             .expect("page text");
-        assert_ne!(home.to_rgba8(), page.to_rgba8());
+        assert_ne!(home.color.to_rgba8(), page.color.to_rgba8());
+        assert_eq!(home.size, 12.5);
+        assert_eq!(home.weight, 400);
+        assert_eq!(page.weight, 500);
+    }
+
+    fn all_texts_slash(scene: &Scene) -> usize {
+        scene
+            .commands
+            .iter()
+            .filter(|command| matches!(command, SceneCommand::Text(text) if text.text == "/"))
+            .count()
     }
 
     #[test]
@@ -7337,38 +7491,49 @@ mod tests {
                 _ => None,
             })
             .expect("current page");
-        assert_eq!(current.weight, 600);
+        assert_eq!(current.weight, 400);
     }
 
     #[test]
-    fn stepper_draws_connectors_between_steps() {
+    fn stepper_draws_vertical_markers_numbers_and_titles() {
         let stepper = Node::new("steps", Role::Stepper, "")
-            .style(fixed_size_style(320.0, 40.0))
+            .style(trel_core::NodeStyle::new().with_width(trel_core::Dimension::Px(320.0)))
             .children(vec![
-                Node::new("s1", Role::Text, "Account").style(fixed_size_style(90.0, 30.0)),
-                Node::new("s2", Role::Text, "Profile")
-                    .selected(true)
-                    .style(fixed_size_style(90.0, 30.0)),
-                Node::new("s3", Role::Text, "Done").style(fixed_size_style(90.0, 30.0)),
+                Node::new("s1", Role::ListItem, "Account"),
+                Node::new("s2", Role::ListItem, "Profile").selected(true),
+                Node::new("s3", Role::ListItem, "Done"),
             ]);
         let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(stepper));
         let (layout, scene) = build_scene_with_scene_options(&tree);
         let rect = layout.boxes["steps"].rect;
-        let connectors = scene
+        approx_rect_height(rect.height, 96.0);
+        let markers = scene
             .commands
             .iter()
             .filter(|command| {
                 matches!(
                     command,
                     SceneCommand::Rect(cmd)
-                        if (cmd.rect.height - 2.0).abs() < 0.1
-                            && cmd.rect.width > 4.0
-                            && cmd.rect.x >= rect.x
-                            && cmd.rect.right() <= rect.right() + 1.0
+                        if (cmd.rect.width - 24.0).abs() < 0.1
+                            && (cmd.rect.height - 24.0).abs() < 0.1
                 )
             })
             .count();
-        assert!(connectors >= 2, "stepper connectors: {connectors}");
+        assert_eq!(markers, 3, "three circular markers");
+        assert_eq!(images_in(&scene, rect).len(), 1, "done step check icon");
+        let all = texts(&scene);
+        assert!(all.contains(&"Account".to_string()), "{all:?}");
+        assert!(all.contains(&"Profile".to_string()));
+        assert!(all.contains(&"Done".to_string()));
+        assert!(all.contains(&"2".to_string()));
+        assert!(all.contains(&"3".to_string()));
+    }
+
+    fn approx_rect_height(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() <= 0.75,
+            "expected height {expected}, got {actual}"
+        );
     }
 
     #[test]

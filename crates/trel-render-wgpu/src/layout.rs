@@ -23,6 +23,7 @@ use trel_core::{
 };
 use trel_theme::{size_style, variant_style, CompiledStyle, ResolvedDimension};
 
+use crate::geometry;
 use crate::overlay;
 use crate::text::{TextEngine, TextMetrics, TextStyleSpec};
 use crate::theme::WgpuTheme;
@@ -31,6 +32,77 @@ use crate::types::{Point, Rect, Size};
 use crate::virtualize::{compute_virtual_metrics, VirtualMetrics};
 
 const VIRTUAL_OVERSCAN: usize = 4;
+
+#[derive(Clone, Copy, Debug)]
+enum TableChildPlan {
+    Hidden,
+    Width(TaffyDimension),
+}
+
+fn table_child_plans(snapshots: &[TreeSnapshot<'_>]) -> HashMap<usize, TableChildPlan> {
+    let mut plans = HashMap::new();
+    for snapshot in snapshots {
+        if snapshot.node.role != Role::Table {
+            continue;
+        }
+        let headers: Vec<usize> = snapshot
+            .children
+            .iter()
+            .copied()
+            .filter(|&index| snapshots[index].node.role == Role::ColumnHeader)
+            .collect();
+        let rows: Vec<usize> = snapshot
+            .children
+            .iter()
+            .copied()
+            .filter(|&index| snapshots[index].node.role == Role::Row)
+            .collect();
+        let max_cells = rows
+            .iter()
+            .map(|&row| snapshots[row].children.len())
+            .max()
+            .unwrap_or(0);
+        let cols = headers.len().max(max_cells).max(1);
+        let mut hidden = vec![false; cols];
+        let mut widths: Vec<Option<f32>> = vec![None; cols];
+        for (column, &header) in headers.iter().enumerate() {
+            if column >= cols {
+                break;
+            }
+            let props = snapshots[header].node.compile_props().column_header_props();
+            hidden[column] = props.hidden;
+            widths[column] = props.width.map(|value| value as f32);
+        }
+        let visible = (0..cols).filter(|&column| !hidden[column]).count().max(1) as f32;
+        let mut dimensions = vec![TaffyDimension::auto(); cols];
+        for column in 0..cols {
+            if hidden[column] {
+                continue;
+            }
+            dimensions[column] = match widths[column] {
+                Some(width) => TaffyDimension::length(width),
+                None => TaffyDimension::percent((1.0 / visible) * 0.9999),
+            };
+        }
+        for (column, &header) in headers.iter().enumerate() {
+            if column >= cols || hidden[column] {
+                plans.insert(header, TableChildPlan::Hidden);
+            } else {
+                plans.insert(header, TableChildPlan::Width(dimensions[column]));
+            }
+        }
+        for &row in &rows {
+            for (column, &cell) in snapshots[row].children.iter().enumerate() {
+                if column >= cols || hidden[column] {
+                    plans.insert(cell, TableChildPlan::Hidden);
+                } else {
+                    plans.insert(cell, TableChildPlan::Width(dimensions[column]));
+                }
+            }
+        }
+    }
+    plans
+}
 
 /// One laid-out semantic node in logical pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +290,7 @@ impl LayoutEngine {
     ) -> LayoutResult {
         let snapshots = flatten_tree(tree);
         let collapsed_hidden = collapsed_expansion_descendants(tree);
+        let table_plans = table_child_plans(&snapshots);
         let mut new_keys = HashSet::with_capacity(snapshots.len());
         for snapshot in &snapshots {
             new_keys.insert(snapshot.key.clone());
@@ -314,6 +387,20 @@ impl LayoutEngine {
                         top: LengthPercentage::length(top),
                         bottom: LengthPercentage::length(bottom),
                     };
+                }
+            }
+            if let Some(plan) = table_plans.get(&index) {
+                match plan {
+                    TableChildPlan::Hidden => {
+                        taffy_style.display = Display::None;
+                    }
+                    TableChildPlan::Width(width) => {
+                        taffy_style.flex_direction = FlexDirection::Row;
+                        taffy_style.size.width = *width;
+                        taffy_style.flex_shrink = 0.0;
+                        taffy_style.flex_grow = 0.0;
+                        taffy_style.flex_basis = TaffyDimension::auto();
+                    }
                 }
             }
             if collapsed_hidden.contains(&node.id) {
@@ -1679,7 +1766,7 @@ fn build_node_style(
             style.flex_direction = FlexDirection::Column;
             style.size.width = TaffyDimension::percent(1.0);
         }
-        Role::Breadcrumb | Role::Pagination | Role::Stepper | Role::SegmentedButton => {
+        Role::SegmentedButton => {
             style.flex_direction = FlexDirection::Row;
             style.align_items = AlignItems::CENTER;
         }
@@ -1800,10 +1887,14 @@ fn build_node_style(
             style.size.width = TaffyDimension::percent(1.0);
         }
         Role::Table => {
-            style.flex_direction = FlexDirection::Column;
+            // Headers flow as one wrapped row followed by full-width body rows.
+            style.flex_direction = FlexDirection::Row;
+            style.flex_wrap = FlexWrap::Wrap;
             style.align_items = AlignItems::STRETCH;
+            style.align_content = AlignContent::START;
             style.size.width = TaffyDimension::percent(1.0);
             style.min_size.width = LengthPercentageAuto::length(0.0);
+            style.gap = square_lp(0.0);
         }
         Role::Form => {
             style.flex_direction = FlexDirection::Column;
@@ -1823,7 +1914,28 @@ fn build_node_style(
             if compiled.max_width.is_none() {
                 style.max_size.width = LengthPercentageAuto::length(320.0);
             }
-            style.size.height = TaffyDimension::length(300.0);
+            style.size.height = TaffyDimension::length(geometry::calendar_preferred_height(node));
+        }
+        Role::Pagination => {
+            style.flex_direction = FlexDirection::Row;
+            style.align_items = AlignItems::CENTER;
+            let (pages, _) = geometry::pagination_model(node);
+            let width = (pages as f32 + 2.0) * geometry::PAGINATION_BUTTON_W
+                + (pages as f32 + 1.0) * geometry::PAGINATION_GAP;
+            style.size.width = TaffyDimension::length(width);
+            style.size.height = TaffyDimension::length(geometry::PAGINATION_BUTTON_H);
+        }
+        Role::Breadcrumb => {
+            style.flex_direction = FlexDirection::Row;
+            style.flex_wrap = FlexWrap::Wrap;
+            style.align_items = AlignItems::CENTER;
+            style.gap = square_lp(20.0);
+        }
+        Role::Stepper => {
+            style.flex_direction = FlexDirection::Column;
+            style.align_items = AlignItems::STRETCH;
+            style.size.width = TaffyDimension::percent(1.0);
+            style.gap = square_lp(12.0);
         }
         Role::Chart => {
             style.flex_direction = FlexDirection::Column;
@@ -2086,6 +2198,17 @@ fn build_node_style(
         style.padding.top = LengthPercentage::length(base + 22.0);
     }
 
+    if role == Role::Rating {
+        style.flex_direction = FlexDirection::Row;
+        style.align_items = AlignItems::CENTER;
+        style.gap = square_lp(geometry::RATING_GAP);
+        if compiled.width.is_none() && box_spec(node).width.is_none() {
+            style.size.width = TaffyDimension::length(geometry::rating_preferred_width(node));
+        }
+        if compiled.height.is_none() && box_spec(node).height.is_none() {
+            style.size.height = TaffyDimension::length(geometry::RATING_STAR);
+        }
+    }
     if role == Role::Slider {
         let has_head = !node.label.trim().is_empty()
             || node
@@ -2099,6 +2222,49 @@ fn build_node_style(
     }
     if role == Role::FormField {
         style.gap = square_lp(6.0);
+    }
+    if parent_role == Some(Role::Breadcrumb) {
+        style.flex_direction = FlexDirection::Row;
+        style.align_items = AlignItems::CENTER;
+        style.justify_content = JustifyContent::FLEX_START;
+        style.size.width = TaffyDimension::auto();
+        style.size.height = TaffyDimension::length(18.75);
+        style.min_size.height = LengthPercentageAuto::length(0.0);
+        style.min_size.width = LengthPercentageAuto::length(0.0);
+        style.padding = taffy::Rect::length(0.0);
+        style.position = Position::Relative;
+        style.flex_shrink = 0.0;
+    }
+    if parent_role == Some(Role::Stepper) {
+        style.flex_direction = FlexDirection::Row;
+        style.align_items = AlignItems::FLEX_START;
+        style.size.width = TaffyDimension::percent(1.0);
+        let has_desc = !node.compile_props().free_text().trim().is_empty()
+            || node
+                .description
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty());
+        style.size.height = TaffyDimension::length(if has_desc { 43.5 } else { 24.0 });
+        style.padding = taffy::Rect::length(0.0);
+        style.gap = square_lp(0.0);
+        style.flex_shrink = 0.0;
+        style.position = Position::Relative;
+    }
+    if parent_role == Some(Role::Table) && role == Role::Row {
+        style.gap = square_lp(0.0);
+    }
+    if parent_role == Some(Role::Table) && role == Role::ColumnHeader {
+        style.flex_shrink = 0.0;
+        style.size.height = TaffyDimension::auto();
+        style.min_size.height = LengthPercentageAuto::length(0.0);
+        style.padding.top = LengthPercentage::length(8.0);
+        style.padding.bottom = LengthPercentage::length(8.0);
+        style.padding.left = LengthPercentage::length(12.0);
+        style.padding.right = LengthPercentage::length(12.0);
+    }
+    if parent_role == Some(Role::Row) && role == Role::Cell {
+        style.flex_shrink = 0.0;
     }
     if parent_role == Some(Role::SegmentedButton) && role == Role::Button {
         style.size.height = TaffyDimension::length(30.0);
@@ -2168,6 +2334,7 @@ fn build_node_style(
         }
     }
     if role == Role::Row
+        && !matches!(parent_role, Some(Role::Table | Role::TreeView))
         && desc_gap.is_none()
         && !has_explicit_gap(node)
         && matches!(compiled.gap, Some(ResolvedDimension::Px(value)) if value == 0.0)
@@ -3882,6 +4049,70 @@ mod tests {
     }
 
     #[test]
+    fn table_headers_and_cells_share_columns() {
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(
+            Node::new("table", Role::Table, "Team").children(vec![
+                    Node::new("h-name", Role::ColumnHeader, "Name")
+                        .action(trel_core::Action::Click),
+                    Node::new("h-role", Role::ColumnHeader, "Role"),
+                    Node::new("r1", Role::Row, "")
+                        .child(Node::new("c1-name", Role::Cell, "").value("Ada"))
+                        .child(Node::new("c1-role", Role::Cell, "").value("Engineer")),
+                    Node::new("r2", Role::Row, "")
+                        .child(Node::new("c2-name", Role::Cell, "").value("Grace"))
+                        .child(Node::new("c2-role", Role::Cell, "").value("Admiral")),
+                ]),
+        ));
+        let mut engine = LayoutEngine::new();
+        let result = engine.layout(&tree, &theme, &mut text, Size::new(400.0, 400.0));
+        let h_name = result.boxes["h-name"].rect;
+        let h_role = result.boxes["h-role"].rect;
+        assert!((h_name.y - h_role.y).abs() < 0.75, "headers share a row");
+        assert!(h_name.right() <= h_role.x + 0.75);
+        assert!(h_name.width > 150.0 && h_role.width > 150.0);
+        let r1 = result.boxes["r1"].rect;
+        assert!(r1.y >= h_name.bottom() - 0.75, "rows wrap below headers");
+        for (header, cell) in [
+            ("h-name", "c1-name"),
+            ("h-role", "c1-role"),
+            ("h-name", "c2-name"),
+            ("h-role", "c2-role"),
+        ] {
+            let h = result.boxes[header].rect;
+            let c = result.boxes[cell].rect;
+            approx(c.x, h.x);
+            approx(c.width, h.width);
+        }
+    }
+
+    #[test]
+    fn stepper_flows_vertically_with_row_heights() {
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(
+            Node::new("steps", Role::Stepper, "Checkout").children(vec![
+                Node::new("s1", Role::ListItem, "Account").description("Details"),
+                Node::new("s2", Role::ListItem, "Profile").selected(true),
+                Node::new("s3", Role::ListItem, "Done"),
+            ]),
+        ));
+        let mut engine = LayoutEngine::new();
+        let result = engine.layout(&tree, &theme, &mut text, Size::new(400.0, 300.0));
+        let s1 = result.boxes["s1"].rect;
+        let s2 = result.boxes["s2"].rect;
+        let s3 = result.boxes["s3"].rect;
+        approx(s1.x, s2.x);
+        approx(s2.x, s3.x);
+        approx(s2.y - s1.bottom(), 12.0);
+        approx(s3.y - s2.bottom(), 12.0);
+        approx(s1.height, 43.5);
+        approx(s2.height, 24.0);
+        approx(s3.height, 24.0);
+    }
+
+    #[test]
     fn overlay_dialog_is_centered_and_shifts_descendants() {
         let theme = WgpuTheme::light();
         let mut text = TextEngine::new();
@@ -4024,7 +4255,7 @@ mod tests {
         let mut text = TextEngine::new();
         let cases: &[(Role, Option<f32>, Option<f32>)] = &[
             (Role::Chart, Some(220.0), None),
-            (Role::Calendar, Some(300.0), Some(280.0)),
+            (Role::Calendar, Some(251.0), Some(280.0)),
             (Role::Heatmap, Some(160.0), None),
             (Role::Image, Some(160.0), None),
             (Role::Carousel, Some(200.0), None),

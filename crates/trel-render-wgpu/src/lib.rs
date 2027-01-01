@@ -3,6 +3,7 @@
 pub mod a11y;
 pub mod content;
 pub mod gallery;
+pub mod geometry;
 pub mod icons;
 pub mod input;
 pub mod layout;

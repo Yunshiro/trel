@@ -436,7 +436,7 @@ pub fn role_sample_node(role: Role) -> Node {
         Rating => Node::new("sample", Rating, "Rating")
             .description("max=5")
             .value("4")
-            .style(fixed_style(140.0, 28.0))
+            .style(fixed_style(148.0, 28.0))
             .action(Action::SetValue),
         SegmentedButton => Node::new("sample", SegmentedButton, "View").children(vec![
             Node::new("sample/day", Button, "Day")
@@ -453,13 +453,10 @@ pub fn role_sample_node(role: Role) -> Node {
             .description("PNG or JPG up to 5 MB")
             .action(Action::Click),
         Table => Node::new("sample", Table, "Team").children(vec![
-            Node::new("sample/header", Row, "")
-                .child(
-                    Node::new("sample/header/name", ColumnHeader, "Name")
-                        .value("asc")
-                        .action(Action::Click),
-                )
-                .child(Node::new("sample/header/role", ColumnHeader, "Role")),
+            Node::new("sample/header/name", ColumnHeader, "Name")
+                .value("asc")
+                .action(Action::Click),
+            Node::new("sample/header/role", ColumnHeader, "Role"),
             Node::new("sample/row-1", Row, "")
                 .child(Node::new("sample/row-1/name", Cell, "").value("Ada Lovelace"))
                 .child(Node::new("sample/row-1/role", Cell, "").value("Engineer")),
@@ -528,11 +525,11 @@ pub fn role_sample_node(role: Role) -> Node {
             .style(fixed_style(260.0, 32.0))
             .action(Action::Click),
         Stepper => Node::new("sample", Stepper, "Checkout").children(vec![
-            Node::new("sample/account", ListItem, "Account").style(fixed_style(80.0, 28.0)),
+            Node::new("sample/account", ListItem, "Account").description("Create your account"),
             Node::new("sample/profile", ListItem, "Profile")
-                .selected(true)
-                .style(fixed_style(80.0, 28.0)),
-            Node::new("sample/done", ListItem, "Done").style(fixed_style(80.0, 28.0)),
+                .description("Add details")
+                .selected(true),
+            Node::new("sample/done", ListItem, "Done").description("Review and finish"),
         ]),
         Map => Node::new("sample", Map, "Office")
             .value("37.77,-122.42")

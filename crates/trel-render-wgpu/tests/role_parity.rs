@@ -435,19 +435,20 @@ fn role_scene_markers_cover_dedicated_visuals() {
 
     let (layout, scene) = scene_for(Role::Stepper);
     let rect = layout.boxes["sample"].rect;
-    let connectors = scene
+    let markers = scene
         .commands
         .iter()
         .filter(|command| match command {
             SceneCommand::Rect(cmd) => {
-                (cmd.rect.height - 2.0).abs() < 0.1
-                    && cmd.rect.width > 4.0
+                (cmd.rect.width - 24.0).abs() < 0.1
+                    && (cmd.rect.height - 24.0).abs() < 0.1
                     && rect_inside(cmd.rect, rect, 1.0)
             }
             _ => false,
         })
         .count();
-    assert!(connectors >= 2, "stepper connectors: {connectors}");
+    assert_eq!(markers, 3, "stepper markers");
+    assert_eq!(images_in(&scene, rect), 1, "done step check icon");
 
     let (layout, scene) = scene_for(Role::Timeline);
     let rect = layout.boxes["sample"].rect;
@@ -477,25 +478,42 @@ fn role_scene_markers_cover_dedicated_visuals() {
     let rect = layout.boxes["sample"].rect;
     let texts = texts_in(&scene, rect);
     for expected in [
-        "Name asc",
+        "Name",
         "Role",
         "Ada Lovelace",
         "Grace Hopper",
         "Engineer",
+        "Admiral",
     ] {
         assert!(
             texts.iter().any(|text| text == expected),
             "table missing {expected}: {texts:?}"
         );
     }
+    assert!(
+        !texts.iter().any(|text| text.contains("asc")),
+        "sort direction must be an icon, not text: {texts:?}"
+    );
+    assert!(
+        scene
+            .commands
+            .iter()
+            .any(|command| matches!(command, SceneCommand::Path(_))),
+        "sortable header draws dual sort triangles"
+    );
 
     let (layout, scene) = scene_for(Role::Breadcrumb);
     let rect = layout.boxes["sample"].rect;
-    assert_eq!(images_in(&scene, rect), 2, "breadcrumb separators");
+    assert_eq!(images_in(&scene, rect), 0, "slash separators only");
     let texts = texts_in(&scene, rect);
-    for expected in ["Home", "Docs", "Current"] {
+    for expected in ["Home", "Docs", "Current", "/"] {
         assert!(texts.iter().any(|text| text == expected), "{texts:?}");
     }
+    assert_eq!(
+        texts.iter().filter(|text| text.as_str() == "/").count(),
+        2,
+        "two breadcrumb slashes"
+    );
     let home_color = scene
         .commands
         .iter()
@@ -1276,20 +1294,26 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
     (
         Role::Table,
         &[
-            RoleMarker::Layout(3),
+            RoleMarker::Layout(4),
             RoleMarker::Texts(&[
-                "Name asc",
+                "Name",
                 "Role",
                 "Ada Lovelace",
                 "Grace Hopper",
                 "Engineer",
+                "Admiral",
             ]),
             RoleMarker::Rect(4),
+            RoleMarker::Path,
         ],
     ),
     (
         Role::ColumnHeader,
-        &[RoleMarker::Text("Name asc"), RoleMarker::Rect(1)],
+        &[
+            RoleMarker::Text("Name"),
+            RoleMarker::Rect(1),
+            RoleMarker::Path,
+        ],
     ),
     (Role::Cell, &[RoleMarker::Text("Ada Lovelace")]),
     (
@@ -1349,8 +1373,7 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
         Role::Breadcrumb,
         &[
             RoleMarker::Layout(3),
-            RoleMarker::Texts(&["Home", "Docs", "Current"]),
-            RoleMarker::Image(2),
+            RoleMarker::Texts(&["Home", "Docs", "Current", "/"]),
         ],
     ),
     (
@@ -1365,8 +1388,16 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
         Role::Stepper,
         &[
             RoleMarker::Layout(3),
-            RoleMarker::Texts(&["Account", "Profile", "Done"]),
-            RoleMarker::Rect(2),
+            RoleMarker::Texts(&[
+                "Account",
+                "Create your account",
+                "Profile",
+                "Add details",
+                "Done",
+                "Review and finish",
+            ]),
+            RoleMarker::Rect(3),
+            RoleMarker::Image(1),
         ],
     ),
     (

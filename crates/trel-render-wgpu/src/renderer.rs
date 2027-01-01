@@ -508,7 +508,7 @@ impl NativeRenderer {
         let Some(node) = tree.find(&focused_id) else {
             return;
         };
-        if !node.state.enabled || !is_draft_editable_role(node.role) {
+        if !node.state.enabled || !is_draft_editable_node(node) {
             return;
         }
         let Some(layout_box) = layout.boxes.get(&focused_id).cloned() else {
@@ -748,10 +748,7 @@ impl NativeRenderer {
         if let Some(focused_id) = self.input.focused.clone() {
             if !self.input.edits.contains_key(&focused_id) {
                 if let Some(node) = self.tree.find(&focused_id) {
-                    if node.state.enabled
-                        && !node.state.read_only
-                        && is_draft_editable_role(node.role)
-                    {
+                    if node.state.enabled && !node.state.read_only && is_draft_editable_node(node) {
                         self.input.edits.insert(
                             focused_id,
                             EditState::new(node.value.clone().unwrap_or_default()),
@@ -933,7 +930,16 @@ fn push_edit_rect(scene: &mut Scene, rect: Rect, fill: Color, z_index: i32, clip
     }));
 }
 
-/// Roles that keep a renderer-local text draft while focused.
+/// Roles/nodes that keep a renderer-local text draft while focused.
+fn is_draft_editable_node(node: &trel_core::Node) -> bool {
+    is_draft_editable_role(node.role)
+        || (node.role == trel_core::Role::Cell
+            && node.state.enabled
+            && !node.state.read_only
+            && (node.actions.contains(&trel_core::Action::SetText)
+                || node.actions.contains(&trel_core::Action::SetValue)))
+}
+
 fn is_draft_editable_role(role: trel_core::Role) -> bool {
     matches!(
         role,

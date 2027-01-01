@@ -403,7 +403,16 @@ fn pickers_focus_and_activate_with_declared_action() {
         let layout = renderer.layout(VIEWPORT);
         let sample = layout.boxes["sample"].rect;
 
-        let events = click(&mut renderer, sample.center(), &layout);
+        let point = if role == Role::DatePicker {
+            let calendar = trel_render_wgpu::geometry::calendar_layout(
+                &trel_render_wgpu::role_sample_node(role),
+                sample,
+            );
+            calendar.days[14].rect.center()
+        } else {
+            sample.center()
+        };
+        let events = click(&mut renderer, point, &layout);
         assert_eq!(events.len(), 1, "{role:?} click activation");
         assert_eq!(events[0].action, Action::Click);
         assert_eq!(focused_id(&renderer).as_deref(), Some("sample"));

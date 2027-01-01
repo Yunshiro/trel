@@ -1263,22 +1263,26 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
                     .border(border("border.focus")),
             ),
         Table => NodeStyle::new()
+            .background(token("surface.canvas"))
             .foreground(token("text.primary"))
+            .border(border("border.default"))
+            .radius(radius_tok("md"))
+            .padding(all_edges(0.0))
             .with_width(Dimension::Percent(100.0))
             .overflow(Overflow::Auto)
-            .text(body_text("sm", 400, 1.4)),
+            .text(body_text_px(14.0, 400, 1.5)),
         ColumnHeader => NodeStyle::new()
             .foreground(token("text.muted"))
-            .border(bottom_border("border.default"))
-            .padding(edges(8.0, 8.0))
-            .with_height(px(40.0))
+            .border(no_border())
+            .padding(edges(12.0, 8.0))
+            .min_height(px(36.0))
             .align(Align::Center)
-            .text(body_text("sm", 500, 1.4)),
+            .text(body_text_px(13.0, 500, 1.5)),
         Row => NodeStyle::new()
             .foreground(token("text.primary"))
-            .border(bottom_border("border.default"))
+            .border(no_border())
             .gap(px(0.0))
-            .text(body_text("sm", 400, 1.4))
+            .text(body_text_px(14.0, 400, 1.5))
             .state(
                 StyleState::Hover,
                 NodeStyle::new().background(token("surface.hover")),
@@ -1294,9 +1298,9 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .state(StyleState::Disabled, disabled_style()),
         Cell => NodeStyle::new()
             .foreground(token("text.primary"))
-            .padding(edges(8.0, 8.0))
+            .padding(edges(12.0, 10.0))
             .align(Align::Center)
-            .text(body_text("sm", 400, 1.4)),
+            .text(body_text_px(14.0, 400, 1.5)),
         TabList => NodeStyle::new()
             .background(token("surface.canvas").with_alpha(0.0))
             .foreground(token("text.secondary"))
@@ -1408,14 +1412,15 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .foreground(token("text.primary"))
             .gap(px(4.0))
             .padding(all_edges(0.0))
+            .min_height(px(30.0))
             .align(Align::Center)
             .text(body_text("sm", 400, 1.4)),
         Breadcrumb => NodeStyle::new()
-            .foreground(token("text.muted"))
+            .foreground(token("text.secondary"))
             .gap(px(8.0))
             .padding(all_edges(0.0))
             .align(Align::Center)
-            .text(body_text("sm", 400, 1.4)),
+            .text(body_text_px(12.5, 400, 1.5)),
         Calendar | DatePicker => NodeStyle::new()
             .background(token("surface.raised"))
             .foreground(token("text.primary"))
@@ -1469,8 +1474,9 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .text(body_text("sm", 400, 1.4)),
         Stepper => NodeStyle::new()
             .foreground(token("text.primary"))
-            .gap(px(8.0))
-            .text(body_text("sm", 500, 1.4)),
+            .gap(px(12.0))
+            .align(Align::Start)
+            .text(body_text("sm", 400, 1.5)),
         Timeline => NodeStyle::new()
             .foreground(token("text.primary"))
             .gap(px(12.0))
@@ -1530,12 +1536,9 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             )
             .state(StyleState::Disabled, disabled_style()),
         Rating => NodeStyle::new()
-            .foreground(token("status.warning.solid"))
+            .foreground(token("text.primary"))
             .gap(px(2.0))
-            .state(
-                StyleState::Hover,
-                NodeStyle::new().foreground(token("status.warning.fg")),
-            ),
+            .align(Align::Center),
         SegmentedButton => NodeStyle::new()
             .background(token("surface.subtle"))
             .foreground(token("text.secondary"))

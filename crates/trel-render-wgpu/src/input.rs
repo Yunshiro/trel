@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use trel_core::{Action, Node, Role, SemanticTree};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::geometry;
 use crate::layout::LayoutResult;
 use crate::overlay;
 use crate::text::{TextEngine, TextStyleSpec};
@@ -619,6 +620,17 @@ impl InputState {
                     }
                 }
                 if let Some(candidate) = index.node(candidate_id) {
+                    if candidate.role == Role::Cell && !is_cell_editable(candidate) {
+                        if let Some(parent_id) = index.parent(candidate_id) {
+                            if index
+                                .node(parent_id)
+                                .is_some_and(|node| node.role == Role::Row)
+                            {
+                                cursor = Some(parent_id);
+                                continue;
+                            }
+                        }
+                    }
                     if is_interactive_node(candidate) {
                         return Some(candidate);
                     }
@@ -739,7 +751,7 @@ impl InputState {
                     };
                     if target_node.state.enabled && is_focusable_node(target_node) {
                         self.focus_target(Some(target_node), &mut events);
-                        if is_editable_role(target_node.role) {
+                        if is_editable_node(target_node) {
                             let value = self
                                 .edits
                                 .get(&target_node.id)
@@ -826,13 +838,30 @@ impl InputState {
                     {
                         if pressed_id == release_id {
                             if let Some(node) = index.node(pressed_id) {
-                                if let Some(action) = activation_action(node) {
+                                if let Some((action, arg)) =
+                                    synthesized_click(node, layout, position)
+                                {
                                     events.push(ActionEvent {
                                         node_id: node.id.clone(),
                                         role: node.role,
                                         action,
-                                        arg: None,
+                                        arg,
                                     });
+                                } else if !matches!(
+                                    node.role,
+                                    Role::Pagination
+                                        | Role::Calendar
+                                        | Role::DatePicker
+                                        | Role::Rating
+                                ) {
+                                    if let Some(action) = activation_action(node) {
+                                        events.push(ActionEvent {
+                                            node_id: node.id.clone(),
+                                            role: node.role,
+                                            action,
+                                            arg: None,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -924,7 +953,7 @@ impl InputState {
                     .as_deref()
                     .and_then(|id| index.node(id))
                     .is_some_and(|node| {
-                        node.state.enabled && !node.state.read_only && is_editable_role(node.role)
+                        node.state.enabled && !node.state.read_only && is_editable_node(node)
                     });
                 if editable {
                     if let Some(focused) = self.focused.as_deref() {
@@ -944,7 +973,7 @@ impl InputState {
                     if let Some(node) = index.node(&focused) {
                         if node.state.enabled
                             && !node.state.read_only
-                            && is_editable_role(node.role)
+                            && is_editable_node(node)
                             && !text.is_empty()
                         {
                             if let Some(edit) = self.edits.get_mut(&focused) {
@@ -1167,7 +1196,10 @@ impl InputState {
             }
             if let Some(focused) = self.focused.clone() {
                 if let Some(node) = index.node(&focused) {
-                    if is_editable_role(node.role) || node.role == Role::Combobox {
+                    if node.role == Role::Cell {
+                        self.edits.remove(&focused);
+                        self.clear_focus();
+                    } else if is_edit_init_node(node) {
                         let composing = self.preedit.is_some()
                             || self
                                 .edits
@@ -1258,7 +1290,7 @@ impl InputState {
             return;
         }
 
-        if is_editable_role(node.role) {
+        if is_editable_node(node) {
             self.handle_editable_key(node, key, modifiers, text, events);
         } else if (is_focusable_node(node) || !node.actions.is_empty())
             && matches!(key, Key::Enter | Key::Character(' '))
@@ -1289,6 +1321,11 @@ impl InputState {
         let focused = node.id.clone();
         match key {
             Key::Escape => {
+                if node.role == Role::Cell {
+                    self.edits.remove(&focused);
+                    self.clear_focus();
+                    return;
+                }
                 self.preedit = None;
                 if let Some(edit) = self.edits.get_mut(&focused) {
                     edit.clear_composition();
@@ -1331,7 +1368,13 @@ impl InputState {
                 }
             }
             Key::Enter => {
-                if multiline && !read_only {
+                if node.role == Role::Cell {
+                    if let Some(edit) = self.edits.get(&focused) {
+                        let value = edit.value.clone();
+                        push_text_event(node, &value, events);
+                    }
+                    self.clear_focus();
+                } else if multiline && !read_only {
                     self.clear_preedit_for(&focused);
                     if let Some(edit) = self.edits.get_mut(&focused) {
                         if edit.insert_text("\n") {
@@ -1647,7 +1690,7 @@ impl InputState {
             self.focused = Some(node.id.clone());
             self.preedit = None;
         }
-        if is_edit_init_role(node.role) {
+        if is_edit_init_node(node) {
             self.edits
                 .entry(node.id.clone())
                 .or_insert_with(|| EditState::new(node.value.clone().unwrap_or_default()));
@@ -1684,7 +1727,7 @@ impl InputState {
                     self.previous_focus = None;
                     self.preedit = None;
                     self.selecting = None;
-                    if is_edit_init_role(node.role) {
+                    if is_edit_init_node(node) {
                         self.edits.entry(node.id.clone()).or_insert_with(|| {
                             EditState::new(node.value.clone().unwrap_or_default())
                         });
@@ -1832,6 +1875,42 @@ impl InputState {
         key: Key,
         events: &mut Vec<ActionEvent>,
     ) -> bool {
+        if node.role == Role::Rating {
+            if !matches!(
+                key,
+                Key::ArrowLeft
+                    | Key::ArrowRight
+                    | Key::ArrowUp
+                    | Key::ArrowDown
+                    | Key::Home
+                    | Key::End
+            ) {
+                return false;
+            }
+            let max = geometry::rating_max(node) as f32;
+            let value = geometry::rating_value(node);
+            let active = if value >= 1.0 {
+                value.floor().clamp(1.0, max)
+            } else {
+                1.0
+            };
+            let next = match key {
+                Key::ArrowLeft | Key::ArrowDown => (active - 1.0).max(1.0),
+                Key::ArrowRight | Key::ArrowUp => (active + 1.0).min(max),
+                Key::Home => 1.0,
+                Key::End => max,
+                _ => active,
+            };
+            if let Some(action) = preferred_action(node, &[Action::SetValue, Action::Click]) {
+                events.push(ActionEvent {
+                    node_id: node.id.clone(),
+                    role: node.role,
+                    action,
+                    arg: Some(format_number(next)),
+                });
+            }
+            return true;
+        }
         let delta = match key {
             Key::ArrowRight | Key::ArrowUp => 1.0,
             Key::ArrowLeft | Key::ArrowDown => -1.0,
@@ -1848,24 +1927,6 @@ impl InputState {
                     .and_then(|value| value.trim().parse::<f32>().ok())
                     .unwrap_or(min);
                 let next = (current + delta * step).clamp(min, max);
-                if node.actions.contains(&Action::SetValue) {
-                    events.push(ActionEvent {
-                        node_id: node.id.clone(),
-                        role: node.role,
-                        action: Action::SetValue,
-                        arg: Some(format_number(next)),
-                    });
-                }
-                true
-            }
-            Role::Rating => {
-                let max = property_number(node, "max", 5.0).round().max(0.0);
-                let current = node
-                    .value
-                    .as_deref()
-                    .and_then(|value| value.trim().parse::<f32>().ok())
-                    .unwrap_or(0.0);
-                let next = (current + delta).clamp(0.0, max).round();
                 if node.actions.contains(&Action::SetValue) {
                     events.push(ActionEvent {
                         node_id: node.id.clone(),
@@ -2198,7 +2259,7 @@ fn collect_visible_tree_rows<'a>(node: &'a Node, layout: &LayoutResult, out: &mu
 }
 
 /// Default calendar anchor used when a calendar node has no value.
-const DEFAULT_CALENDAR_DATE: (i32, u32, u32) = (2027, 1, 15);
+const DEFAULT_CALENDAR_DATE: (i32, u32, u32) = (2026, 1, 1);
 
 fn calendar_date(node: &Node) -> (i32, u32, u32) {
     let raw = node.value.as_deref().unwrap_or("").trim();
@@ -2656,6 +2717,65 @@ fn push_text_event(node: &Node, value: &str, events: &mut Vec<ActionEvent>) {
     });
 }
 
+fn is_cell_editable(node: &Node) -> bool {
+    node.role == Role::Cell
+        && node.state.enabled
+        && !node.state.read_only
+        && (node.actions.contains(&Action::SetText) || node.actions.contains(&Action::SetValue))
+}
+
+fn is_editable_node(node: &Node) -> bool {
+    is_editable_role(node.role) || is_cell_editable(node)
+}
+
+fn is_edit_init_node(node: &Node) -> bool {
+    is_editable_node(node) || node.role == Role::Combobox
+}
+
+fn preferred_action(node: &Node, actions: &[Action]) -> Option<Action> {
+    if !node.state.enabled {
+        return None;
+    }
+    actions
+        .iter()
+        .copied()
+        .find(|action| node.actions.contains(action))
+}
+
+fn synthesized_click(
+    node: &Node,
+    layout: &LayoutResult,
+    point: Point,
+) -> Option<(Action, Option<String>)> {
+    if !node.state.enabled {
+        return None;
+    }
+    let rect = layout.boxes.get(&node.id)?.rect;
+    match node.role {
+        Role::Pagination => {
+            let hit = geometry::pagination_hit(node, rect, point)?;
+            let arg = match hit {
+                geometry::PaginationHit::Prev(page)
+                | geometry::PaginationHit::Page(page)
+                | geometry::PaginationHit::Next(page) => page.to_string(),
+            };
+            let action = preferred_action(node, &[Action::SetValue, Action::Click])?;
+            Some((action, Some(arg)))
+        }
+        Role::Calendar | Role::DatePicker => {
+            let (_, arg) = geometry::calendar_hit(node, rect, point)?;
+            let action = preferred_action(node, &[Action::SetValue, Action::Click])?;
+            Some((action, Some(arg)))
+        }
+        Role::Rating => {
+            let star = geometry::rating_hit(node, rect, point)?;
+            let action = preferred_action(node, &[Action::SetValue, Action::Click])?;
+            Some((action, Some(star.to_string())))
+        }
+        _ => None,
+    }
+}
+
 fn is_editable_role(role: Role) -> bool {
     matches!(
         role,
@@ -2667,10 +2787,6 @@ fn is_editable_role(role: Role) -> bool {
             | Role::OtpInput
             | Role::TagInput
     )
-}
-
-fn is_edit_init_role(role: Role) -> bool {
-    is_editable_role(role) || role == Role::Combobox
 }
 
 fn is_focusable_role(role: Role) -> bool {
@@ -4638,7 +4754,214 @@ mod tests {
             &theme,
             &mut text,
         );
-        assert_eq!(events[0].arg.as_deref(), Some("2027-01-16"));
+        assert_eq!(events[0].arg.as_deref(), Some("2026-01-02"));
+    }
+
+    #[test]
+    fn synthesized_controls_emit_pointer_action_args() {
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "Demo")
+                .child(
+                    Node::new("pager", Role::Pagination, "Pager")
+                        .description("pages=5")
+                        .value("2")
+                        .action(Action::SetValue),
+                )
+                .child(
+                    Node::new("cal", Role::Calendar, "Calendar")
+                        .description("month=2027-01")
+                        .value("2027-01-15")
+                        .action(Action::SetValue),
+                )
+                .child(
+                    Node::new("rating", Role::Rating, "Rating")
+                        .description("max=5")
+                        .value("4")
+                        .action(Action::SetValue),
+                ),
+        );
+        let layout = make_layout(
+            Size::new(500.0, 500.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 500.0, 500.0)),
+                ("pager", layout_box(0.0, 0.0, 260.0, 30.0)),
+                ("cal", layout_box(0.0, 40.0, 280.0, 280.0)),
+                ("rating", layout_box(0.0, 330.0, 148.0, 28.0)),
+            ],
+        );
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+
+        let pager_node = tree.find("pager").unwrap();
+        let page_four = geometry::pagination_layout(pager_node, layout.boxes["pager"].rect)
+            .into_iter()
+            .find_map(|(rect, hit)| {
+                matches!(hit, geometry::PaginationHit::Page(4)).then_some(rect.center())
+            })
+            .expect("page 4 button");
+        let events = pointer_click(&mut state, page_four, &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].node_id, "pager");
+        assert_eq!(events[0].action, Action::SetValue);
+        assert_eq!(events[0].arg.as_deref(), Some("4"));
+
+        let cal_node = tree.find("cal").unwrap();
+        let cal_geometry = geometry::calendar_layout(cal_node, layout.boxes["cal"].rect);
+        let day = cal_geometry.days[14].rect.center();
+        let events = pointer_click(&mut state, day, &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].node_id, "cal");
+        assert_eq!(events[0].action, Action::SetValue);
+        assert_eq!(events[0].arg.as_deref(), Some("2027-01-15"));
+        let prev = cal_geometry.prev.center();
+        let events = pointer_click(&mut state, prev, &tree, &layout, &theme, &mut text);
+        assert_eq!(events[0].arg.as_deref(), Some("2026-12-01"));
+        let next = cal_geometry.next.center();
+        let events = pointer_click(&mut state, next, &tree, &layout, &theme, &mut text);
+        assert_eq!(events[0].arg.as_deref(), Some("2027-02-01"));
+
+        // Clicking calendar chrome (title area) emits nothing.
+        let title = cal_geometry.title.center();
+        let events = pointer_click(&mut state, title, &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty());
+
+        let rating_node = tree.find("rating").unwrap();
+        let third_star =
+            geometry::rating_layout(rating_node, layout.boxes["rating"].rect)[2].center();
+        let events = pointer_click(&mut state, third_star, &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].node_id, "rating");
+        assert_eq!(events[0].action, Action::SetValue);
+        assert_eq!(events[0].arg.as_deref(), Some("3"));
+    }
+
+    fn pointer_click(
+        state: &mut InputState,
+        position: Point,
+        tree: &SemanticTree,
+        layout: &LayoutResult,
+        theme: &WgpuTheme,
+        text: &mut TextEngine,
+    ) -> Vec<ActionEvent> {
+        state.handle_event(
+            InputEvent::PointerDown {
+                position,
+                button: PointerButton::Primary,
+            },
+            tree,
+            layout,
+            theme,
+            text,
+        );
+        state.handle_event(
+            InputEvent::PointerUp {
+                position,
+                button: PointerButton::Primary,
+            },
+            tree,
+            layout,
+            theme,
+            text,
+        )
+    }
+
+    #[test]
+    fn table_row_hover_target_and_cell_inline_edit_commit() {
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "Demo").child(
+                Node::new("table", Role::Table, "Team")
+                    .child(Node::new("header", Role::ColumnHeader, "Name").action(Action::Click))
+                    .child(
+                        Node::new("row", Role::Row, "")
+                            .action(Action::Click)
+                            .child(Node::new("name", Role::Cell, "").value("Ada")),
+                    )
+                    .child(
+                        Node::new("row2", Role::Row, "").child(
+                            Node::new("due", Role::Cell, "Due")
+                                .value("2027-01-15")
+                                .action(Action::SetText),
+                        ),
+                    ),
+            ),
+        );
+        let layout = make_layout(
+            Size::new(300.0, 200.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 300.0, 200.0)),
+                ("table", layout_box(0.0, 0.0, 300.0, 120.0)),
+                ("header", layout_box(0.0, 0.0, 300.0, 36.0)),
+                ("row", layout_box(0.0, 36.0, 300.0, 40.0)),
+                ("name", layout_box(0.0, 36.0, 300.0, 40.0)),
+                ("row2", layout_box(0.0, 76.0, 300.0, 40.0)),
+                ("due", layout_box(0.0, 76.0, 300.0, 40.0)),
+            ],
+        );
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+
+        // Hovering a non-editable cell targets its Row so row hover styles work.
+        state.handle_event(
+            InputEvent::PointerMove {
+                position: Point::new(40.0, 56.0),
+            },
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(state.hovered.as_deref(), Some("row"));
+        let events = pointer_click(
+            &mut state,
+            Point::new(40.0, 56.0),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].node_id, "row");
+        assert_eq!(events[0].action, Action::Click);
+
+        // Editable cells become inline editors: click focuses and seeds a draft.
+        let events = pointer_click(
+            &mut state,
+            Point::new(250.0, 96.0),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert!(events.is_empty());
+        assert_eq!(state.focused.as_deref(), Some("due"));
+        assert_eq!(state.edit_state("due").unwrap().value, "2027-01-15");
+        let events =
+            state.handle_event(key(Key::Character('!')), &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, Action::SetText);
+        assert_eq!(events[0].arg.as_deref(), Some("2027-01-15!"));
+        let events = state.handle_event(key(Key::Enter), &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, Action::SetText);
+        assert_eq!(events[0].arg.as_deref(), Some("2027-01-15!"));
+        assert_eq!(state.focused, None);
+
+        // Escape cancels an inline cell edit without emitting.
+        pointer_click(
+            &mut state,
+            Point::new(250.0, 96.0),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        state.handle_event(key(Key::Character('?')), &tree, &layout, &theme, &mut text);
+        let events = state.handle_event(key(Key::Escape), &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty());
+        assert_eq!(state.focused, None);
+        assert!(state.edit_state("due").is_none());
     }
 
     #[test]

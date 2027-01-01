@@ -197,8 +197,25 @@ The first-round adversarial review findings are addressed in code/tests:
   the HTML primary/secondary heuristic (`save`/`create`/`new` primary, others
   secondary subtle). Remaining visual differences are mostly CSS-only effects,
   component-specific rich recipes, reduced-motion/preference hooks,
-  per-day/nav/menu hit targets, modal initial-focus/inert/scroll-lock, live
-  CommandPalette filtering, and exact per-role focus-ring/inset-shadow parity.
+  Data controls now follow the HTML anatomy: Table draws its 1px border/radius
+  and aligned column tracks (headers wrap as a row, rows/cells share the same
+  column widths, hidden columns collapse, row hover/selected backgrounds and
+  the selected 2px inset bar, bottom row dividers, 13px/500 headers with dual
+  sort triangles driven by `value=asc|desc`, mono 12.5px date/due cells and
+  editable Cell draft editing with Enter commit/Escape cancel); Breadcrumb
+  renders borderless 12.5px text links with `/` separators and current weight
+  500; Pagination paints 30x30 canvas buttons with mono labels, current solid
+  state and `prev`/page/`next` pointer args; Stepper is vertical with 24px
+  numbered/done markers, check icon on completed steps, title/description text
+  and no connectors; Calendar/DatePicker use the exact 16px card with 28px nav
+  buttons, blank-padded Monday grids, 30px day cells, 11.5px mono numbers and
+  uppercase footer, with day/prev/next pointer hit targets; Rating uses 28px
+  star buttons with strict `index <= value` activation and per-star pointer
+  args. Remaining visual differences are mostly CSS-only effects,
+  component-specific rich recipes, reduced-motion/preference hooks,
+  per-day/nav/menu keyboard roving focus, modal initial-focus/inert/scroll-lock,
+  live CommandPalette filtering, and exact per-role focus-ring/inset-shadow
+  parity.
 - **Media limits**: `Image` loads only local relative raster images when
   `SceneOptions.allow_local_images` + `asset_root` are explicitly configured;
   remote URLs, `data:` sources and traversal/unsafe paths fall back to the
@@ -231,14 +248,19 @@ The first-round adversarial review findings are addressed in code/tests:
   focus within modals and restores focus; Tooltip bubbles only paint while
   their trigger is hovered or focused. BottomSheet/ConfirmDialog/PopupMenu/
   ContextMenu hide when `expanded=false`; LoadingOverlay is inline flow
-  content. DatePicker/Calendar render the 280px widget directly while
-  TimePicker/ColorPicker/Combobox/MultiSelect do not synthesize popup contents
-  themselves: the host tree supplies the time/palette/listbox overlay and
-  keyboard activation/option navigation emits declared actions. Modal initial
-  focus/inert background/scroll lock, live CommandPalette filtering, hover-delay
-  timers, pointer-anchor placement for context menus and carousel autoplay
-  still depend on the host loop; TreeView has no type-ahead search and Stepper
-  only navigates through declared child actions.
+  content. DatePicker/Calendar render the 280px widget directly and route
+  pointer clicks on days/prev/next to declared actions with ISO args; Rating
+  routes per-star clicks and Home/End/arrow navigation with index args;
+  Pagination routes prev/page/next clicks with page args; editable Table cells
+  open a renderer-local draft (Enter commits, Escape cancels). TimePicker/
+  ColorPicker/Combobox/MultiSelect do not synthesize popup contents themselves:
+  the host tree supplies the time/palette/listbox overlay and keyboard
+  activation/option navigation emits declared actions. Modal initial
+  focus/inert background/scroll lock, per-day/calendar roving focus, live
+  CommandPalette filtering, hover-delay timers, pointer-anchor placement for
+  context menus and carousel autoplay still depend on the host loop; TreeView
+  has no type-ahead search and Stepper only navigates through declared child
+  actions.
 - **Scrollbar**: visual track/thumb, wheel/PageUp/Down scrolling and direct
   pointer thumb dragging/track click are wired into `InputState` (mapping to
   the enclosing scrollable node's offset); disabled scrollbars ignore input.
