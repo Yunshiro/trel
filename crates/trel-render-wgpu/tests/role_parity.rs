@@ -247,7 +247,7 @@ fn role_scene_markers_cover_dedicated_visuals() {
             _ => false,
         })
         .count();
-    assert!(cells >= 30, "calendar cells: {cells}");
+    assert!(cells >= 1, "calendar selected day rect: {cells}");
 
     let (layout, scene) = scene_for(Role::Rating);
     let rect = layout.boxes["sample"].rect;
@@ -267,11 +267,9 @@ fn role_scene_markers_cover_dedicated_visuals() {
             _ => false,
         })
         .count();
-    assert_eq!(boxes, 6, "otp boxes");
+    assert_eq!(boxes, 0, "otp uses one native-style input");
     let texts = texts_in(&scene, rect);
-    for digit in ["1", "2", "3", "4", "5", "6"] {
-        assert!(texts.iter().any(|text| text == digit), "{texts:?}");
-    }
+    assert!(texts.iter().any(|text| text == "123456"), "{texts:?}");
 
     let (layout, scene) = scene_for(Role::TagInput);
     let rect = layout.boxes["sample"].rect;
@@ -1218,7 +1216,7 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
     ),
     (
         Role::DatePicker,
-        &[RoleMarker::Text("2027-01-15"), RoleMarker::Image(2)],
+        &[RoleMarker::TextContains("2027-01-15"), RoleMarker::Image(2)],
     ),
     (
         Role::TimePicker,
@@ -1236,13 +1234,7 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
         ],
     ),
     (Role::MaskedInput, &[RoleMarker::Text("123-45-6789")]),
-    (
-        Role::OtpInput,
-        &[
-            RoleMarker::Texts(&["1", "2", "3", "4", "5", "6"]),
-            RoleMarker::Rect(6),
-        ],
-    ),
+    (Role::OtpInput, &[RoleMarker::Text("123456")]),
     (Role::Rating, &[RoleMarker::Image(5)]),
     (
         Role::SegmentedButton,
@@ -1256,7 +1248,7 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
         &[
             RoleMarker::Texts(&["January 2027", "Mo", "15"]),
             RoleMarker::Image(2),
-            RoleMarker::Rect(30),
+            RoleMarker::Rect(1),
         ],
     ),
     (

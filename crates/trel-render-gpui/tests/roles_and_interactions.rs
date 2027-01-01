@@ -560,7 +560,11 @@ fn native_editor_path_edits_number_masked_and_otp_inputs_with_length_limits() {
     ] {
         let bounds = bounds_of(&mut cx, &view, id);
         let point = point(
-            bounds.origin.x + bounds.size.width / 2.0,
+            if id == "otp" {
+                bounds.origin.x + px(90.0)
+            } else {
+                bounds.origin.x + bounds.size.width / 2.0
+            },
             bounds.origin.y + bounds.size.height - px(16.0),
         );
         cx.simulate_click(point, Modifiers::default());

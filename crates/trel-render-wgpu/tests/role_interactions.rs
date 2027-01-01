@@ -415,15 +415,24 @@ fn pickers_focus_and_activate_with_declared_action() {
             assert_eq!(events[0].action, Action::Click);
         }
 
-        // The picker itself does not synthesize popup contents; the host
-        // supplies them (boundary documented in role_matrix/README).
+        // DatePicker renders the HTML calendar widget directly (no popup);
+        // TimePicker/ColorPicker keep their host-provided popup boundary.
         let texts = scene_texts(&mut renderer);
-        assert!(
-            !texts
-                .iter()
-                .any(|text| text.contains("January") || text == "Mo"),
-            "{role:?} should not synthesize calendar popup content: {texts:?}"
-        );
+        if role == Role::DatePicker {
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text.contains("January") || text == "Mo"),
+                "DatePicker should render its calendar grid: {texts:?}"
+            );
+        } else {
+            assert!(
+                !texts
+                    .iter()
+                    .any(|text| text.contains("January") || text == "Mo"),
+                "{role:?} should not synthesize calendar popup content: {texts:?}"
+            );
+        }
 
         // Escape clears focus on non-composing pickers.
         renderer.handle_event(key_event(Key::Escape), &layout);

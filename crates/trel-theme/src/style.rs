@@ -1127,12 +1127,20 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             left: Some(px(32.0)),
         }),
         OtpInput => input_style()
-            .padding(edges(8.0, 4.0))
-            .justify(Justify::Center)
+            .padding(edges(12.0, 0.0))
+            .max_width(px(200.0))
+            .justify(Justify::Start)
             .align(Align::Center)
-            .text(body_text("sm", 500, 1.4)),
+            .text(TextStyle {
+                font_family: Some("mono".into()),
+                font_size: Some(FontSize::Px(13.0)),
+                font_weight: Some(400),
+                line_height: Some(LineHeight::Multiple(1.5)),
+                letter_spacing: Some(4.55),
+                ..TextStyle::default()
+            }),
         Textarea => textarea_style(),
-        Combobox | MultiSelect | DatePicker | TimePicker | ColorPicker => select_style(),
+        Combobox | MultiSelect | TimePicker | ColorPicker => select_style(),
         RichText => textarea_style()
             .min_height(px(96.0))
             .text(body_text("sm", 400, 1.6)),
@@ -1161,19 +1169,14 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             )
             .state(StyleState::Disabled, NodeStyle::new().opacity(0.45)),
         Slider => NodeStyle::new()
-            .background(token("surface.active"))
+            .background(token("surface.canvas").with_alpha(0.0))
             .foreground(token("accent.default"))
             .border(no_border())
-            .radius(Radius::Uniform(999.0))
+            .radius(Radius::Uniform(0.0))
             .with_width(Dimension::Percent(100.0))
-            .with_height(px(6.0))
+            .with_height(px(47.0))
             .padding(all_edges(0.0))
             .cursor(Cursor::Pointer)
-            .state(
-                StyleState::Hover,
-                NodeStyle::new().background(token("border.strong")),
-            )
-            .state(StyleState::Focused, focus_style())
             .state(StyleState::Disabled, disabled_style()),
         Progress => NodeStyle::new()
             .background(token("surface.canvas").with_alpha(0.0))
@@ -1387,7 +1390,7 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .text(body_text("sm", 400, 1.5)),
         FormField => NodeStyle::new()
             .foreground(token("text.primary"))
-            .gap(px(8.0))
+            .gap(px(6.0))
             .text(body_text("sm", 400, 1.4))
             .state(
                 StyleState::Invalid,
@@ -1405,13 +1408,13 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .padding(all_edges(0.0))
             .align(Align::Center)
             .text(body_text("sm", 400, 1.4)),
-        Calendar => NodeStyle::new()
+        Calendar | DatePicker => NodeStyle::new()
             .background(token("surface.raised"))
             .foreground(token("text.primary"))
             .border(border("border.default"))
             .radius(radius_tok("lg"))
-            .padding(all_edges(12.0))
-            .gap(px(8.0))
+            .padding(all_edges(16.0))
+            .gap(px(12.0))
             .shadow(ShadowRef::Elevation(1))
             .text(body_text("sm", 400, 1.4)),
         Carousel => NodeStyle::new()
@@ -1526,30 +1529,17 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
                 NodeStyle::new().foreground(token("status.warning.fg")),
             ),
         SegmentedButton => NodeStyle::new()
+            .background(token("surface.subtle"))
             .foreground(token("text.secondary"))
-            .border(transparent_border())
+            .border(border("border.default"))
             .radius(radius_tok("md"))
-            .padding(edges(12.0, 6.0))
-            .gap(px(4.0))
-            .with_height(px(36.0))
+            .padding(all_edges(2.0))
+            .gap(px(2.0))
             .justify(Justify::Center)
             .align(Align::Center)
-            .cursor(Cursor::Pointer)
-            .text(body_text("sm", 500, 1.4))
-            .state(
-                StyleState::Hover,
-                NodeStyle::new()
-                    .background(token("surface.hover"))
-                    .foreground(token("text.primary")),
-            )
-            .state(StyleState::Focused, focus_style())
-            .state(
-                StyleState::Selected,
-                NodeStyle::new()
-                    .background(token("surface.selected"))
-                    .foreground(token("text.primary")),
-            )
-            .state(StyleState::Disabled, disabled_style()),
+            .cursor(Cursor::Default)
+            .text(body_text_px(12.5, 500, 1.4))
+            .state(StyleState::Disabled, NodeStyle::new().opacity(0.45)),
         LoadingOverlay => NodeStyle::new()
             .background(token("surface.overlay").with_alpha(0.85))
             .foreground(token("text.secondary"))

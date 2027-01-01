@@ -502,6 +502,35 @@ struct ScrollbarDrag {
     track_length: f32,
 }
 
+fn otp_max_len(node: &Node) -> usize {
+    node.description
+        .as_deref()
+        .unwrap_or("")
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("length="))
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(6)
+        .clamp(4, 10)
+}
+
+fn sanitize_otp_edit(node: &Node, edit: &mut EditState) {
+    if node.role != Role::OtpInput {
+        return;
+    }
+    let max = otp_max_len(node);
+    let sanitized: String = edit
+        .value
+        .chars()
+        .filter(|ch| ch.is_ascii_digit())
+        .take(max)
+        .collect();
+    if sanitized != edit.value {
+        edit.value = sanitized;
+        edit.caret = edit.value.len();
+        edit.selection_anchor = None;
+    }
+}
+
 /// Renderer-local interaction state fed by raw input events.
 #[derive(Clone, Debug, Default)]
 pub struct InputState {
@@ -920,6 +949,7 @@ impl InputState {
                         {
                             if let Some(edit) = self.edits.get_mut(&focused) {
                                 if edit.insert_text(&text) {
+                                    sanitize_otp_edit(node, edit);
                                     let value = edit.value.clone();
                                     push_text_event(node, &value, &mut events);
                                 }
@@ -1212,9 +1242,6 @@ impl InputState {
         if self.handle_value_arrows(node, key, events) {
             return;
         }
-        if self.handle_otp_arrows(node, key, events) {
-            return;
-        }
         if self.handle_option_navigation(index, node, key, events) {
             return;
         }
@@ -1450,6 +1477,7 @@ impl InputState {
                             self.clear_preedit_for(&focused);
                             if let Some(edit) = self.edits.get_mut(&focused) {
                                 if edit.insert_text(&sanitized) {
+                                    sanitize_otp_edit(node, edit);
                                     let value = edit.value.clone();
                                     push_text_event(node, &value, events);
                                 }
@@ -1480,6 +1508,7 @@ impl InputState {
                 }
                 if let Some(edit) = self.edits.get_mut(&focused) {
                     if edit.insert_text(&sanitized) {
+                        sanitize_otp_edit(node, edit);
                         let value = edit.value.clone();
                         push_text_event(node, &value, events);
                     }
@@ -1849,42 +1878,6 @@ impl InputState {
             }
             _ => false,
         }
-    }
-
-    fn handle_otp_arrows(&mut self, node: &Node, key: Key, events: &mut Vec<ActionEvent>) -> bool {
-        if node.role != Role::OtpInput {
-            return false;
-        }
-        let delta = match key {
-            Key::ArrowRight | Key::ArrowUp => 1i64,
-            Key::ArrowLeft | Key::ArrowDown => -1i64,
-            _ => return false,
-        };
-        if !node.actions.contains(&Action::SetValue) {
-            return false;
-        }
-        let raw = node.value.as_deref().unwrap_or("");
-        let digits_only = raw.chars().all(|ch| ch.is_ascii_digit());
-        let width = raw.chars().count().max(1);
-        let current = raw.trim().parse::<i64>().unwrap_or(0);
-        let max = if width >= 18 {
-            i64::MAX
-        } else {
-            10i64.pow(width as u32) - 1
-        };
-        let next = (current + delta).clamp(0, max);
-        let arg = if digits_only && raw.chars().count() == width {
-            format!("{:0width$}", next, width = width)
-        } else {
-            next.to_string()
-        };
-        events.push(ActionEvent {
-            node_id: node.id.clone(),
-            role: node.role,
-            action: Action::SetValue,
-            arg: Some(arg),
-        });
-        true
     }
 
     fn handle_option_navigation(
@@ -4006,10 +3999,10 @@ mod tests {
             &theme,
             &mut text,
         );
+        // OTP arrows move the caret like a native text input and never emit
+        // SetValue mutations.
         let events = state.handle_event(key(Key::ArrowUp), &tree, &layout, &theme, &mut text);
-        assert_eq!(events[0].node_id, "otp");
-        assert_eq!(events[0].action, Action::SetValue);
-        assert_eq!(events[0].arg.as_deref(), Some("13"));
+        assert!(events.is_empty());
     }
 
     #[test]

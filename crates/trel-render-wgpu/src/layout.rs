@@ -328,6 +328,13 @@ impl LayoutEngine {
             if field_bottom > 0.0 {
                 taffy_style.margin.bottom = LengthPercentageAuto::length(field_bottom);
             }
+            let (field_field_top, field_field_bottom) = form_field_metrics(node);
+            if field_field_top > 0.0 {
+                taffy_style.padding.top = LengthPercentage::length(field_field_top);
+            }
+            if field_field_bottom > 0.0 {
+                taffy_style.padding.bottom = LengthPercentage::length(field_field_bottom);
+            }
             if let Some(metrics) = virtual_metrics_by_key.get(&snapshot.key) {
                 let explicit_height = compiled.height.is_some() || box_spec(node).height.is_some();
                 let flex_fills =
@@ -964,6 +971,30 @@ pub(crate) fn field_wrapper_metrics(node: &Node) -> (f32, f32) {
     )
 }
 
+/// Vertical space reserved for a `FormField` container's flow label row and
+/// error row (children sit between them).
+pub(crate) fn form_field_metrics(node: &Node) -> (f32, f32) {
+    if node.role != Role::FormField {
+        return (0.0, 0.0);
+    }
+    let has_top = !node.label.trim().is_empty()
+        || node
+            .description
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|text| !text.is_empty());
+    let has_error = node
+        .state
+        .invalid
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|message| !message.is_empty());
+    (
+        if has_top { 27.0 } else { 0.0 },
+        if has_error { 24.0 } else { 0.0 },
+    )
+}
+
 /// Returns the ids of descendants hidden by a collapsed `ExpansionTile`.
 pub(crate) fn collapsed_expansion_descendants(tree: &SemanticTree) -> HashSet<String> {
     fn walk(node: &Node, hidden: bool, out: &mut HashSet<String>) {
@@ -1457,7 +1488,6 @@ fn build_node_style(
         | Role::NumberInput
         | Role::Combobox
         | Role::MultiSelect
-        | Role::DatePicker
         | Role::TimePicker
         | Role::ColorPicker
         | Role::MaskedInput
@@ -1578,7 +1608,7 @@ fn build_node_style(
             style.size.width = TaffyDimension::percent(1.0);
             style.gap = square_lp(6.0);
         }
-        Role::Calendar => {
+        Role::Calendar | Role::DatePicker => {
             style.flex_direction = FlexDirection::Column;
             style.size.width = TaffyDimension::length(280.0);
             if compiled.max_width.is_none() {
@@ -1792,6 +1822,28 @@ fn build_node_style(
         style.padding.top = LengthPercentage::length(base + 22.0);
     }
 
+    if role == Role::Slider {
+        let has_head = !node.label.trim().is_empty()
+            || node
+                .value
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty());
+        style.size.width = TaffyDimension::percent(1.0);
+        style.size.height = TaffyDimension::length(if has_head { 47.0 } else { 20.0 });
+        style.flex_direction = FlexDirection::Column;
+    }
+    if role == Role::FormField {
+        style.gap = square_lp(6.0);
+    }
+    if parent_role == Some(Role::SegmentedButton) && role == Role::Button {
+        style.size.height = TaffyDimension::length(30.0);
+        style.padding.top = LengthPercentage::length(0.0);
+        style.padding.bottom = LengthPercentage::length(0.0);
+        style.padding.left = LengthPercentage::length(12.0);
+        style.padding.right = LengthPercentage::length(12.0);
+        style.flex_shrink = 0.0;
+    }
     if role == Role::Row && !matches!(parent_role, Some(Role::Table | Role::TreeView)) {
         style.flex_wrap = FlexWrap::Wrap;
         if matches!(compiled.gap, Some(ResolvedDimension::Px(value)) if value <= 0.01) {
@@ -2171,7 +2223,6 @@ fn default_flex_direction(role: Role) -> FlexDirection {
         | Role::NumberInput
         | Role::Combobox
         | Role::MultiSelect
-        | Role::DatePicker
         | Role::TimePicker
         | Role::ColorPicker
         | Role::MaskedInput
@@ -2443,6 +2494,7 @@ fn display_text(node: &Node) -> Option<String> {
                 label.to_string()
             }
         }
+        Role::DatePicker => return None,
         Role::TextInput
         | Role::Search
         | Role::NumberInput
@@ -2453,7 +2505,6 @@ fn display_text(node: &Node) -> Option<String> {
         | Role::RichText
         | Role::Combobox
         | Role::MultiSelect
-        | Role::DatePicker
         | Role::TimePicker
         | Role::ColorPicker => {
             if !value.is_empty() {
@@ -3498,7 +3549,7 @@ mod tests {
         let result = engine.layout(&tree, &theme, &mut text, Size::new(400.0, 300.0));
         let slider = &result.boxes["slider"];
         approx(slider.rect.width, 400.0);
-        approx(slider.rect.height, 6.0);
+        approx(slider.rect.height, 47.0);
         let progress = &result.boxes["progress"];
         approx(progress.rect.width, 400.0);
         approx(progress.rect.height, 35.0);

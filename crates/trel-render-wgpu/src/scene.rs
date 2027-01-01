@@ -279,10 +279,54 @@ impl SceneBuilder {
             }
             let plain_row = node.role == Role::Row
                 && !matches!(parent_role, Some(Role::Table | Role::TreeView));
+            let segment_child =
+                parent_role == Some(Role::SegmentedButton) && matches!(node.role, Role::Button);
             if plain_row {
                 style.background = None;
                 style.border = None;
                 style.shadow = None;
+            }
+            if segment_child {
+                let selected = node.state.selected;
+                let hovered = node.state.hovered;
+                let background = theme
+                    .token_color_or(
+                        if selected {
+                            "--accent-default"
+                        } else {
+                            "--surface-canvas"
+                        },
+                        Color::TRANSPARENT,
+                    )
+                    .with_alpha(if selected { 1.0 } else { 0.0 });
+                let foreground = theme.token_color_or(
+                    if selected {
+                        "--accent-ink"
+                    } else if hovered {
+                        "--text-primary"
+                    } else {
+                        "--text-secondary"
+                    },
+                    theme.foreground(),
+                );
+                let [r, g, b, a] = background.to_rgba8();
+                style.background = Some(CompiledBackground::Color(ResolvedColor::new(
+                    r,
+                    g,
+                    b,
+                    f32::from(a) / 255.0,
+                )));
+                let [r, g, b, a] = foreground.to_rgba8();
+                let fg = ResolvedColor::new(r, g, b, f32::from(a) / 255.0);
+                style.foreground = Some(fg);
+                style.border = None;
+                style.shadow = None;
+                style.radius = Some(trel_theme::CompiledRadius::uniform(6.0));
+                if let Some(text) = style.text.as_mut() {
+                    text.font_size = Some(CompiledFontSize::Px(12.5));
+                    text.font_weight = Some(500);
+                    text.color = Some(fg);
+                }
             }
             let mut opacity =
                 effective_opacity(id, &nodes, &parents, theme, style.opacity, style_overrides);
@@ -295,6 +339,7 @@ impl SceneBuilder {
                 continue;
             }
             let choice_role = matches!(node.role, Role::Checkbox | Role::Radio | Role::Switch);
+            let slider_role = node.role == Role::Slider;
             let z_index = i32::from(z_by_node.get(id.as_str()).copied().unwrap_or_else(|| {
                 crate::overlay::effective_z_with_style(node, None, style.z_index)
             }));
@@ -392,6 +437,8 @@ impl SceneBuilder {
             if node.state.focused
                 && node.state.enabled
                 && !choice_role
+                && !slider_role
+                && !segment_child
                 && !crate::overlay::is_overlay_role(node.role)
             {
                 let base = theme.focus_ring();
@@ -446,7 +493,12 @@ impl SceneBuilder {
             let show_hover = node.state.hovered && !hover_declared;
             let show_selected =
                 (node.state.selected || node.state.checked == Some(true)) && !selected_declared;
-            if !choice_role && !plain_row && (show_hover || show_selected) {
+            if !choice_role
+                && !plain_row
+                && !slider_role
+                && !segment_child
+                && (show_hover || show_selected)
+            {
                 let base = if show_selected {
                     theme.token_color_or("--accent-soft", theme.focus_ring())
                 } else {
@@ -560,12 +612,34 @@ impl SceneBuilder {
                 draw.draw()
             };
 
-            if crate::layout::field_wrapper_role(node.role) {
-                let (top_reserve, bottom_reserve) = crate::layout::field_wrapper_metrics(node);
+            let container_field = node.role == Role::FormField;
+            if crate::layout::field_wrapper_role(node.role) || container_field {
+                let (top_reserve, bottom_reserve) = if container_field {
+                    crate::layout::form_field_metrics(node)
+                } else {
+                    crate::layout::field_wrapper_metrics(node)
+                };
                 let label = node.label.trim();
-                let hint = crate::layout::field_wrapper_hint(node);
+                let hint = if container_field {
+                    node.description
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    crate::layout::field_wrapper_hint(node)
+                };
                 if top_reserve > 0.0 && (!label.is_empty() || !hint.is_empty()) {
-                    let row = Rect::new(rect.x, rect.y - top_reserve, rect.width, 21.0);
+                    let row = Rect::new(
+                        rect.x,
+                        if container_field {
+                            rect.y
+                        } else {
+                            rect.y - top_reserve
+                        },
+                        rect.width,
+                        21.0,
+                    );
                     let mut label_style = TextStyleSpec::from_compiled(&style, theme);
                     label_style.families = theme.font_families(crate::theme::FontRole::Body);
                     label_style.size = 14.0;
@@ -638,6 +712,26 @@ impl SceneBuilder {
                         .map(str::trim)
                         .filter(|message| !message.is_empty())
                     {
+                        let error_y = if container_field {
+                            rect.bottom() - bottom_reserve + 6.0
+                        } else {
+                            rect.bottom() + 6.0
+                        };
+                        if container_field {
+                            commands.push(SceneCommand::Rect(RectCommand {
+                                rect: Rect::new(rect.x, error_y + 6.0, 6.0, 6.0),
+                                radii: Radii::uniform(1.0),
+                                fill: Some(theme.token_color_or(
+                                    "--status-danger-solid",
+                                    Color::new(0.94, 0.27, 0.27, 1.0),
+                                )),
+                                border: None,
+                                shadow: None,
+                                opacity,
+                                clip: node_clip,
+                                z_index,
+                            }));
+                        }
                         let mut error_style = TextStyleSpec::from_compiled(&style, theme);
                         error_style.families = theme.font_families(crate::theme::FontRole::Body);
                         error_style.size = 12.0;
@@ -653,7 +747,13 @@ impl SceneBuilder {
                         let height = metrics.height.min(18.0);
                         if height > 0.0 {
                             commands.push(SceneCommand::Text(TextCommand {
-                                rect: Rect::new(rect.x, rect.bottom() + 6.0, rect.width, height),
+                                rect: Rect::new(
+                                    rect.x + if container_field { 14.0 } else { 0.0 },
+                                    error_y,
+                                    (rect.width - if container_field { 14.0 } else { 0.0 })
+                                        .max(0.0),
+                                    height,
+                                ),
                                 text: message.to_string(),
                                 style: error_style,
                                 clip: node_clip,
@@ -1676,7 +1776,7 @@ fn display_text(node: &Node) -> Option<String> {
         | NavigationRail | Stack | Row | Padding | Grid | Wrap | Scroll | List | TabList
         | Table | Spacer | Separator | Icon | Image | Skeleton | Spinner | Scrollbar | Map
         | WebView | Video | Canvas | Slider | Checkbox | Radio | Switch | Progress | Calendar
-        | Rating | OtpInput | TagInput | MaskedInput | SegmentedButton | Heatmap | Chart
+        | DatePicker | Rating | TagInput | MaskedInput | SegmentedButton | Heatmap | Chart
         | CodeViewer | RichText | Form | FormField | Tooltip | Breadcrumb | Pagination
         | Stepper | TreeView | Timeline | Carousel | Statistic | LoadingOverlay | Upload
         | CommandPalette | MultiSelect => return None,
@@ -1708,8 +1808,14 @@ fn display_text(node: &Node) -> Option<String> {
                 label.to_string()
             }
         }
-        TextInput | Search | NumberInput | Textarea | Combobox | DatePicker | TimePicker
-        | ColorPicker => {
+        OtpInput => {
+            if !value.is_empty() {
+                value.to_string()
+            } else {
+                free_text.to_string()
+            }
+        }
+        TextInput | Search | NumberInput | Textarea | Combobox | TimePicker | ColorPicker => {
             if !value.is_empty() {
                 value.to_string()
             } else if crate::layout::field_wrapper_role(node.role) {
@@ -2024,35 +2130,7 @@ impl<'a> RoleDraw<'a> {
                 );
                 self.draw_spinner_ring(ring_rect, size, self.foreground);
             }
-            Slider => {
-                let percent = parse_percent(self.node.value.as_deref()).unwrap_or(50.0);
-                let diameter = 16.0f32;
-                let center_x = rect.x + rect.width * (percent / 100.0).clamp(0.0, 1.0);
-                let center_y = rect.center().y;
-                let thumb_color = self.theme.token_color_or("--surface-raised", Color::WHITE);
-                let fg = self.foreground;
-                self.push_rect(
-                    Rect::new(
-                        center_x - diameter / 2.0,
-                        center_y - diameter / 2.0,
-                        diameter,
-                        diameter,
-                    ),
-                    Radii::uniform(diameter / 2.0),
-                    Some(thumb_color),
-                    Some(BorderSpec {
-                        width: 1.0,
-                        colors: [fg; 4],
-                    }),
-                    Some(ShadowSpec {
-                        offset_x: 0.0,
-                        offset_y: 1.0,
-                        blur: 2.0,
-                        spread: 0.0,
-                        color: Color::new(0.0, 0.0, 0.0, 0.16),
-                    }),
-                );
-            }
+            Slider => self.draw_slider(),
             Avatar => {
                 if let Some(description) = self.node.description.as_deref() {
                     let lower = description.to_ascii_lowercase();
@@ -2100,7 +2178,7 @@ impl<'a> RoleDraw<'a> {
                 let muted = self.theme.token_color_or("--text-tertiary", self.muted());
                 self.icon("search", Rect::new(ix, iy, isz, isz), isz, muted);
             }
-            Combobox | MultiSelect | DatePicker | TimePicker => {
+            Combobox | MultiSelect | TimePicker => {
                 let size = 16.0f32.min(rect.height.max(1.0)).min(rect.width.max(1.0));
                 let x = rect.right() - 10.0 - size;
                 let y = rect.y + (rect.height - size) / 2.0;
@@ -2112,12 +2190,8 @@ impl<'a> RoleDraw<'a> {
                         self.foreground,
                     );
                 }
-                if matches!(self.node.role, DatePicker | TimePicker) {
-                    let icon_name = if self.node.role == DatePicker {
-                        "calendar"
-                    } else {
-                        "clock"
-                    };
+                if self.node.role == TimePicker {
+                    let icon_name = "clock";
                     let isz = 16.0f32.min(rect.height.max(1.0)).min(rect.width.max(1.0));
                     let ix = rect.x + 10.0;
                     let iy = rect.y + (rect.height - isz) / 2.0;
@@ -2196,14 +2270,11 @@ impl<'a> RoleDraw<'a> {
             }
             CommandPalette => self.draw_command_palette(),
             LoadingOverlay => self.draw_loading_overlay(),
-            FormField => self.draw_form_field(),
             Form => {}
             MaskedInput => self.draw_masked_input(),
             TagInput => self.draw_tag_input(),
-            OtpInput => self.draw_otp_input(),
             Rating => self.draw_rating(),
-            Calendar => self.draw_calendar(),
-            SegmentedButton => self.draw_segmented_button(),
+            DatePicker | Calendar => self.draw_calendar(),
             Upload => self.draw_upload(),
             Statistic => self.draw_statistic(),
             Timeline => self.draw_timeline(),
@@ -2529,78 +2600,6 @@ impl<'a> RoleDraw<'a> {
         }
     }
 
-    fn draw_form_field(&mut self) {
-        let inner = self.content_rect;
-        if inner.is_empty() {
-            return;
-        }
-        let label = self.node.label.trim().to_string();
-        let mut y = inner.y;
-        if !label.is_empty() {
-            let label_style = self.styled(12.5, 500, self.foreground);
-            let max_w = (inner.width - 12.0).max(0.0);
-            let metrics = self
-                .text
-                .measure(&label, &label_style, Some(max_w.max(1.0)));
-            let h = metrics.height.max(14.0).min(inner.height);
-            if h > 0.0 {
-                self.push_text(
-                    Rect::new(inner.x, y, max_w.max(0.0), h),
-                    &label,
-                    label_style.clone(),
-                    0,
-                );
-            }
-            if self.node.state.required {
-                let mut marker_style = label_style;
-                marker_style.color = self.danger();
-                let x = inner.x + metrics.width.min(max_w) + 2.0;
-                if x + 8.0 <= inner.right() && h > 0.0 {
-                    self.push_text(Rect::new(x, y, 8.0, h), "*", marker_style, 0);
-                }
-            }
-            y += h + 2.0;
-        }
-        let invalid = self
-            .node
-            .state
-            .invalid
-            .as_deref()
-            .map(str::trim)
-            .filter(|message| !message.is_empty())
-            .map(str::to_string);
-        if let Some(message) = invalid {
-            let style = self.styled(11.5, 400, self.danger());
-            let h = 16.0f32.min((inner.bottom() - inner.y).max(0.0));
-            if h > 0.0 {
-                self.push_text(
-                    Rect::new(inner.x, inner.bottom() - h, inner.width, h),
-                    &message,
-                    style,
-                    0,
-                );
-            }
-        } else if let Some(description) = self
-            .node
-            .description
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
-        {
-            if y + 12.0 <= inner.bottom() {
-                let style = self.styled(11.5, 400, self.muted());
-                let h = 16.0f32.min(inner.bottom() - y);
-                self.push_text(
-                    Rect::new(inner.x, y, inner.width, h),
-                    &description,
-                    style,
-                    0,
-                );
-            }
-        }
-    }
-
     fn draw_multi_select(&mut self) {
         let rect = self.rect;
         let raw = self.node.value.as_deref().unwrap_or("").trim().to_string();
@@ -2724,112 +2723,117 @@ impl<'a> RoleDraw<'a> {
                     .as_deref()
                     .and_then(content::parse_year_month)
             })
-            .unwrap_or((2027, 1));
-        let today = self
-            .desc_value("today")
-            .and_then(|value| content::parse_iso_date(&value))
-            .unwrap_or((2027, 1, 15));
+            .unwrap_or((2026, 1));
         let grid = content::month_grid(month.0, month.1);
-        let inner = rect.inset(8.0);
+        let inner = if self.content_rect.is_empty() {
+            rect.inset(16.0)
+        } else {
+            self.content_rect
+        };
         if inner.is_empty() {
             return;
         }
         let title = format!("{} {}", content::month_name(grid.month), grid.year);
-        let title_style = self.styled(13.5, 600, self.foreground);
-        let title_h = 20.0f32.min(inner.height);
-        let title_rect = Rect::new(inner.x, inner.y, (inner.width - 52.0).max(0.0), title_h);
-        if !title_rect.is_empty() {
-            self.push_text(title_rect, &title, title_style, 0);
-        }
-        let icon_size = 14.0f32.min(inner.height).max(8.0);
+        let head_h = 28.0f32.min(inner.height);
+        let nav = 28.0f32.min(head_h);
+        let prev_rect = Rect::new(inner.x, inner.y + (head_h - nav) / 2.0, nav, nav);
         let next_rect = Rect::new(
-            inner.right() - icon_size,
-            inner.y + (title_h - icon_size) / 2.0,
-            icon_size,
-            icon_size,
+            inner.right() - nav,
+            inner.y + (head_h - nav) / 2.0,
+            nav,
+            nav,
         );
-        let prev_rect = Rect::new(
-            next_rect.x - icon_size - 4.0,
-            next_rect.y,
-            icon_size,
-            icon_size,
+        let muted = self.theme.token_color_or("--text-tertiary", self.muted());
+        let secondary = self.theme.token_color_or("--text-secondary", self.muted());
+        self.icon("chevron-left", prev_rect, 15.0, secondary);
+        self.icon("chevron-right", next_rect, 15.0, secondary);
+        let mut title_style = self.styled(13.5, 600, self.foreground);
+        title_style.line_height = 1.4;
+        title_style.letter_spacing = -0.135;
+        let title_rect = Rect::new(
+            prev_rect.right() + 8.0,
+            inner.y,
+            (next_rect.x - prev_rect.right() - 16.0).max(0.0),
+            head_h,
         );
-        let muted = self.muted();
-        self.icon("chevron-left", prev_rect, icon_size, muted);
-        self.icon("chevron-right", next_rect, icon_size, muted);
+        let title_rect = center_text_rect(self.text, &title, &title_style, title_rect);
+        self.push_text(title_rect, &title, title_style, 0);
 
+        let gap = 12.0_f32;
         let weekdays = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-        let weekday_y = inner.y + title_h + 2.0;
-        let weekday_h = 14.0f32.min((inner.bottom() - weekday_y).max(0.0));
-        let cell_w = inner.width / 7.0;
-        if weekday_h > 0.0 {
-            let wk_style = self.styled(10.0, 500, muted);
-            for (col, name) in weekdays.iter().enumerate() {
-                let cell = Rect::new(inner.x + col as f32 * cell_w, weekday_y, cell_w, weekday_h);
-                let mut style = wk_style.clone();
-                style.text_align = TextAlign::Center;
-                let r = center_text_rect(self.text, name, &style, cell);
-                self.push_text(r, name, style, 0);
-            }
+        let grid_y = inner.y + head_h + gap;
+        let footer_h = if selected.is_some() { 16.0 + gap } else { 0.0 };
+        let grid_h = (inner.bottom() - grid_y - footer_h).max(0.0);
+        let cell_gap = 2.0_f32;
+        let rows = grid.weeks.len().max(1) as f32;
+        let week_h = 16.0_f32;
+        let cell_h =
+            ((grid_h - week_h - cell_gap - (rows - 1.0) * cell_gap) / rows).clamp(18.0, 30.0);
+        let cell_w = ((inner.width - cell_gap * 6.0) / 7.0).max(1.0);
+        let mut week_style = self.mono_style(10.0, muted);
+        week_style.letter_spacing = 0.4;
+        week_style.line_height = 1.2;
+        week_style.text_align = TextAlign::Center;
+        for (col, name) in weekdays.iter().enumerate() {
+            let cell = Rect::new(
+                inner.x + col as f32 * (cell_w + cell_gap),
+                grid_y,
+                cell_w,
+                week_h,
+            );
+            let r = center_text_rect(self.text, name, &week_style, cell);
+            self.push_text(r, name, week_style.clone(), 0);
         }
-        let grid_y = weekday_y + weekday_h + 1.0;
-        let grid_h = (inner.bottom() - grid_y).max(0.0);
-        if grid_h <= 0.0 || cell_w <= 0.0 {
-            return;
-        }
-        let cell_h = grid_h / 6.0;
-        let accent = self.accent();
-        let accent_ink = self
-            .theme
-            .token_color_or("--accent-ink-color", Color::WHITE);
+        let days_y = grid_y + week_h + cell_gap;
+        let accent = self.theme.token_color_or(
+            "--accent-default",
+            self.theme.token_color_or("--btn-bg", self.accent()),
+        );
+        let accent_ink = self.theme.token_color_or(
+            "--accent-ink",
+            self.theme.token_color_or("--btn-ink", Color::WHITE),
+        );
+        let hover_bg = self.theme.token_color_or(
+            "--surface-hover",
+            self.theme
+                .token_color_or("--bg-hover", self.surface_subtle()),
+        );
         let fg = self.foreground;
         for (row, week) in grid.weeks.iter().enumerate() {
             for (col, cell) in week.iter().enumerate() {
+                if !cell.in_month {
+                    continue;
+                }
                 let area = Rect::new(
-                    inner.x + col as f32 * cell_w,
-                    grid_y + row as f32 * cell_h,
+                    inner.x + col as f32 * (cell_w + cell_gap),
+                    days_y + row as f32 * (cell_h + cell_gap),
                     cell_w,
                     cell_h,
                 );
-                let is_selected =
-                    selected == Some((grid.year, grid.month, cell.day)) && cell.in_month;
-                let is_today = today == (grid.year, grid.month, cell.day) && cell.in_month;
-                let day_area = area.inset(1.5);
-                if cell.in_month {
-                    let cell_bg = self.surface_subtle().with_alpha(0.35);
-                    self.push_rect(day_area, Radii::uniform(6.0), Some(cell_bg), None, None);
-                }
+                let is_selected = selected == Some((grid.year, grid.month, cell.day));
                 if is_selected {
-                    self.push_rect(day_area, Radii::uniform(6.0), Some(accent), None, None);
-                } else if is_today {
-                    self.push_rect(
-                        day_area,
-                        Radii::uniform(6.0),
-                        None,
-                        Some(BorderSpec {
-                            width: 1.0,
-                            colors: [accent; 4],
-                        }),
-                        None,
-                    );
+                    self.push_rect(area, Radii::uniform(6.0), Some(accent), None, None);
+                } else if self.node.state.hovered {
+                    self.push_rect(area, Radii::uniform(6.0), Some(hover_bg), None, None);
                 }
-                let color = if is_selected {
-                    accent_ink
-                } else if cell.in_month {
-                    fg
-                } else {
-                    muted.with_alpha(0.45)
-                };
-                let mut style = self.styled(
-                    10.5f32.min(cell_h * 0.6).max(8.0),
-                    if is_selected { 600 } else { 400 },
-                    color,
-                );
+                let mut style = self.mono_style(11.5, if is_selected { accent_ink } else { fg });
+                style.weight = if is_selected { 600 } else { 400 };
+                style.line_height = 1.2;
                 style.text_align = TextAlign::Center;
                 let text = cell.day.to_string();
                 let r = center_text_rect(self.text, &text, &style, area);
                 self.push_text(r, &text, style, 0);
             }
+        }
+        if let Some((year, month_num, day)) = selected {
+            let footer = format!("Selected · {year:04}-{month_num:02}-{day:02}");
+            let mut style = self.mono_style(10.5, muted);
+            style.letter_spacing = 0.42;
+            style.text_transform = TextTransform::Uppercase;
+            style.line_height = 1.4;
+            let footer_rect = Rect::new(inner.x, inner.bottom() - 16.0, inner.width, 16.0);
+            let r = center_text_rect(self.text, &footer, &style, footer_rect);
+            self.push_text(r, &footer, style, 0);
         }
     }
 
@@ -2860,52 +2864,6 @@ impl<'a> RoleDraw<'a> {
                 self.icon("star-filled", center_rect, size, active_color);
             } else {
                 self.icon("star", center_rect, size, inactive_color);
-            }
-        }
-    }
-
-    fn draw_otp_input(&mut self) {
-        let rect = self.rect;
-        let value = self.node.value.as_deref().unwrap_or("").trim().to_string();
-        let length = self
-            .desc_value("length")
-            .and_then(|raw| raw.parse::<usize>().ok())
-            .unwrap_or_else(|| value.chars().count().max(6))
-            .clamp(1, 12);
-        let gap = 6.0f32;
-        let box_w = ((rect.width - gap * (length as f32 - 1.0)) / length as f32).max(1.0);
-        let box_h = rect.height.clamp(4.0, 48.0);
-        let y = rect.y + (rect.height - box_h) / 2.0;
-        let focused_idx = if self.node.state.focused {
-            value.chars().count().min(length - 1)
-        } else {
-            usize::MAX
-        };
-        let bg = self
-            .theme
-            .token_color_or("--surface-raised", self.theme.background());
-        let border = self.border_color();
-        let focus = self.theme.focus_ring();
-        let chars: Vec<char> = value.chars().collect();
-        for index in 0..length {
-            let x = rect.x + index as f32 * (box_w + gap);
-            let area = Rect::new(x, y, box_w, box_h);
-            let border_spec = if index == focused_idx {
-                BorderSpec {
-                    width: 2.0,
-                    colors: [focus; 4],
-                }
-            } else {
-                BorderSpec {
-                    width: 1.0,
-                    colors: [border; 4],
-                }
-            };
-            self.push_rect(area, Radii::uniform(6.0), Some(bg), Some(border_spec), None);
-            if let Some(ch) = chars.get(index) {
-                let text = ch.to_string();
-                let style = self.styled(16.0, 500, self.foreground);
-                self.text_centered(area, &text, style, 0);
             }
         }
     }
@@ -3023,31 +2981,6 @@ impl<'a> RoleDraw<'a> {
         self.push_text(r, &display, style, 0);
     }
 
-    fn draw_segmented_button(&mut self) {
-        let rect = self.rect;
-        let children: Vec<Rect> = self
-            .direct_children()
-            .into_iter()
-            .map(|(_, child_rect)| child_rect)
-            .collect();
-        let border = self.border_color().with_alpha(0.6);
-        for pair in children.windows(2) {
-            let a = pair[0];
-            let b = pair[1];
-            let x = if b.x >= a.right() {
-                (a.right() + b.x) / 2.0
-            } else {
-                b.x
-            };
-            let height = (rect.height - 8.0).max(4.0);
-            let y = rect.y + (rect.height - height) / 2.0;
-            let line = Rect::new(x - 0.5, y, 1.0, height);
-            if line.x >= rect.x && line.right() <= rect.right() {
-                self.fill(line, Radii::ZERO, border);
-            }
-        }
-    }
-
     fn draw_upload(&mut self) {
         let rect = self.rect;
         let hot = self.node.state.hovered || self.node.state.drop_target;
@@ -3101,6 +3034,113 @@ impl<'a> RoleDraw<'a> {
             let area = Rect::new(inner.x + 4.0, y, (inner.width - 8.0).max(0.0), 14.0);
             self.text_centered(area, &detail, style, 0);
         }
+    }
+
+    fn draw_slider(&mut self) {
+        let rect = self.rect;
+        if rect.is_empty() {
+            return;
+        }
+        let show_head = rect.height >= 40.0;
+        let label = self.node.label.trim();
+        let raw_value = self.node.value.as_deref().unwrap_or("").trim();
+        let percent = parse_percent(self.node.value.as_deref()).unwrap_or(50.0);
+        let description = self.node.description.as_deref().unwrap_or("");
+        let suffix = description
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix("suffix="))
+            .unwrap_or("");
+        let control_h = 20.0_f32.min(rect.height);
+        let control_y = rect.bottom() - control_h;
+        if show_head {
+            let head_h = 21.0_f32.min((control_y - rect.y - 6.0).max(0.0));
+            if head_h > 0.0 {
+                if !label.is_empty() {
+                    let mut label_style = self.styled(14.0, 500, self.foreground);
+                    label_style.line_height = 1.5;
+                    let label_rect = center_text_rect(
+                        self.text,
+                        label,
+                        &label_style,
+                        Rect::new(rect.x, rect.y, rect.width * 0.7, head_h),
+                    );
+                    self.push_text(label_rect, label, label_style, 0);
+                }
+                if !raw_value.is_empty() {
+                    let output = if !suffix.is_empty() && !raw_value.ends_with(suffix) {
+                        format!("{raw_value}{suffix}")
+                    } else {
+                        raw_value.to_string()
+                    };
+                    let mut out_style = self.mono_style(
+                        11.5,
+                        self.theme.token_color_or("--text-secondary", self.muted()),
+                    );
+                    out_style.line_height = 1.5;
+                    out_style.text_align = TextAlign::End;
+                    let width = self
+                        .text
+                        .measure(&output, &out_style, None)
+                        .width
+                        .min(rect.width * 0.35);
+                    let out_rect = center_text_rect(
+                        self.text,
+                        &output,
+                        &out_style,
+                        Rect::new(rect.right() - width, rect.y, width, head_h),
+                    );
+                    self.push_text(out_rect, &output, out_style, 0);
+                }
+            }
+        }
+        let track_h = 4.0_f32.min(control_h);
+        let track_y = control_y + (control_h - track_h) / 2.0;
+        let thumb_d = 16.0_f32.min(control_h).min(rect.width.max(1.0));
+        let inset = thumb_d / 2.0;
+        let usable = (rect.width - thumb_d).max(0.0);
+        let thumb_x = rect.x + inset + usable * (percent / 100.0).clamp(0.0, 1.0);
+        let thumb_y = control_y + control_h / 2.0;
+        let track_color = self
+            .theme
+            .token_color_or("--surface-active", self.border_color());
+        self.push_rect(
+            Rect::new(rect.x + inset, track_y, usable.max(1.0), track_h),
+            Radii::uniform(track_h / 2.0),
+            Some(track_color),
+            None,
+            None,
+        );
+        let filled = (thumb_x - (rect.x + inset)).max(0.0);
+        if filled > 0.0 {
+            self.push_rect(
+                Rect::new(rect.x + inset, track_y, filled, track_h),
+                Radii::uniform(track_h / 2.0),
+                Some(self.theme.token_color_or("--ink-primary", self.foreground)),
+                None,
+                None,
+            );
+        }
+        self.push_rect(
+            Rect::new(
+                thumb_x - thumb_d / 2.0,
+                thumb_y - thumb_d / 2.0,
+                thumb_d,
+                thumb_d,
+            ),
+            Radii::uniform(thumb_d / 2.0),
+            Some(self.theme.token_color_or("--surface-raised", Color::WHITE)),
+            Some(BorderSpec {
+                width: 1.0,
+                colors: [self.theme.token_color_or("--ink-primary", self.foreground); 4],
+            }),
+            Some(ShadowSpec {
+                offset_x: 0.0,
+                offset_y: 1.0,
+                blur: 2.0,
+                spread: 0.0,
+                color: Color::new(0.0, 0.0, 0.0, 0.16),
+            }),
+        );
     }
 
     fn draw_choice(&mut self) {
@@ -6231,7 +6271,7 @@ mod tests {
     fn slider_draws_thumb_at_value_percent() {
         let node = Node::new("slider", Role::Slider, "")
             .value("25")
-            .style(fixed_size_style(100.0, 6.0));
+            .style(fixed_size_style(100.0, 47.0));
         let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(node));
         let (layout, scene) = build_scene(&tree);
         let rect = layout.boxes["slider"].rect;
@@ -6249,9 +6289,26 @@ mod tests {
                 _ => None,
             })
             .expect("slider thumb");
-        let expected_center_x = rect.x + rect.width * 0.25;
+        let expected_center_x = rect.x + 8.0 + (rect.width - 16.0) * 0.25;
         assert!((thumb.center().x - expected_center_x).abs() < 1e-3);
-        assert!((thumb.center().y - rect.center().y).abs() < 1e-3);
+        let control_center_y = rect.bottom() - 10.0;
+        assert!((thumb.center().y - control_center_y).abs() < 1e-3);
+        let filled = scene
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                SceneCommand::Rect(rect_cmd)
+                    if rect_cmd.fill.is_some()
+                        && (rect_cmd.rect.height - 4.0).abs() < 1e-3
+                        && (rect_cmd.rect.x - (rect.x + 8.0)).abs() < 1e-3
+                        && rect_cmd.rect.width < rect.width - 17.0 =>
+                {
+                    Some(rect_cmd.rect)
+                }
+                _ => None,
+            })
+            .expect("filled slider track");
+        assert!((filled.width - (rect.width - 16.0) * 0.25).abs() < 1e-3);
     }
 
     #[test]
@@ -6471,10 +6528,7 @@ mod tests {
                 _ => false,
             })
             .count();
-        assert!(
-            cell_rects >= 30,
-            "calendar cell/selection rects: {cell_rects}"
-        );
+        assert_eq!(cell_rects, 1, "only the selected day paints a cell rect");
         assert!(images_in(&scene, rect).len() >= 2, "prev/next chevrons");
         assert!(!all_texts.iter().any(|text| text.contains("Due date")));
     }
@@ -6502,11 +6556,11 @@ mod tests {
     }
 
     #[test]
-    fn otp_input_draws_length_boxes_and_characters() {
+    fn otp_input_renders_single_mono_field_with_label() {
         let otp = Node::new("otp", Role::OtpInput, "Code")
-            .value("12")
+            .value("123456")
             .description("length=6")
-            .style(fixed_size_style(260.0, 44.0));
+            .style(fixed_size_style(260.0, 36.0));
         let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(otp));
         let (layout, scene) = build_scene_with_scene_options(&tree);
         let rect = layout.boxes["otp"].rect;
@@ -6524,10 +6578,18 @@ mod tests {
                 _ => false,
             })
             .count();
-        assert_eq!(boxes, 6);
-        let all_texts = texts(&scene);
-        assert!(all_texts.contains(&"1".to_string()));
-        assert!(all_texts.contains(&"2".to_string()));
+        assert_eq!(boxes, 0, "OTP uses a single input, not segmented boxes");
+        let text = scene
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                SceneCommand::Text(text) if text.text == "123456" => Some(text),
+                _ => None,
+            })
+            .expect("otp value text");
+        assert!((text.style.size - 13.0).abs() < 1e-3);
+        assert!(text.style.letter_spacing > 4.0);
+        assert!(texts(&scene).contains(&"Code".to_string()));
     }
 
     #[test]
@@ -7199,8 +7261,7 @@ mod tests {
                     && cmd.fill.is_some_and(|fill| fill.to_rgba8() == [255, 0, 0, 255])
         )));
         let all_texts = texts(&scene);
-        assert!(all_texts.contains(&"Email".to_string()));
-        assert!(all_texts.contains(&"*".to_string()));
+        assert!(all_texts.iter().any(|text| text.contains("Email")));
         assert!(all_texts.contains(&"Required".to_string()));
         assert!(all_texts.contains(&"1234-5678".to_string()));
     }

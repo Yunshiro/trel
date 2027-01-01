@@ -179,9 +179,15 @@ The first-round adversarial review findings are addressed in code/tests:
   containers paint their HTML titles, borders, radii and spacing. Continuous
   motion covers spinner ring rotation (800ms), skeleton shimmer (1.4s) and
   refresh indicators with live labels.
+  FormField now reserves real flow rows for label/hint/error instead of
+  overlaying children; SegmentedButton renders the HTML subtle container and
+  30px segment pills; OTP input is a single mono 13px/0.35em field with digit
+  filtering and caret navigation; Slider renders its label/output head, filled
+  track and thumb; DatePicker/Calendar render the 280px calendar card with
+  Monday-start grid, prev/next nav arrows, selected day and footer.
   Remaining visual differences are mostly CSS-only effects, component-specific
-  rich recipes, reduced-motion/preference hooks, and exact per-role focus-ring /
-  inset-shadow parity.
+  rich recipes, reduced-motion/preference hooks, overlay flow anatomy,
+  per-day/nav hit targets, and exact per-role focus-ring/inset-shadow parity.
 - **Media limits**: `Image` loads only local relative raster images when
   `SceneOptions.allow_local_images` + `asset_root` are explicitly configured;
   remote URLs, `data:` sources and traversal/unsafe paths fall back to the
