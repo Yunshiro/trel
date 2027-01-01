@@ -707,10 +707,6 @@ fn bottom_border(name: &str) -> Border {
     border_side(name, 1.0, sides(false, false, true, false))
 }
 
-fn right_border(name: &str) -> Border {
-    border_side(name, 1.0, sides(false, true, false, false))
-}
-
 fn left_border(name: &str) -> Border {
     border_side(name, 1.0, sides(false, false, false, true))
 }
@@ -782,6 +778,7 @@ fn input_style() -> NodeStyle {
         .padding(edges(12.0, 4.0))
         .gap(px(8.0))
         .with_height(px(36.0))
+        .shadow(ShadowRef::Elevation(1))
         .cursor(Cursor::Text)
         .text(body_text("sm", 400, 1.4))
         .state(
@@ -811,7 +808,8 @@ fn textarea_style() -> NodeStyle {
         .radius(radius_tok("md"))
         .padding(edges(12.0, 8.0))
         .gap(px(8.0))
-        .min_height(px(64.0))
+        .min_height(px(80.0))
+        .shadow(ShadowRef::Elevation(1))
         .cursor(Cursor::Text)
         .text(body_text("sm", 400, 1.5))
         .state(
@@ -896,16 +894,16 @@ fn selection_control_style(radius: Radius) -> NodeStyle {
     NodeStyle::new()
         .background(token("surface.canvas"))
         .foreground(token("accent.ink"))
-        .border(border("border.default"))
+        .border(border("border.strong"))
         .radius(radius)
-        .with_width(px(16.0))
-        .with_height(px(16.0))
+        .with_width(px(20.0))
+        .with_height(px(20.0))
         .padding(all_edges(0.0))
         .gap(px(0.0))
         .cursor(Cursor::Pointer)
         .state(
             StyleState::Hover,
-            NodeStyle::new().border(border("border.strong")),
+            NodeStyle::new().border(border("text.primary")),
         )
         .state(StyleState::Focused, focus_style())
         .state(
@@ -919,7 +917,7 @@ fn selection_control_style(radius: Radius) -> NodeStyle {
             StyleState::Invalid,
             NodeStyle::new().border(border("status.danger.solid")),
         )
-        .state(StyleState::Disabled, disabled_style())
+        .state(StyleState::Disabled, NodeStyle::new().opacity(0.45))
 }
 
 fn badge_style() -> NodeStyle {
@@ -1062,36 +1060,38 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .background(token("surface.canvas"))
             .foreground(token("text.primary"))
             .border(bottom_border("border.default"))
-            .padding(edges(16.0, 8.0))
-            .gap(px(12.0))
-            .with_height(px(56.0))
+            .padding(edges(16.0, 0.0))
+            .gap(px(8.0))
+            .min_height(px(52.0))
             .align(Align::Center)
             .text(body_text("sm", 500, 1.4)),
         NavigationBar => NodeStyle::new()
             .background(token("surface.canvas"))
             .foreground(token("text.primary"))
-            .border(bottom_border("border.default"))
-            .padding(edges(16.0, 8.0))
-            .gap(px(16.0))
-            .with_height(px(56.0))
+            .border(border("border.default"))
+            .radius(radius_tok("md"))
+            .padding(all_edges(4.0))
+            .gap(px(4.0))
             .align(Align::Center)
             .text(body_text("sm", 500, 1.4)),
         NavigationDrawer => NodeStyle::new()
-            .background(token("sidebar.bg"))
-            .foreground(token("sidebar.fg"))
-            .border(right_border("sidebar.border"))
-            .with_width(px(256.0))
-            .padding(edges(12.0, 12.0))
-            .gap(px(4.0))
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .border(border("border.default"))
+            .radius(radius_tok("lg"))
+            .with_width(px(240.0))
+            .padding(all_edges(16.0))
+            .gap(px(8.0))
             .text(body_text("sm", 400, 1.4)),
         NavigationRail => NodeStyle::new()
-            .background(token("sidebar.bg"))
-            .foreground(token("sidebar.fg"))
-            .border(right_border("sidebar.border"))
-            .with_width(px(56.0))
-            .padding(edges(8.0, 12.0))
-            .gap(px(8.0))
-            .align(Align::Center),
+            .background(token("surface.canvas"))
+            .foreground(token("text.primary"))
+            .border(border("border.default"))
+            .radius(radius_tok("md"))
+            .with_width(px(76.0))
+            .padding(all_edges(8.0))
+            .gap(px(4.0))
+            .text(body_text("sm", 400, 1.4)),
         Heading => NodeStyle::new()
             .foreground(token("text.primary"))
             .text(TextStyle {
@@ -1119,7 +1119,13 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
         Banner => alert_style(),
         Button => button_style(false),
         IconButton => icon_button_style(),
-        TextInput | Search | NumberInput | MaskedInput | TagInput => input_style(),
+        TextInput | NumberInput | MaskedInput | TagInput => input_style(),
+        Search => input_style().padding(Edges {
+            top: Some(px(4.0)),
+            right: Some(px(12.0)),
+            bottom: Some(px(4.0)),
+            left: Some(px(32.0)),
+        }),
         OtpInput => input_style()
             .padding(edges(8.0, 4.0))
             .justify(Justify::Center)
@@ -1130,28 +1136,30 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
         RichText => textarea_style()
             .min_height(px(96.0))
             .text(body_text("sm", 400, 1.6)),
-        Checkbox => selection_control_style(Radius::Uniform(4.0)),
+        Checkbox => selection_control_style(Radius::Uniform(6.0)),
         Radio => selection_control_style(Radius::Uniform(999.0)),
         Switch => NodeStyle::new()
-            .background(token("border.default"))
+            .background(token("surface.subtle"))
             .foreground(token("accent.ink"))
-            .border(transparent_border())
+            .border(border("border.default"))
             .radius(Radius::Uniform(999.0))
-            .with_width(px(36.0))
-            .with_height(px(20.0))
+            .with_width(px(40.0))
+            .with_height(px(24.0))
             .padding(all_edges(0.0))
             .gap(px(0.0))
             .cursor(Cursor::Pointer)
             .state(
                 StyleState::Hover,
-                NodeStyle::new().background(token("border.strong")),
+                NodeStyle::new().border(border("border.strong")),
             )
             .state(StyleState::Focused, focus_style())
             .state(
                 StyleState::Selected,
-                NodeStyle::new().background(token("accent.default")),
+                NodeStyle::new()
+                    .background(token("accent.default"))
+                    .border(border("accent.default")),
             )
-            .state(StyleState::Disabled, disabled_style()),
+            .state(StyleState::Disabled, NodeStyle::new().opacity(0.45)),
         Slider => NodeStyle::new()
             .background(token("surface.active"))
             .foreground(token("accent.default"))
@@ -1191,12 +1199,19 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .with_height(px(16.0))
             .padding(all_edges(0.0)),
         RefreshIndicator => NodeStyle::new()
-            .foreground(token("text.muted"))
+            .foreground(token("text.secondary"))
             .border(no_border())
             .radius(Radius::Uniform(999.0))
-            .with_width(px(16.0))
-            .with_height(px(16.0))
-            .padding(all_edges(0.0)),
+            .with_height(px(20.0))
+            .padding(all_edges(0.0))
+            .text(TextStyle {
+                font_family: Some("mono".into()),
+                font_size: Some(FontSize::Px(11.0)),
+                font_weight: Some(400),
+                line_height: Some(LineHeight::Multiple(1.5)),
+                letter_spacing: Some(0.44),
+                ..TextStyle::default()
+            }),
         Avatar => NodeStyle::new()
             .background(token("surface.subtle"))
             .foreground(token("text.primary"))
@@ -1314,7 +1329,13 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .state(StyleState::Disabled, disabled_style()),
         TabPanel => NodeStyle::new()
             .foreground(token("text.primary"))
-            .gap(px(16.0))
+            .padding(Edges {
+                top: Some(px(12.0)),
+                right: Some(px(0.0)),
+                bottom: Some(px(0.0)),
+                left: Some(px(0.0)),
+            })
+            .gap(px(0.0))
             .text(body_text("sm", 400, 1.5)),
         Separator => NodeStyle::new()
             .background(token("border.default"))
@@ -3305,7 +3326,7 @@ mod tests {
                 ResolvedColor::parse("#18181B").unwrap()
             ))
         );
-        assert_eq!(checkbox.width, Some(ResolvedDimension::Px(16.0)));
+        assert_eq!(checkbox.width, Some(ResolvedDimension::Px(20.0)));
     }
 
     #[test]

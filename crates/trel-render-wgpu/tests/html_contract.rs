@@ -363,13 +363,22 @@ fn core_layout_contract_matches_html_css() {
     approx(input.rect.width, stack.content_rect.width, "input width");
     approx(input.rect.height, 36.0, "input height");
 
-    // Selection controls keep their compiled token dimensions.
+    // Selection controls fill the choice row while keeping their 20x20 /
+    // 40x24 control tokens inside the wrapper row.
     let checkbox = &layout.boxes["checkbox"];
-    approx(checkbox.rect.width, 16.0, "checkbox width");
-    approx(checkbox.rect.height, 16.0, "checkbox height");
+    approx(
+        checkbox.rect.width,
+        stack.content_rect.width,
+        "checkbox row width",
+    );
+    assert!(checkbox.rect.height >= 20.0);
     let switch_box = &layout.boxes["switch"];
-    approx(switch_box.rect.width, 36.0, "switch width");
-    approx(switch_box.rect.height, 20.0, "switch height");
+    approx(
+        switch_box.rect.width,
+        stack.content_rect.width,
+        "switch row width",
+    );
+    assert!(switch_box.rect.height >= 24.0);
 
     // Progress fills the parent content width; the 35px field includes the
     // label/value row plus the 6px track.
@@ -385,10 +394,10 @@ fn core_layout_contract_matches_html_css() {
     // to the token layer rather than only hard-coded numbers.
     let switch_style = theme.resolve_style(tree.find("switch").unwrap());
     let compiled_width = switch_style.width.expect("switch width token");
-    assert_eq!(compiled_width, trel_theme::ResolvedDimension::Px(36.0));
+    assert_eq!(compiled_width, trel_theme::ResolvedDimension::Px(40.0));
     let checkbox_style = theme.resolve_style(tree.find("checkbox").unwrap());
     assert_eq!(
         checkbox_style.width,
-        Some(trel_theme::ResolvedDimension::Px(16.0))
+        Some(trel_theme::ResolvedDimension::Px(20.0))
     );
 }

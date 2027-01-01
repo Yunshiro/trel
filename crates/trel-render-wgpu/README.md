@@ -172,8 +172,16 @@ The first-round adversarial review findings are addressed in code/tests:
   selected/unselected navigation items. Collapsed `ExpansionTile`/`TreeView`
   rows hide descendant layout/paint; complex `List` content (for example chat
   messages) stays in normal flow instead of fixed-row virtualization.
-  Remaining visual differences are mostly HTML wrapper labels/hints for form
-  fields, CSS-only effects, and component-specific rich recipes.
+  Form controls follow the HTML `.field` anatomy (external label/hint/error row
+  above the 36px input with shadow and search icon), choice controls render the
+  full label/description row around 20×20/40×24 controls with switch knob motion
+  styling, TabPanel visibility follows `selected`, and AppBar/Navigation
+  containers paint their HTML titles, borders, radii and spacing. Continuous
+  motion covers spinner ring rotation (800ms), skeleton shimmer (1.4s) and
+  refresh indicators with live labels.
+  Remaining visual differences are mostly CSS-only effects, component-specific
+  rich recipes, reduced-motion/preference hooks, and exact per-role focus-ring /
+  inset-shadow parity.
 - **Media limits**: `Image` loads only local relative raster images when
   `SceneOptions.allow_local_images` + `asset_root` are explicitly configured;
   remote URLs, `data:` sources and traversal/unsafe paths fall back to the

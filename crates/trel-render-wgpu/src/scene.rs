@@ -148,6 +148,9 @@ pub struct SceneOptions {
     pub allow_local_images: bool,
     /// Optional asset root; resolved local paths are constrained to this root.
     pub asset_root: Option<std::path::PathBuf>,
+    /// Continuous animation clock in seconds (spinner rotation, skeleton
+    /// shimmer and indeterminate indicators). Static snapshots pass `0.0`.
+    pub animation_time: f32,
 }
 
 /// Builds a [`Scene`] from a semantic tree, its layout, theme and text engine.
@@ -274,6 +277,13 @@ impl SceneBuilder {
                     text.color = Some(fg);
                 }
             }
+            let plain_row = node.role == Role::Row
+                && !matches!(parent_role, Some(Role::Table | Role::TreeView));
+            if plain_row {
+                style.background = None;
+                style.border = None;
+                style.shadow = None;
+            }
             let mut opacity =
                 effective_opacity(id, &nodes, &parents, theme, style.opacity, style_overrides);
             // Roles without a declared Disabled style still get a consistent
@@ -284,6 +294,7 @@ impl SceneBuilder {
             if opacity <= 0.0 {
                 continue;
             }
+            let choice_role = matches!(node.role, Role::Checkbox | Role::Radio | Role::Switch);
             let z_index = i32::from(z_by_node.get(id.as_str()).copied().unwrap_or_else(|| {
                 crate::overlay::effective_z_with_style(node, None, style.z_index)
             }));
@@ -380,6 +391,7 @@ impl SceneBuilder {
             // focused role (overlay surfaces rely on their own focus styling).
             if node.state.focused
                 && node.state.enabled
+                && !choice_role
                 && !crate::overlay::is_overlay_role(node.role)
             {
                 let base = theme.focus_ring();
@@ -412,16 +424,18 @@ impl SceneBuilder {
                 }
             }
 
-            emit_background(
-                &mut commands,
-                rect,
-                radii,
-                &style,
-                border,
-                opacity,
-                node_clip,
-                z_index,
-            );
+            if !choice_role {
+                emit_background(
+                    &mut commands,
+                    rect,
+                    radii,
+                    &style,
+                    border,
+                    opacity,
+                    node_clip,
+                    z_index,
+                );
+            }
 
             // Generic hover/selected feedback for roles whose theme styles do
             // not declare explicit state overlays (cards, lists, pickers,
@@ -432,7 +446,7 @@ impl SceneBuilder {
             let show_hover = node.state.hovered && !hover_declared;
             let show_selected =
                 (node.state.selected || node.state.checked == Some(true)) && !selected_declared;
-            if show_hover || show_selected {
+            if !choice_role && !plain_row && (show_hover || show_selected) {
                 let base = if show_selected {
                     theme.token_color_or("--accent-soft", theme.focus_ring())
                 } else {
@@ -455,8 +469,74 @@ impl SceneBuilder {
                 }));
             }
 
+            if node.role == Role::AppBar {
+                let title = node.label.trim();
+                if !title.is_empty() {
+                    let mut title_style = TextStyleSpec::from_compiled(&style, theme);
+                    title_style.families = theme.font_families(crate::theme::FontRole::Body);
+                    title_style.size = 14.0;
+                    title_style.weight = 600;
+                    title_style.line_height = 1.4;
+                    title_style.letter_spacing = -0.14;
+                    title_style.color = theme.foreground();
+                    let width = text
+                        .measure(title, &title_style, None)
+                        .width
+                        .min((rect.width - 32.0).max(0.0));
+                    if width > 0.0 {
+                        let title_rect = center_text_rect(
+                            text,
+                            title,
+                            &title_style,
+                            Rect::new(rect.x + 16.0, rect.y, width, rect.height),
+                        );
+                        commands.push(SceneCommand::Text(TextCommand {
+                            rect: title_rect,
+                            text: title.to_string(),
+                            style: title_style,
+                            clip: node_clip,
+                            z_index,
+                            opacity,
+                        }));
+                    }
+                }
+            }
+            if node.role == Role::NavigationDrawer {
+                let title = node.label.trim();
+                if !title.is_empty() {
+                    let mut title_style = TextStyleSpec::from_compiled(&style, theme);
+                    title_style.families = theme.font_families(crate::theme::FontRole::Mono);
+                    title_style.size = 10.5;
+                    title_style.weight = 400;
+                    title_style.line_height = 1.5;
+                    title_style.letter_spacing = 0.84;
+                    title_style.text_transform = TextTransform::Uppercase;
+                    title_style.color =
+                        theme.token_color_or("--text-tertiary", theme.muted_foreground());
+                    let rect_title = Rect::new(
+                        rect.x + 24.0,
+                        rect.y + 20.0,
+                        (rect.width - 48.0).max(0.0),
+                        title_style.size * title_style.line_height.max(1.0),
+                    );
+                    if !rect_title.is_empty() {
+                        commands.push(SceneCommand::Text(TextCommand {
+                            rect: rect_title,
+                            text: title.to_string(),
+                            style: title_style,
+                            clip: node_clip,
+                            z_index,
+                            opacity,
+                        }));
+                    }
+                }
+            }
             let tab_line_parent = node.role == Role::Tab;
 
+            let nav_child = matches!(
+                parent_role,
+                Some(Role::NavigationBar | Role::NavigationRail)
+            );
             let visual = {
                 let mut draw = RoleDraw {
                     commands: &mut commands,
@@ -475,10 +555,115 @@ impl SceneBuilder {
                     opacity,
                     clip: node_clip,
                     tab_line_parent,
+                    nav_child,
                 };
                 draw.draw()
             };
 
+            if crate::layout::field_wrapper_role(node.role) {
+                let (top_reserve, bottom_reserve) = crate::layout::field_wrapper_metrics(node);
+                let label = node.label.trim();
+                let hint = crate::layout::field_wrapper_hint(node);
+                if top_reserve > 0.0 && (!label.is_empty() || !hint.is_empty()) {
+                    let row = Rect::new(rect.x, rect.y - top_reserve, rect.width, 21.0);
+                    let mut label_style = TextStyleSpec::from_compiled(&style, theme);
+                    label_style.families = theme.font_families(crate::theme::FontRole::Body);
+                    label_style.size = 14.0;
+                    label_style.weight = 500;
+                    label_style.line_height = 1.5;
+                    label_style.letter_spacing = 0.0;
+                    label_style.color = theme.foreground();
+                    let mut label_text = label.to_string();
+                    if node.state.required {
+                        label_text.push_str(" *");
+                    }
+                    let hint_width = if hint.is_empty() {
+                        0.0
+                    } else {
+                        let mut hint_style = label_style.clone();
+                        hint_style.size = 12.0;
+                        hint_style.weight = 400;
+                        hint_style.line_height = 1.4;
+                        hint_style.color =
+                            theme.token_color_or("--text-muted", theme.muted_foreground());
+                        let label_width = if label_text.is_empty() {
+                            0.0
+                        } else {
+                            text.measure(&label_text, &label_style, None).width
+                        };
+                        let width = text
+                            .measure(&hint, &hint_style, None)
+                            .width
+                            .min((rect.width - label_width - 8.0).max(0.0));
+                        if width > 0.0 {
+                            let hint_rect = center_text_rect(
+                                text,
+                                &hint,
+                                &hint_style,
+                                Rect::new(row.right() - width, row.y, width, row.height),
+                            );
+                            commands.push(SceneCommand::Text(TextCommand {
+                                rect: hint_rect,
+                                text: hint,
+                                style: hint_style,
+                                clip: node_clip,
+                                z_index,
+                                opacity,
+                            }));
+                        }
+                        width + 8.0
+                    };
+                    if !label_text.is_empty() && rect.width > hint_width {
+                        let label_rect = center_text_rect(
+                            text,
+                            &label_text,
+                            &label_style,
+                            Rect::new(row.x, row.y, rect.width - hint_width, row.height),
+                        );
+                        commands.push(SceneCommand::Text(TextCommand {
+                            rect: label_rect,
+                            text: label_text,
+                            style: label_style,
+                            clip: node_clip,
+                            z_index,
+                            opacity,
+                        }));
+                    }
+                }
+                if bottom_reserve > 0.0 {
+                    if let Some(message) = node
+                        .state
+                        .invalid
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|message| !message.is_empty())
+                    {
+                        let mut error_style = TextStyleSpec::from_compiled(&style, theme);
+                        error_style.families = theme.font_families(crate::theme::FontRole::Body);
+                        error_style.size = 12.0;
+                        error_style.weight = 400;
+                        error_style.line_height = 1.5;
+                        error_style.letter_spacing = 0.0;
+                        error_style.color = theme.token_color_or(
+                            "--status-danger-fg",
+                            Color::new(0.73, 0.11, 0.11, 1.0),
+                        );
+                        let metrics =
+                            text.measure(message, &error_style, Some(rect.width.max(1.0)));
+                        let height = metrics.height.min(18.0);
+                        if height > 0.0 {
+                            commands.push(SceneCommand::Text(TextCommand {
+                                rect: Rect::new(rect.x, rect.bottom() + 6.0, rect.width, height),
+                                text: message.to_string(),
+                                style: error_style,
+                                clip: node_clip,
+                                z_index,
+                                opacity,
+                            }));
+                        }
+                    }
+                }
+            }
             if has_badge_dot {
                 let dot_x = text_base_rect.map(|rect| rect.x).unwrap_or(rect.x + 8.0);
                 let diameter = 6.0f32.min(rect.height).max(2.0);
@@ -496,8 +681,15 @@ impl SceneBuilder {
 
             let display = if node.role == Role::Icon {
                 visual.icon_fallback_text
-            } else if node.role == Role::IconButton && visual.rendered_icon {
+            } else if node.role == Role::IconButton && visual.rendered_icon && !nav_child {
                 None
+            } else if nav_child && matches!(node.role, Role::IconButton | Role::Button) {
+                let label = node.label.trim();
+                if !label.is_empty() {
+                    Some(label.to_string())
+                } else {
+                    display_text(node)
+                }
             } else {
                 display_text(node)
             };
@@ -561,6 +753,34 @@ impl SceneBuilder {
                 }
                 let mut text_style = TextStyleSpec::from_compiled(&style, theme);
                 apply_role_text_alignment(node, &style, &mut text_style);
+                if crate::layout::field_wrapper_role(node.role)
+                    && node
+                        .value
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                {
+                    text_style.color =
+                        theme.token_color_or("--text-muted", theme.muted_foreground());
+                }
+                if nav_child {
+                    text_style.families = theme.font_families(crate::theme::FontRole::Body);
+                    text_style.size = 11.5;
+                    text_style.weight = if node.state.selected { 500 } else { 400 };
+                    text_style.line_height = 1.3;
+                    text_style.letter_spacing = 0.0;
+                    text_style.color = foreground;
+                    if node.role == Role::IconButton {
+                        text_rect = Rect::new(
+                            rect.x + 4.0,
+                            rect.y + 26.0,
+                            (rect.width - 8.0).max(0.0),
+                            16.0,
+                        );
+                        text_style.text_align = TextAlign::Center;
+                    }
+                }
                 if node.role == Role::Card {
                     text_style.families = theme.font_families(crate::theme::FontRole::Body);
                     text_style.size = 16.0;
@@ -688,6 +908,11 @@ impl SceneBuilder {
                         }
                     }
                 }
+                if node.role == Role::RefreshIndicator {
+                    let inset = 24.0_f32.min(text_rect.width);
+                    text_rect.x += inset;
+                    text_rect.width = (text_rect.width - inset).max(0.0);
+                }
                 if node.role == Role::Status {
                     let diameter = 6.0_f32.min(text_rect.width).min(text_rect.height.max(6.0));
                     let gap = 8.0_f32;
@@ -729,7 +954,9 @@ impl SceneBuilder {
                         }
                     }
                 }
-                if vertically_centered_text_role(node.role) {
+                if vertically_centered_text_role(node.role)
+                    && !(nav_child && node.role == Role::IconButton)
+                {
                     text_rect = center_text_rect(text, &display, &text_style, text_rect);
                 }
                 if text_rect.is_empty() {
@@ -1447,12 +1674,19 @@ fn display_text(node: &Node) -> Option<String> {
     let text = match node.role {
         Window | Screen | Scaffold | Toolbar | AppBar | NavigationBar | NavigationDrawer
         | NavigationRail | Stack | Row | Padding | Grid | Wrap | Scroll | List | TabList
-        | Table | Spacer | Separator | Icon | Image | Skeleton | Spinner | RefreshIndicator
-        | Scrollbar | Map | WebView | Video | Canvas | Slider | Checkbox | Radio | Switch
-        | Progress | Calendar | Rating | OtpInput | TagInput | MaskedInput | SegmentedButton
-        | Heatmap | Chart | CodeViewer | RichText | Form | FormField | Tooltip | Breadcrumb
-        | Pagination | Stepper | TreeView | Timeline | Carousel | Statistic | LoadingOverlay
-        | Upload | CommandPalette | MultiSelect => return None,
+        | Table | Spacer | Separator | Icon | Image | Skeleton | Spinner | Scrollbar | Map
+        | WebView | Video | Canvas | Slider | Checkbox | Radio | Switch | Progress | Calendar
+        | Rating | OtpInput | TagInput | MaskedInput | SegmentedButton | Heatmap | Chart
+        | CodeViewer | RichText | Form | FormField | Tooltip | Breadcrumb | Pagination
+        | Stepper | TreeView | Timeline | Carousel | Statistic | LoadingOverlay | Upload
+        | CommandPalette | MultiSelect => return None,
+        RefreshIndicator => {
+            if !label.is_empty() {
+                label.to_string()
+            } else {
+                free_text.to_string()
+            }
+        }
         IconButton => icon_glyph(value).map(str::to_string).unwrap_or_else(|| {
             if !value.is_empty() {
                 value.to_string()
@@ -1478,6 +1712,8 @@ fn display_text(node: &Node) -> Option<String> {
         | ColorPicker => {
             if !value.is_empty() {
                 value.to_string()
+            } else if crate::layout::field_wrapper_role(node.role) {
+                free_text.to_string()
             } else if !label.is_empty() {
                 label.to_string()
             } else {
@@ -1544,6 +1780,7 @@ struct RoleDraw<'a> {
     opacity: f32,
     clip: Option<Rect>,
     tab_line_parent: bool,
+    nav_child: bool,
 }
 
 impl<'a> RoleDraw<'a> {
@@ -1771,57 +2008,21 @@ impl<'a> RoleDraw<'a> {
         let mut visual = RoleVisual::default();
         let rect = self.rect;
         match self.node.role {
-            Checkbox => {
-                if self.node.state.checked == Some(true) {
-                    let size = 12.0f32.min(rect.width.max(1.0)).min(rect.height.max(1.0));
-                    self.icon("check", rect, size, self.foreground);
-                }
-            }
-            Radio => {
-                if self.node.state.checked == Some(true) {
-                    let diameter = 6.0f32.min(rect.width).min(rect.height).max(1.0);
-                    let center = rect.center();
-                    let color = self.foreground;
-                    self.push_rect(
-                        Rect::new(
-                            center.x - diameter / 2.0,
-                            center.y - diameter / 2.0,
-                            diameter,
-                            diameter,
-                        ),
-                        Radii::uniform(diameter / 2.0),
-                        Some(color),
-                        None,
-                        None,
-                    );
-                }
-            }
-            Switch => {
-                let toggled = self.node.state.checked == Some(true) || self.node.state.selected;
-                let diameter = (rect.height - 4.0).max(2.0).min(rect.height.max(2.0));
-                let x = if toggled {
-                    rect.right() - 2.0 - diameter
-                } else {
-                    rect.x + 2.0
-                };
-                let y = rect.y + (rect.height - diameter) / 2.0;
-                let thumb_color = self.theme.token_color_or("--surface-raised", Color::WHITE);
-                let border = self.theme.border();
-                self.push_rect(
-                    Rect::new(x, y, diameter, diameter),
-                    Radii::uniform(diameter / 2.0),
-                    Some(thumb_color),
-                    Some(BorderSpec {
-                        width: 1.0,
-                        colors: [border; 4],
-                    }),
-                    None,
-                );
-            }
+            Checkbox | Radio | Switch => self.draw_choice(),
             Progress => self.draw_progress(),
-            Spinner | RefreshIndicator => {
+            Spinner => {
                 let size = rect.width.min(rect.height).max(1.0);
-                self.icon("loader", rect, size, self.foreground);
+                self.draw_spinner_ring(rect, size, self.foreground);
+            }
+            RefreshIndicator => {
+                let size = rect.height.clamp(1.0, 16.0);
+                let ring_rect = Rect::new(
+                    rect.x,
+                    rect.y + (rect.height - size).max(0.0) / 2.0,
+                    size,
+                    size,
+                );
+                self.draw_spinner_ring(ring_rect, size, self.foreground);
             }
             Slider => {
                 let percent = parse_percent(self.node.value.as_deref()).unwrap_or(50.0);
@@ -1892,6 +2093,13 @@ impl<'a> RoleDraw<'a> {
                     }
                 }
             }
+            Search => {
+                let isz = 16.0_f32.min(rect.height.max(1.0));
+                let ix = rect.x + 12.0;
+                let iy = rect.y + (rect.height - isz) / 2.0;
+                let muted = self.theme.token_color_or("--text-tertiary", self.muted());
+                self.icon("search", Rect::new(ix, iy, isz, isz), isz, muted);
+            }
             Combobox | MultiSelect | DatePicker | TimePicker => {
                 let size = 16.0f32.min(rect.height.max(1.0)).min(rect.width.max(1.0));
                 let x = rect.right() - 10.0 - size;
@@ -1927,15 +2135,23 @@ impl<'a> RoleDraw<'a> {
             }
             IconButton | Icon => {
                 if let Some(icon_name) = icon_name_for(self.node).map(str::to_string) {
-                    let min_dim = rect.width.min(rect.height).max(1.0);
-                    let logical_size = match self.node.role {
-                        Icon => min_dim.min(16.0),
-                        _ => (min_dim * 0.55).clamp(12.0, 24.0).min(min_dim),
-                    };
-                    let rendered = self.icon(&icon_name, rect, logical_size, self.foreground);
-                    visual.rendered_icon = rendered;
-                    if !rendered && self.node.role == Icon {
-                        visual.icon_fallback_text = icon_glyph(&icon_name).map(str::to_string);
+                    if self.nav_child && self.node.role == Role::IconButton {
+                        let size = 18.0_f32.min(rect.width.max(1.0)).min(18.0);
+                        let icon_rect =
+                            Rect::new(rect.center().x - size / 2.0, rect.y + 6.0, size, size);
+                        let rendered = self.icon(&icon_name, icon_rect, size, self.foreground);
+                        visual.rendered_icon = rendered;
+                    } else {
+                        let min_dim = rect.width.min(rect.height).max(1.0);
+                        let logical_size = match self.node.role {
+                            Icon => min_dim.min(16.0),
+                            _ => (min_dim * 0.55).clamp(12.0, 24.0).min(min_dim),
+                        };
+                        let rendered = self.icon(&icon_name, rect, logical_size, self.foreground);
+                        visual.rendered_icon = rendered;
+                        if !rendered && self.node.role == Icon {
+                            visual.icon_fallback_text = icon_glyph(&icon_name).map(str::to_string);
+                        }
                     }
                 }
             }
@@ -2006,10 +2222,13 @@ impl<'a> RoleDraw<'a> {
             WebView => self.draw_webview(),
             Video => self.draw_video(),
             Canvas => self.draw_canvas(),
-            Skeleton if self.style.background.is_none() => {
-                let bg = self.surface_subtle();
-                let radii = self.radii;
-                self.push_rect(rect, radii, Some(bg), None, None);
+            Skeleton => {
+                if self.style.background.is_none() {
+                    let bg = self.surface_subtle();
+                    let radii = self.radii;
+                    self.push_rect(rect, radii, Some(bg), None, None);
+                }
+                self.draw_skeleton_shimmer(rect);
             }
             Separator if self.style.background.is_none() => {
                 let color = self.border_color().with_alpha(0.55);
@@ -2882,6 +3101,317 @@ impl<'a> RoleDraw<'a> {
             let area = Rect::new(inner.x + 4.0, y, (inner.width - 8.0).max(0.0), 14.0);
             self.text_centered(area, &detail, style, 0);
         }
+    }
+
+    fn draw_choice(&mut self) {
+        use Role::*;
+        let node = self.node;
+        let rect = self.rect;
+        if rect.is_empty() {
+            return;
+        }
+        let style_bg = match self.style.background.as_ref() {
+            Some(CompiledBackground::Color(color)) => Color::from_resolved(*color),
+            _ => Color::TRANSPARENT,
+        };
+        let style_border = resolve_border(self.style);
+        let border_color = style_border
+            .map(|border| border.colors[0])
+            .unwrap_or_else(|| self.border_color());
+        let focus_ring = self
+            .theme
+            .token_color_or("--focus-ring", self.border_color().with_alpha(0.5));
+
+        if node.role == Switch {
+            let track_w = 40.0_f32.min(rect.width.max(1.0));
+            let track_h = 24.0_f32.min(rect.height.max(1.0)).min(24.0);
+            let track = Rect::new(
+                rect.right() - track_w,
+                rect.y + (rect.height - track_h).max(0.0) / 2.0,
+                track_w,
+                track_h,
+            );
+            self.push_rect(
+                track,
+                Radii::uniform(track_h / 2.0),
+                Some(if style_bg.a > 0.0 {
+                    style_bg
+                } else {
+                    self.surface_subtle()
+                }),
+                Some(BorderSpec {
+                    width: 1.0,
+                    colors: [border_color; 4],
+                }),
+                None,
+            );
+            let toggled = node.state.checked == Some(true) || node.state.selected;
+            let knob = 18.0_f32.min(track_h);
+            let knob_x = if toggled {
+                track.x + track_w - knob - 2.0
+            } else {
+                track.x + 2.0
+            };
+            let knob_rect = Rect::new(knob_x, track.y + (track_h - knob) / 2.0, knob, knob);
+            self.push_rect(
+                knob_rect,
+                Radii::uniform(knob / 2.0),
+                Some(self.theme.token_color_or("--surface-raised", Color::WHITE)),
+                Some(BorderSpec {
+                    width: 1.0,
+                    colors: [self.border_color(); 4],
+                }),
+                Some(ShadowSpec {
+                    offset_x: 0.0,
+                    offset_y: 1.0,
+                    blur: 2.0,
+                    spread: 0.0,
+                    color: Color::new(0.0, 0.0, 0.0, 0.05),
+                }),
+            );
+            if node.state.focused && node.state.enabled {
+                self.push_rect(
+                    track.inset(-3.0),
+                    Radii::uniform(track_h / 2.0 + 3.0),
+                    None,
+                    Some(BorderSpec {
+                        width: 3.0,
+                        colors: [focus_ring; 4],
+                    }),
+                    None,
+                );
+            }
+        } else {
+            let control = 20.0_f32.min(rect.width.max(1.0)).min(rect.height.max(1.0));
+            let control_rect = Rect::new(rect.x, rect.y, control, control);
+            let radius = if node.role == Radio {
+                Radii::uniform(control / 2.0)
+            } else {
+                Radii::uniform(6.0_f32.min(control / 2.0))
+            };
+            self.push_rect(
+                control_rect,
+                radius,
+                Some(if style_bg.a > 0.0 {
+                    style_bg
+                } else {
+                    self.theme.token_color_or("--surface-canvas", Color::WHITE)
+                }),
+                Some(BorderSpec {
+                    width: 1.0,
+                    colors: [border_color; 4],
+                }),
+                None,
+            );
+            let checked = node.state.checked == Some(true);
+            if checked {
+                if node.role == Checkbox {
+                    self.icon("check", control_rect, 12.0, self.foreground);
+                } else {
+                    let diameter = 8.0_f32.min(control - 4.0).max(2.0);
+                    let center = control_rect.center();
+                    let color = self
+                        .theme
+                        .token_color_or("--accent-default", self.foreground);
+                    self.push_rect(
+                        Rect::new(
+                            center.x - diameter / 2.0,
+                            center.y - diameter / 2.0,
+                            diameter,
+                            diameter,
+                        ),
+                        Radii::uniform(diameter / 2.0),
+                        Some(color),
+                        None,
+                        None,
+                    );
+                }
+            }
+            if node.state.focused && node.state.enabled {
+                self.push_rect(
+                    control_rect.inset(-3.0),
+                    Radii::uniform(6.0 + 3.0),
+                    None,
+                    Some(BorderSpec {
+                        width: 3.0,
+                        colors: [focus_ring; 4],
+                    }),
+                    None,
+                );
+            }
+        }
+
+        let mut title_style = self.base_style();
+        title_style.families = self.theme.font_families(crate::theme::FontRole::Body);
+        title_style.size = 14.0;
+        title_style.weight = 500;
+        title_style.line_height = 1.5;
+        title_style.letter_spacing = -0.07;
+        title_style.color = self.theme.foreground();
+        title_style.text_align = TextAlign::Start;
+        let mut desc_style = title_style.clone();
+        desc_style.size = 12.5;
+        desc_style.weight = 400;
+        desc_style.line_height = 1.55;
+        desc_style.letter_spacing = 0.0;
+        desc_style.color = self.theme.token_color_or("--text-secondary", self.muted());
+
+        let title = node.label.trim();
+        let description = node
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|description| !description.is_empty())
+            .unwrap_or("");
+        let leading = if node.role == Switch { 56.0 } else { 32.0 };
+        let content_x = if node.role == Switch {
+            rect.x
+        } else {
+            rect.x + leading
+        };
+        let content_w = (rect.width - leading).max(0.0);
+        if content_w > 0.0 {
+            let title_h = if title.is_empty() {
+                0.0
+            } else {
+                self.text
+                    .measure(title, &title_style, Some(content_w))
+                    .height
+            };
+            let desc_h = if description.is_empty() {
+                0.0
+            } else {
+                self.text
+                    .measure(description, &desc_style, Some(content_w))
+                    .height
+            };
+            let gap = if title_h > 0.0 && desc_h > 0.0 {
+                2.0
+            } else {
+                0.0
+            };
+            let total = title_h + gap + desc_h;
+            let y = if node.role == Switch {
+                rect.y + (rect.height - total).max(0.0) / 2.0
+            } else {
+                rect.y
+            };
+            if title_h > 0.0 {
+                self.push_text(
+                    Rect::new(content_x, y, content_w, title_h),
+                    title,
+                    title_style,
+                    0,
+                );
+            }
+            if desc_h > 0.0 {
+                self.push_text(
+                    Rect::new(content_x, y + title_h + gap, content_w, desc_h),
+                    description,
+                    desc_style,
+                    0,
+                );
+            }
+        }
+    }
+
+    fn draw_spinner_ring(&mut self, rect: Rect, size: f32, color: Color) {
+        if rect.is_empty() || !size.is_finite() || size <= 0.0 {
+            return;
+        }
+        let center = rect.center();
+        let stroke = (size * 0.09).clamp(1.2, 2.0);
+        let ring_radius = (size * 0.5 - stroke * 0.5).max(0.0);
+        let dot_radius = stroke * 0.5;
+        let track = self
+            .theme
+            .token_color_or("--spinner-track", self.border_color().with_alpha(0.55));
+        let segment_count = 28usize;
+        let step = std::f32::consts::TAU / segment_count as f32;
+        for index in 0..segment_count {
+            let angle = -std::f32::consts::FRAC_PI_2 + index as f32 * step;
+            let center_x = center.x + ring_radius * angle.cos();
+            let center_y = center.y + ring_radius * angle.sin();
+            self.push_rect(
+                Rect::new(
+                    center_x - dot_radius,
+                    center_y - dot_radius,
+                    dot_radius * 2.0,
+                    dot_radius * 2.0,
+                ),
+                Radii::uniform(dot_radius),
+                Some(track),
+                None,
+                None,
+            );
+        }
+        let speed = if self.options.animation_time.is_finite() {
+            self.options.animation_time.max(0.0)
+        } else {
+            0.0
+        };
+        let phase = (speed / 0.8).rem_euclid(1.0) * std::f32::consts::TAU;
+        let active_segments = 7usize;
+        for index in 0..active_segments {
+            let offset = index as f32 - (active_segments - 1) as f32 / 2.0;
+            let angle = -std::f32::consts::FRAC_PI_2 + phase + offset * step;
+            let center_x = center.x + ring_radius * angle.cos();
+            let center_y = center.y + ring_radius * angle.sin();
+            self.push_rect(
+                Rect::new(
+                    center_x - dot_radius,
+                    center_y - dot_radius,
+                    dot_radius * 2.0,
+                    dot_radius * 2.0,
+                ),
+                Radii::uniform(dot_radius),
+                Some(color),
+                None,
+                None,
+            );
+        }
+    }
+
+    fn draw_skeleton_shimmer(&mut self, rect: Rect) {
+        if rect.is_empty() {
+            return;
+        }
+        let time = if self.options.animation_time.is_finite() {
+            self.options.animation_time.max(0.0)
+        } else {
+            0.0
+        };
+        let phase = (time / 1.4).rem_euclid(1.0);
+        let position = (phase * 1.4 - 0.2).clamp(0.02, 0.98);
+        let highlight = Color::WHITE.with_alpha(if self.theme.scheme.is_dark() {
+            0.09
+        } else {
+            0.55
+        });
+        let transparent = highlight.with_alpha(0.0);
+        let stops = vec![
+            GradientStopSpec {
+                color: transparent,
+                position: 0.0,
+            },
+            GradientStopSpec {
+                color: highlight,
+                position,
+            },
+            GradientStopSpec {
+                color: transparent,
+                position: 1.0,
+            },
+        ];
+        self.commands.push(SceneCommand::Gradient(GradientCommand {
+            rect,
+            radii: self.radii,
+            stops,
+            angle_deg: 0.0,
+            opacity: self.opacity,
+            clip: self.clip,
+            z_index: self.z_index,
+        }));
     }
 
     fn draw_progress(&mut self) {
@@ -5190,13 +5720,11 @@ mod tests {
 
     #[test]
     fn switch_thumb_moves_when_checked() {
-        let checked = Node::new("on", Role::Switch, "On")
-            .with_state(NodeState {
-                checked: Some(true),
-                ..NodeState::default()
-            })
-            .style(fixed_size_style(36.0, 20.0));
-        let unchecked = Node::new("off", Role::Switch, "Off").style(fixed_size_style(36.0, 20.0));
+        let checked = Node::new("on", Role::Switch, "On").with_state(NodeState {
+            checked: Some(true),
+            ..NodeState::default()
+        });
+        let unchecked = Node::new("off", Role::Switch, "Off");
         let tree = SemanticTree::new(
             Node::new("root", Role::Window, "App")
                 .child(checked)
@@ -5210,8 +5738,8 @@ mod tests {
                 .iter()
                 .find_map(|cmd| match cmd {
                     SceneCommand::Rect(rect)
-                        if rect.rect.width == 16.0
-                            && rect.rect.height == 16.0
+                        if rect.rect.width == 18.0
+                            && rect.rect.height == 18.0
                             && rect.fill.is_some()
                             && rect.rect.x >= node_rect.x
                             && rect.rect.right() <= node_rect.right()
@@ -5228,8 +5756,8 @@ mod tests {
         let off_rect = layout.boxes["off"].rect;
         let on_thumb = thumb("on");
         let off_thumb = thumb("off");
-        assert!((on_thumb.x - (on_rect.right() - 2.0 - 16.0)).abs() < 1e-3);
-        assert!((off_thumb.x - (off_rect.x + 2.0)).abs() < 1e-3);
+        assert!((on_thumb.x - (on_rect.right() - 20.0)).abs() < 1e-3);
+        assert!((off_thumb.x - (off_rect.right() - 38.0)).abs() < 1e-3);
         assert!(on_thumb.x > off_thumb.x);
         let texts: Vec<&str> = scene
             .commands
@@ -5239,7 +5767,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(!texts.contains(&"On") && !texts.contains(&"Off"));
+        assert!(texts.contains(&"On") && texts.contains(&"Off"));
     }
 
     #[test]
@@ -5273,7 +5801,7 @@ mod tests {
             .0
             .iter()
             .any(|pixel| pixel[3] > 0));
-        assert!(!scene
+        assert!(scene
             .commands
             .iter()
             .any(|cmd| matches!(cmd, SceneCommand::Text(text) if text.text.contains("Accept"))));
@@ -5294,19 +5822,20 @@ mod tests {
             .find_map(|cmd| match cmd {
                 SceneCommand::Rect(rect_cmd)
                     if rect_cmd.fill.is_some()
-                        && rect_cmd.rect.width <= 6.0
-                        && rect_cmd.rect.height <= 6.0
+                        && rect_cmd.rect.width <= 8.0
+                        && rect_cmd.rect.height <= 8.0
+                        && rect_cmd.rect.width > 4.0
                         && rect_cmd.rect.x >= rect.x
-                        && rect_cmd.rect.right() <= rect.right() =>
+                        && rect_cmd.rect.right() <= rect.x + 20.5 =>
                 {
                     Some(rect_cmd.rect)
                 }
                 _ => None,
             })
             .expect("radio dot");
-        assert!((dot.center().x - rect.center().x).abs() < 1e-3);
-        assert!((dot.center().y - rect.center().y).abs() < 1e-3);
-        assert!(!scene
+        assert!((dot.center().x - (rect.x + 10.0)).abs() < 1e-3);
+        assert!((dot.center().y - (rect.y + 10.0)).abs() < 1e-3);
+        assert!(scene
             .commands
             .iter()
             .any(|cmd| matches!(cmd, SceneCommand::Text(text) if text.text.contains("One"))));
@@ -5660,7 +6189,7 @@ mod tests {
     }
 
     #[test]
-    fn spinner_and_refresh_indicator_render_loader_icon() {
+    fn spinner_ring_rotates_and_refresh_indicator_paints_label() {
         for (id, role) in [
             ("spinner", Role::Spinner),
             ("refresh", Role::RefreshIndicator),
@@ -5669,21 +6198,32 @@ mod tests {
             let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(node));
             let (layout, scene) = build_scene(&tree);
             let rect = layout.boxes[id].rect;
-            assert!(
-                scene.commands.iter().any(|cmd| matches!(
-                    cmd,
-                    SceneCommand::Image(image)
-                        if image.rect.center().x > rect.x - 1.0
-                            && image.rect.center().x < rect.right() + 1.0
-                            && image.rect.center().y > rect.y - 1.0
-                            && image.rect.center().y < rect.bottom() + 1.0
-                )),
-                "{id} should render loader image"
-            );
-            assert!(!scene
+            let ring_rects = scene
                 .commands
                 .iter()
-                .any(|cmd| matches!(cmd, SceneCommand::Text(text) if text.text == "Loading")));
+                .filter(|cmd| match cmd {
+                    SceneCommand::Rect(rect_cmd) => {
+                        rect_cmd.fill.is_some()
+                            && rect_cmd.rect.x >= rect.x - 1.0
+                            && rect_cmd.rect.right() <= rect.right() + 1.0
+                            && rect_cmd.rect.y >= rect.y - 1.0
+                            && rect_cmd.rect.bottom() <= rect.bottom() + 1.0
+                    }
+                    _ => false,
+                })
+                .count();
+            assert!(ring_rects >= 20, "{id} should render a ring of marks");
+            if role == Role::RefreshIndicator {
+                assert!(scene
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, SceneCommand::Text(text) if text.text == "Loading")));
+            } else {
+                assert!(!scene
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, SceneCommand::Text(text) if text.text == "Loading")));
+            }
         }
     }
 
@@ -6028,7 +6568,7 @@ mod tests {
         assert!(all_texts.contains(&"one".to_string()));
         assert!(all_texts.contains(&"two".to_string()));
         assert!(images_in(&scene, rect).len() >= 2, "remove x icons");
-        assert!(!all_texts.iter().any(|text| text == "Keywords"));
+        assert!(all_texts.iter().any(|text| text == "Keywords"));
     }
 
     #[test]
@@ -6501,6 +7041,7 @@ mod tests {
         let options = SceneOptions {
             allow_local_images: true,
             asset_root: Some(assets.clone()),
+            animation_time: 0.0,
         };
         let (layout, scene) = build_scene_with_options(&tree, &options);
         let rect = layout.boxes["img"].rect;

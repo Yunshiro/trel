@@ -856,7 +856,7 @@ pub fn role_sheets() -> Vec<Fixture> {
             4,
             12,
             &core[..split],
-            Size::new(1400.0, 1440.0),
+            Size::new(1400.0, 1900.0),
             None,
         ),
         role_sheet(
@@ -864,7 +864,7 @@ pub fn role_sheets() -> Vec<Fixture> {
             4,
             12,
             &core[split..],
-            Size::new(1400.0, 1600.0),
+            Size::new(1400.0, 2000.0),
             None,
         ),
         role_sheet(
@@ -891,7 +891,7 @@ pub fn role_sheets() -> Vec<Fixture> {
         4,
         12,
         &form,
-        Size::new(1400.0, 1220.0),
+        Size::new(1400.0, 1600.0),
         None,
     ));
     sheets.push(role_sheet(
@@ -899,7 +899,7 @@ pub fn role_sheets() -> Vec<Fixture> {
         4,
         12,
         &data,
-        Size::new(1400.0, 1300.0),
+        Size::new(1400.0, 1600.0),
         None,
     ));
     sheets.push(role_sheet(

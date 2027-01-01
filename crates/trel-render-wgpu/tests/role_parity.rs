@@ -1002,8 +1002,11 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
     (Role::Switch, &[RoleMarker::Rect(2)]),
     (Role::Slider, &[RoleMarker::Rect(2)]),
     (Role::Progress, &[RoleMarker::Rect(2)]),
-    (Role::Spinner, &[RoleMarker::Image(1)]),
-    (Role::RefreshIndicator, &[RoleMarker::Image(1)]),
+    (Role::Spinner, &[RoleMarker::Rect(1)]),
+    (
+        Role::RefreshIndicator,
+        &[RoleMarker::Rect(1), RoleMarker::TextContains("Refreshing")],
+    ),
     (Role::Skeleton, &[RoleMarker::Rect(1)]),
     (
         Role::Row,

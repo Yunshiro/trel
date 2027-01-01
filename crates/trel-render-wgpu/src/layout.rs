@@ -298,6 +298,36 @@ impl LayoutEngine {
             if collapsed_hidden.contains(&node.id) {
                 taffy_style.display = Display::None;
             }
+            if node.role == Role::AppBar && !node.label.trim().is_empty() {
+                let mut title_style = TextStyleSpec::from_compiled(&compiled, theme);
+                title_style.families = theme.font_families(crate::theme::FontRole::Body);
+                title_style.size = 14.0;
+                title_style.weight = 600;
+                title_style.line_height = 1.4;
+                title_style.letter_spacing = -0.14;
+                let title_width = text
+                    .measure(node.label.trim(), &title_style, None)
+                    .width
+                    .max(0.0);
+                let base_left = compiled
+                    .padding
+                    .as_ref()
+                    .and_then(|padding| padding.left)
+                    .map(|dim| match dim {
+                        ResolvedDimension::Px(value) => value.max(0.0),
+                        ResolvedDimension::Percent(_) => 0.0,
+                    })
+                    .unwrap_or(16.0);
+                taffy_style.padding.left = LengthPercentage::length(base_left + title_width + 12.0);
+                taffy_style.justify_content = JustifyContent::FLEX_END;
+            }
+            let (field_top, field_bottom) = field_wrapper_metrics(node);
+            if field_top > 0.0 {
+                taffy_style.margin.top = LengthPercentageAuto::length(field_top);
+            }
+            if field_bottom > 0.0 {
+                taffy_style.margin.bottom = LengthPercentageAuto::length(field_bottom);
+            }
             if let Some(metrics) = virtual_metrics_by_key.get(&snapshot.key) {
                 let explicit_height = compiled.height.is_some() || box_spec(node).height.is_some();
                 let flex_fills =
@@ -344,34 +374,85 @@ impl LayoutEngine {
             } else {
                 display_text(node).filter(|text| !text.is_empty())
             };
-            let leaf_measure = leaf_text.as_ref().map(|text| {
-                let style = TextStyleSpec::from_compiled(&compiled, theme);
-                let description = if node.role == Role::ListItem {
-                    node.description
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|description| !description.is_empty())
-                        .map(|description| {
-                            let mut desc_style = style.clone();
-                            desc_style.size = 12.5;
-                            desc_style.weight = 400;
-                            desc_style.line_height = 1.4;
-                            desc_style.letter_spacing = 0.0;
-                            desc_style.color =
-                                theme.token_color_or("--text-secondary", theme.muted_foreground());
-                            (description.to_string(), desc_style)
-                        })
-                } else {
-                    None
-                };
-                LeafMeasure {
-                    text: text.clone(),
-                    style,
+            let choice_role = matches!(node.role, Role::Checkbox | Role::Radio | Role::Switch);
+            let leaf_measure = if choice_role && !has_children {
+                let mut title_style = TextStyleSpec::from_compiled(&compiled, theme);
+                title_style.families = theme.font_families(crate::theme::FontRole::Body);
+                title_style.size = 14.0;
+                title_style.weight = 500;
+                title_style.line_height = 1.5;
+                title_style.letter_spacing = -0.07;
+                title_style.color = theme.foreground();
+                let description = node
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|description| !description.is_empty())
+                    .map(|description| {
+                        let mut desc_style = title_style.clone();
+                        desc_style.size = 12.5;
+                        desc_style.weight = 400;
+                        desc_style.line_height = 1.55;
+                        desc_style.letter_spacing = 0.0;
+                        desc_style.color =
+                            theme.token_color_or("--text-secondary", theme.muted_foreground());
+                        (description.to_string(), desc_style)
+                    });
+                Some(LeafMeasure {
+                    text: node.label.trim().to_string(),
+                    style: title_style,
                     description,
-                    leading_inset: if node.role == Role::Status { 14.0 } else { 0.0 },
-                }
-            });
-            let signature = layout_signature(&taffy_style, leaf_text.as_deref(), &compiled);
+                    leading_inset: if node.role == Role::Switch {
+                        56.0
+                    } else {
+                        32.0
+                    },
+                })
+            } else {
+                leaf_text.as_ref().map(|text| {
+                    let style = TextStyleSpec::from_compiled(&compiled, theme);
+                    let description = if node.role == Role::ListItem {
+                        node.description
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|description| !description.is_empty())
+                            .map(|description| {
+                                let mut desc_style = style.clone();
+                                desc_style.size = 12.5;
+                                desc_style.weight = 400;
+                                desc_style.line_height = 1.4;
+                                desc_style.letter_spacing = 0.0;
+                                desc_style.color = theme
+                                    .token_color_or("--text-secondary", theme.muted_foreground());
+                                (description.to_string(), desc_style)
+                            })
+                    } else {
+                        None
+                    };
+                    LeafMeasure {
+                        text: text.clone(),
+                        style,
+                        description,
+                        leading_inset: match node.role {
+                            Role::Status => 14.0,
+                            Role::RefreshIndicator => 24.0,
+                            _ => 0.0,
+                        },
+                    }
+                })
+            };
+            let signature_text = leaf_measure
+                .as_ref()
+                .map(|leaf| {
+                    let description = leaf
+                        .description
+                        .as_ref()
+                        .map(|(text, _)| text.as_str())
+                        .unwrap_or("");
+                    format!("{}\u{1f}{description}", leaf.text)
+                })
+                .or_else(|| leaf_text.clone());
+            let signature = layout_signature(&taffy_style, signature_text.as_deref(), &compiled);
 
             if let Some(entry) = entries.get_mut(&snapshot.key) {
                 layout_stats.reused_taffy_nodes += 1;
@@ -834,6 +915,55 @@ fn rich_text_content_height(
     y
 }
 
+/// Roles whose HTML renderer wraps the control in a `.field` column with an
+/// external label/hint row and optional error line.
+pub(crate) fn field_wrapper_role(role: Role) -> bool {
+    matches!(
+        role,
+        Role::TextInput
+            | Role::Textarea
+            | Role::NumberInput
+            | Role::Search
+            | Role::Combobox
+            | Role::TimePicker
+            | Role::ColorPicker
+            | Role::MaskedInput
+            | Role::OtpInput
+            | Role::TagInput
+    )
+}
+
+/// Free-form hint text rendered beside the field label / as placeholder.
+pub(crate) fn field_wrapper_hint(node: &Node) -> String {
+    if matches!(
+        node.role,
+        Role::TextInput | Role::Textarea | Role::Search | Role::Combobox
+    ) {
+        node.compile_props().free_text().trim().to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Vertical space reserved above/below a wrapped control for the label row
+/// (21px + 6px gap) and error row (6px gap + 18px line).
+pub(crate) fn field_wrapper_metrics(node: &Node) -> (f32, f32) {
+    if !field_wrapper_role(node.role) {
+        return (0.0, 0.0);
+    }
+    let has_top = !node.label.trim().is_empty() || !field_wrapper_hint(node).is_empty();
+    let has_error = node
+        .state
+        .invalid
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|message| !message.is_empty());
+    (
+        if has_top { 27.0 } else { 0.0 },
+        if has_error { 24.0 } else { 0.0 },
+    )
+}
+
 /// Returns the ids of descendants hidden by a collapsed `ExpansionTile`.
 pub(crate) fn collapsed_expansion_descendants(tree: &SemanticTree) -> HashSet<String> {
     fn walk(node: &Node, hidden: bool, out: &mut HashSet<String>) {
@@ -842,6 +972,7 @@ pub(crate) fn collapsed_expansion_descendants(tree: &SemanticTree) -> HashSet<St
         }
         let child_hidden = hidden
             || (node.role == Role::ExpansionTile && node.state.expanded != Some(true))
+            || (node.role == Role::TabPanel && !node.state.selected)
             || (node.role == Role::ListItem && node.state.expanded == Some(false));
         for child in &node.children {
             walk(child, child_hidden, out);
@@ -1277,6 +1408,7 @@ fn build_node_style(
                 style.size.width = TaffyDimension::percent(1.0);
             } else {
                 style.align_items = AlignItems::CENTER;
+                style.flex_wrap = FlexWrap::Wrap;
             }
             style.gap = square_lp(theme.space("sm", 8.0));
         }
@@ -1585,6 +1717,37 @@ fn build_node_style(
 
     apply_compiled_style(&mut style, compiled, role, horizontal_scroll);
 
+    if role == Role::NavigationDrawer && !node.label.trim().is_empty() {
+        let title_height = 24.0_f32;
+        style.padding.top = LengthPercentage::length(16.0 + title_height + 8.0);
+    }
+    if matches!(
+        parent_role,
+        Some(Role::NavigationBar | Role::NavigationRail)
+    ) && matches!(role, Role::Button | Role::IconButton)
+    {
+        style.flex_direction = FlexDirection::Column;
+        style.align_items = AlignItems::CENTER;
+        style.justify_content = JustifyContent::CENTER;
+        style.padding.top = LengthPercentage::length(8.0);
+        style.padding.bottom = LengthPercentage::length(8.0);
+        style.padding.left = LengthPercentage::length(12.0);
+        style.padding.right = LengthPercentage::length(12.0);
+        style.gap = square_lp(4.0);
+        style.flex_grow = 1.0;
+        if parent_role == Some(Role::NavigationRail) {
+            style.size.width = TaffyDimension::percent(1.0);
+            style.size.height = TaffyDimension::length(52.0);
+        } else {
+            style.size.width = TaffyDimension::auto();
+            style.size.height = TaffyDimension::length(36.0);
+        }
+    }
+    if role == Role::NavigationBar {
+        style.justify_content = JustifyContent::SPACE_AROUND;
+        style.align_items = AlignItems::CENTER;
+    }
+
     if role == Role::ExpansionTile {
         let base = compiled
             .padding
@@ -1627,6 +1790,44 @@ fn build_node_style(
             })
             .unwrap_or(8.0);
         style.padding.top = LengthPercentage::length(base + 22.0);
+    }
+
+    if role == Role::Row && !matches!(parent_role, Some(Role::Table | Role::TreeView)) {
+        style.flex_wrap = FlexWrap::Wrap;
+        if matches!(compiled.gap, Some(ResolvedDimension::Px(value)) if value <= 0.01) {
+            style.gap = square_lp(12.0);
+        }
+    }
+    if role == Role::Row && !matches!(parent_role, Some(Role::Table | Role::TreeView)) {
+        style.flex_wrap = FlexWrap::Wrap;
+        if matches!(compiled.gap, Some(ResolvedDimension::Px(value)) if value <= 0.01) {
+            style.gap = square_lp(12.0);
+        }
+    }
+    if parent_role == Some(Role::Row) {
+        if matches!(role, Role::Button) {
+            style.flex_shrink = 0.0;
+        }
+        if field_wrapper_role(role) {
+            style.flex_grow = 1.0;
+            style.flex_shrink = 1.0;
+            style.flex_basis = TaffyDimension::length(220.0);
+            style.size.width = TaffyDimension::auto();
+            style.min_size.width = LengthPercentageAuto::length(0.0);
+        }
+    }
+    if matches!(role, Role::Checkbox | Role::Radio | Role::Switch) {
+        style.size.width = TaffyDimension::percent(1.0);
+        style.size.height = TaffyDimension::auto();
+        style.min_size.height =
+            LengthPercentageAuto::length(if role == Role::Switch { 24.0 } else { 20.0 });
+        style.flex_direction = FlexDirection::Row;
+        if role == Role::Switch {
+            style.align_items = AlignItems::CENTER;
+            style.justify_content = JustifyContent::SPACE_BETWEEN;
+        } else {
+            style.align_items = AlignItems::FLEX_START;
+        }
     }
 
     if role == Role::IconButton {
@@ -2257,6 +2458,8 @@ fn display_text(node: &Node) -> Option<String> {
         | Role::ColorPicker => {
             if !value.is_empty() {
                 value.to_string()
+            } else if field_wrapper_role(node.role) {
+                free_text.to_string()
             } else if !label.is_empty() {
                 label.to_string()
             } else {
@@ -3326,11 +3529,16 @@ mod tests {
         let first = &result.boxes["first"];
         let second = &result.boxes["second"];
         approx_rect(row.rect, 24.0, 24.0, 352.0, row.rect.height);
-        approx(first.rect.width, 172.0);
-        approx(second.rect.width, 172.0);
-        approx(second.rect.x, 24.0 + 172.0 + 8.0);
-        assert!(first.rect.x + first.rect.width <= row.rect.x + row.rect.width + 0.75);
-        assert!(second.rect.x + second.rect.width <= row.rect.x + row.rect.width + 0.75);
+        assert!(first.rect.width >= 140.0);
+        assert!(second.rect.width >= 140.0);
+        assert!(first.rect.x >= row.content_rect.x - 0.5);
+        assert!(first.rect.right() <= row.rect.right() + 0.75);
+        assert!(second.rect.x >= row.content_rect.x - 0.5);
+        assert!(second.rect.right() <= row.rect.right() + 0.75);
+        assert!(
+            row.rect.height > 36.0,
+            "wide field rows wrap like CSS flex-wrap"
+        );
     }
 
     #[test]

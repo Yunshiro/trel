@@ -480,6 +480,7 @@ impl GalleryState {
             .child(grid);
 
         let panel = Node::new("gallery/panel", Role::TabPanel, "Component gallery panel")
+            .selected(true)
             .style(
                 plain_box()
                     .background(token("surface.canvas").with_alpha(0.0))

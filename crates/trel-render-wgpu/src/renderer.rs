@@ -99,6 +99,10 @@ pub struct NativeRenderer {
     /// Whether the focused editor's caret is currently painted. Headless
     /// rendering keeps this `true`; the native shell blinks it.
     pub caret_visible: bool,
+    /// Continuous animation clock in seconds for spinner/skeleton/indeterminate
+    /// motion when `interactive_motion` is enabled.
+    pub animation_time: f32,
+    continuous_animation: bool,
     last_layout: Option<LayoutResult>,
     last_layout_viewport: Option<Size>,
     last_layout_inputs: Option<u64>,
@@ -107,6 +111,7 @@ pub struct NativeRenderer {
 
 impl NativeRenderer {
     pub fn new(tree: SemanticTree, theme: &Theme, scheme: ColorScheme, scale_factor: f32) -> Self {
+        let continuous_animation = tree_has_continuous_motion(&tree);
         Self {
             tree,
             theme: WgpuTheme::new(theme, scheme),
@@ -123,6 +128,8 @@ impl NativeRenderer {
             allow_local_images: false,
             asset_root: None,
             caret_visible: true,
+            animation_time: 0.0,
+            continuous_animation,
             last_layout: None,
             last_layout_viewport: None,
             last_layout_inputs: None,
@@ -149,11 +156,14 @@ impl NativeRenderer {
     /// transitions to their target state on the next layout/scene update.
     pub fn set_interactive_motion(&mut self, enabled: bool) {
         self.interactive_motion = enabled;
+        if !enabled {
+            self.animation_time = 0.0;
+        }
     }
 
     /// Whether any motion transition is currently in flight.
     pub fn motion_active(&self) -> bool {
-        self.motion.is_active()
+        self.motion.is_active() || (self.interactive_motion && self.continuous_animation)
     }
 
     /// Advances motion by `dt` seconds and returns whether motion remains
@@ -165,6 +175,9 @@ impl NativeRenderer {
             return false;
         }
         self.sync_motion_from_host();
+        if self.continuous_animation && dt.is_finite() {
+            self.animation_time = (self.animation_time + dt.clamp(0.0, 0.1)) % 3600.0;
+        }
         let mut remaining = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         while remaining > 0.0 {
             let step = remaining.min(0.1);
@@ -174,7 +187,7 @@ impl NativeRenderer {
                 break;
             }
         }
-        self.motion.is_active()
+        self.motion_active()
     }
 
     fn sync_motion(&mut self, tree: &SemanticTree) {
@@ -190,6 +203,7 @@ impl NativeRenderer {
         let pressed = self.input.pressed.clone();
         let focused = self.input.focused.clone();
         let snap = !self.interactive_motion;
+        self.continuous_animation = tree_has_continuous_motion(tree);
         self.motion.sync_targets(
             hovered.as_deref(),
             pressed.as_deref(),
@@ -213,6 +227,7 @@ impl NativeRenderer {
         let pressed = self.input.pressed.clone();
         let focused = self.input.focused.clone();
         let snap = !self.interactive_motion;
+        self.continuous_animation = tree_has_continuous_motion(&self.tree);
         self.motion.sync_targets(
             hovered.as_deref(),
             pressed.as_deref(),
@@ -457,6 +472,11 @@ impl NativeRenderer {
         let scene_options = SceneOptions {
             allow_local_images: self.allow_local_images,
             asset_root: self.asset_root.clone(),
+            animation_time: if self.interactive_motion {
+                self.animation_time
+            } else {
+                0.0
+            },
         };
         let override_ref = (!overrides.is_empty()).then_some(&overrides);
         let mut scene = SceneBuilder::build_with_options(
@@ -982,6 +1002,15 @@ fn apply_effective_state(
     for child in &mut node.children {
         apply_effective_state(child, input, focused, hovered, pressed);
     }
+}
+
+fn tree_has_continuous_motion(tree: &SemanticTree) -> bool {
+    tree.root.flatten().into_iter().any(|(node, _)| {
+        matches!(
+            node.role,
+            Role::Spinner | Role::RefreshIndicator | Role::Skeleton
+        ) || node.state.busy
+    })
 }
 
 fn apply_layout_state(node: &mut Node, input: &InputState, focused: Option<&str>) {
