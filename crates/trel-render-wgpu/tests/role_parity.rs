@@ -1287,7 +1287,7 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
         Role::TreeView,
         &[
             RoleMarker::Layout(2),
-            RoleMarker::Texts(&["src", "main.rs", "render", "mod.rs", "README.md"]),
+            RoleMarker::Texts(&["src", "main.rs", "render", "README.md"]),
             RoleMarker::Image(2),
         ],
     ),

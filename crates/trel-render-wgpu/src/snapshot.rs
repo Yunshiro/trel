@@ -239,7 +239,7 @@ pub fn role_sample_node(role: Role) -> Node {
             })),
         ),
         List => Node::new("sample", List, "Inbox")
-            .description("max-h=120")
+            .description("max-h=180")
             .children(vec![
                 sample_list_item("sample/item-1", "Design review", "10:30").selected(true),
                 sample_list_item("sample/item-2", "API integration", "12:15"),
@@ -856,7 +856,7 @@ pub fn role_sheets() -> Vec<Fixture> {
             4,
             12,
             &core[..split],
-            Size::new(1400.0, 1320.0),
+            Size::new(1400.0, 1440.0),
             None,
         ),
         role_sheet(
@@ -864,7 +864,7 @@ pub fn role_sheets() -> Vec<Fixture> {
             4,
             12,
             &core[split..],
-            Size::new(1400.0, 1480.0),
+            Size::new(1400.0, 1600.0),
             None,
         ),
         role_sheet(
@@ -891,7 +891,7 @@ pub fn role_sheets() -> Vec<Fixture> {
         4,
         12,
         &form,
-        Size::new(1400.0, 1100.0),
+        Size::new(1400.0, 1220.0),
         None,
     ));
     sheets.push(role_sheet(
@@ -899,7 +899,7 @@ pub fn role_sheets() -> Vec<Fixture> {
         4,
         12,
         &data,
-        Size::new(1400.0, 1180.0),
+        Size::new(1400.0, 1300.0),
         None,
     ));
     sheets.push(role_sheet(

@@ -743,6 +743,26 @@ fn mono_text(size: &str, weight: u16, line_height: f32) -> TextStyle {
     }
 }
 
+fn body_text_px(size: f32, weight: u16, line_height: f32) -> TextStyle {
+    TextStyle {
+        font_family: Some("body".into()),
+        font_size: Some(FontSize::Px(size)),
+        font_weight: Some(weight),
+        line_height: Some(LineHeight::Multiple(line_height)),
+        ..TextStyle::default()
+    }
+}
+
+fn mono_text_px(size: f32, weight: u16, line_height: f32) -> TextStyle {
+    TextStyle {
+        font_family: Some("mono".into()),
+        font_size: Some(FontSize::Px(size)),
+        font_weight: Some(weight),
+        line_height: Some(LineHeight::Multiple(line_height)),
+        ..TextStyle::default()
+    }
+}
+
 fn focus_style() -> NodeStyle {
     NodeStyle::new()
         .border(border("border.focus"))
@@ -842,6 +862,36 @@ fn button_style(icon_only: bool) -> NodeStyle {
     }
 }
 
+fn icon_button_style() -> NodeStyle {
+    NodeStyle::new()
+        .background(token("surface.canvas"))
+        .foreground(token("text.primary"))
+        .border(border("border.default"))
+        .radius(radius_tok("md"))
+        .with_width(px(36.0))
+        .with_height(px(36.0))
+        .padding(all_edges(0.0))
+        .gap(px(0.0))
+        .justify(Justify::Center)
+        .align(Align::Center)
+        .cursor(Cursor::Pointer)
+        .text(body_text("sm", 400, 1.4))
+        .state(
+            StyleState::Hover,
+            NodeStyle::new().background(token("surface.hover")),
+        )
+        .state(
+            StyleState::Pressed,
+            NodeStyle::new().background(token("surface.active")),
+        )
+        .state(StyleState::Focused, focus_style())
+        .state(StyleState::Disabled, disabled_style())
+        .state(
+            StyleState::Invalid,
+            NodeStyle::new().border(border("status.danger.solid")),
+        )
+}
+
 fn selection_control_style(radius: Radius) -> NodeStyle {
     NodeStyle::new()
         .background(token("surface.canvas"))
@@ -878,9 +928,38 @@ fn badge_style() -> NodeStyle {
         .foreground(token("accent.ink"))
         .border(transparent_border())
         .radius(radius_tok("md"))
-        .padding(edges(8.0, 2.0))
+        .padding(edges(4.0, 0.0))
         .gap(px(4.0))
-        .text(body_text("xs", 500, 1.3))
+        .with_height(px(18.0))
+        .justify(Justify::Center)
+        .align(Align::Center)
+        .text(body_text_px(12.0, 500, 1.0))
+}
+
+fn tag_style() -> NodeStyle {
+    NodeStyle::new()
+        .background(token("surface.subtle"))
+        .foreground(token("text.primary"))
+        .border(border("border.default"))
+        .radius(radius_tok("md"))
+        .padding(edges(8.0, 0.0))
+        .gap(px(4.0))
+        .with_height(px(24.0))
+        .justify(Justify::Center)
+        .align(Align::Center)
+        .text(body_text_px(12.0, 500, 1.0))
+        .state(
+            StyleState::Hover,
+            NodeStyle::new().background(token("surface.hover")),
+        )
+        .state(
+            StyleState::Selected,
+            NodeStyle::new()
+                .background(token("accent.default"))
+                .foreground(token("accent.ink"))
+                .border(border("accent.default")),
+        )
+        .state(StyleState::Disabled, disabled_style())
 }
 
 fn chip_style() -> NodeStyle {
@@ -1017,20 +1096,29 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .foreground(token("text.primary"))
             .text(TextStyle {
                 font_family: Some("display".into()),
-                font_size: Some(FontSize::Scale("xl".into())),
+                font_size: Some(FontSize::Px(15.0)),
                 font_weight: Some(600),
-                line_height: Some(LineHeight::Multiple(1.3)),
+                line_height: Some(LineHeight::Multiple(1.4)),
+                letter_spacing: Some(-0.3),
                 ..TextStyle::default()
             }),
         Text => NodeStyle::new()
-            .foreground(token("text.primary"))
-            .text(body_text("base", 400, 1.5)),
-        Status => NodeStyle::new()
             .foreground(token("text.secondary"))
-            .text(body_text("sm", 400, 1.4)),
+            .text(body_text_px(13.5, 400, 1.65)),
+        Status => NodeStyle::new()
+            .foreground(token("text.tertiary"))
+            .text(TextStyle {
+                font_family: Some("mono".into()),
+                font_size: Some(FontSize::Px(11.5)),
+                font_weight: Some(400),
+                line_height: Some(LineHeight::Multiple(1.5)),
+                letter_spacing: Some(0.69),
+                text_transform: Some(TextTransform::Uppercase),
+                ..TextStyle::default()
+            }),
         Banner => alert_style(),
         Button => button_style(false),
-        IconButton => button_style(true),
+        IconButton => icon_button_style(),
         TextInput | Search | NumberInput | MaskedInput | TagInput => input_style(),
         OtpInput => input_style()
             .padding(edges(8.0, 4.0))
@@ -1080,14 +1168,14 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .state(StyleState::Focused, focus_style())
             .state(StyleState::Disabled, disabled_style()),
         Progress => NodeStyle::new()
-            .background(token("surface.active"))
+            .background(token("surface.canvas").with_alpha(0.0))
             .foreground(token("accent.default"))
             .border(no_border())
-            .radius(Radius::Uniform(999.0))
+            .radius(Radius::Uniform(0.0))
             .with_width(Dimension::Percent(100.0))
-            .with_height(px(8.0))
+            .with_height(px(35.0))
             .padding(all_edges(0.0))
-            .overflow(Overflow::Hidden),
+            .overflow(Overflow::Visible),
         Skeleton => NodeStyle::new()
             .background(token("surface.subtle"))
             .border(no_border())
@@ -1111,15 +1199,19 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .padding(all_edges(0.0)),
         Avatar => NodeStyle::new()
             .background(token("surface.subtle"))
-            .foreground(token("text.muted"))
-            .border(no_border())
+            .foreground(token("text.primary"))
+            .border(border("border.default"))
             .radius(Radius::Uniform(999.0))
-            .with_width(px(32.0))
-            .with_height(px(32.0))
+            .with_width(px(34.0))
+            .with_height(px(34.0))
             .padding(all_edges(0.0))
             .overflow(Overflow::Hidden)
-            .text(body_text("xs", 500, 1.2)),
-        Badge | Tag => badge_style(),
+            .text(TextStyle {
+                letter_spacing: Some(0.23),
+                ..mono_text_px(11.5, 500, 1.4)
+            }),
+        Badge => badge_style(),
+        Tag => tag_style(),
         Chip => chip_style(),
         Card => card_style(),
         List => NodeStyle::new()
@@ -1191,38 +1283,33 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .align(Align::Center)
             .text(body_text("sm", 400, 1.4)),
         TabList => NodeStyle::new()
-            .background(token("surface.subtle"))
-            .foreground(token("text.muted"))
-            .border(no_border())
-            .radius(radius_tok("lg"))
-            .padding(all_edges(4.0))
+            .background(token("surface.canvas").with_alpha(0.0))
+            .foreground(token("text.secondary"))
+            .border(bottom_border("border.default"))
+            .radius(Radius::Uniform(0.0))
+            .padding(all_edges(0.0))
             .gap(px(4.0))
-            .text(body_text("sm", 500, 1.4)),
+            .text(body_text_px(14.0, 500, 1.5)),
         Tab => NodeStyle::new()
-            .background(token("accent.default").with_alpha(0.0))
+            .background(token("surface.canvas").with_alpha(0.0))
             .foreground(token("text.secondary"))
             .border(no_border())
             .radius(radius_tok("md"))
-            .padding(edges(12.0, 6.0))
+            .padding(edges(12.0, 0.0))
             .gap(px(6.0))
-            .with_height(px(32.0))
+            .with_height(px(36.0))
             .justify(Justify::Center)
             .align(Align::Center)
             .cursor(Cursor::Pointer)
-            .text(body_text("sm", 500, 1.4))
+            .text(body_text_px(14.0, 500, 1.5))
             .state(
                 StyleState::Hover,
-                NodeStyle::new()
-                    .background(token("surface.hover"))
-                    .foreground(token("text.primary")),
+                NodeStyle::new().foreground(token("text.primary")),
             )
             .state(StyleState::Focused, focus_style())
             .state(
                 StyleState::Selected,
-                NodeStyle::new()
-                    .background(token("surface.raised"))
-                    .foreground(token("text.primary"))
-                    .shadow(ShadowRef::Elevation(1)),
+                NodeStyle::new().foreground(token("text.primary")),
             )
             .state(StyleState::Disabled, disabled_style()),
         TabPanel => NodeStyle::new()
@@ -1334,6 +1421,7 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .border(bottom_border("border.default"))
             .padding(edges(12.0, 12.0))
             .gap(px(8.0))
+            .with_width(Dimension::Percent(100.0))
             .cursor(Cursor::Pointer)
             .text(body_text("base", 500, 1.4))
             .state(
@@ -1577,6 +1665,24 @@ pub fn role_default_style(role: trel_core::Role) -> NodeStyle {
 pub fn variant_style(role: trel_core::Role, variant: &str) -> NodeStyle {
     use trel_core::Role::*;
     let variant = variant.to_ascii_lowercase();
+    if role == IconButton && matches!(variant.as_str(), "default" | "primary") {
+        return NodeStyle::new()
+            .background(token("accent.default"))
+            .foreground(token("accent.ink"))
+            .border(transparent_border())
+            .state(
+                StyleState::Hover,
+                NodeStyle::new().background(token("accent.hover")),
+            )
+            .state(
+                StyleState::Pressed,
+                NodeStyle::new()
+                    .background(token("accent.hover"))
+                    .opacity(0.9),
+            )
+            .state(StyleState::Focused, focus_style())
+            .state(StyleState::Disabled, disabled_style());
+    }
     match role {
         Button | IconButton => match variant.as_str() {
             "default" | "primary" | "" => NodeStyle::new(),

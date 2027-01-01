@@ -164,6 +164,16 @@ The first-round adversarial review findings are addressed in code/tests:
   Stepper), and the 4 placeholder roles are `Map`, `WebView`, `Video`, `Canvas`.
   `Canvas` paints a deterministic demo grid/path; arbitrary host draw callbacks
   are not wired into `SceneBuilder`.
+- **HTML baseline alignment**: core role defaults and scene anatomy follow the
+  shadcn HTML baseline where practical: 15px/600 headings, 13.5px secondary body
+  text, uppercase mono `Status` with leading mark, label/value + 6px-track
+  `Progress`, underline tabs, outlined default `IconButton`, compact badges and
+  34px bordered avatars, card titles, two-line `ListItem` descriptions, and
+  selected/unselected navigation items. Collapsed `ExpansionTile`/`TreeView`
+  rows hide descendant layout/paint; complex `List` content (for example chat
+  messages) stays in normal flow instead of fixed-row virtualization.
+  Remaining visual differences are mostly HTML wrapper labels/hints for form
+  fields, CSS-only effects, and component-specific rich recipes.
 - **Media limits**: `Image` loads only local relative raster images when
   `SceneOptions.allow_local_images` + `asset_root` are explicitly configured;
   remote URLs, `data:` sources and traversal/unsafe paths fall back to the

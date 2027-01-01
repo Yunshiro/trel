@@ -371,14 +371,15 @@ fn core_layout_contract_matches_html_css() {
     approx(switch_box.rect.width, 36.0, "switch width");
     approx(switch_box.rect.height, 20.0, "switch height");
 
-    // Progress fills the parent content width with the 8px theme bar height.
+    // Progress fills the parent content width; the 35px field includes the
+    // label/value row plus the 6px track.
     let progress = &layout.boxes["progress"];
     approx(
         progress.rect.width,
         stack.content_rect.width,
         "progress width",
     );
-    approx(progress.rect.height, 8.0, "progress height");
+    approx(progress.rect.height, 35.0, "progress height");
 
     // Compare the compiled theme dimensions directly too so this stays tied
     // to the token layer rather than only hard-coded numbers.

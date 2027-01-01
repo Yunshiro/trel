@@ -24,7 +24,7 @@ use trel_core::{
 use trel_theme::{size_style, variant_style, CompiledStyle, ResolvedDimension};
 
 use crate::overlay;
-use crate::text::{TextEngine, TextStyleSpec};
+use crate::text::{TextEngine, TextMetrics, TextStyleSpec};
 use crate::theme::WgpuTheme;
 use crate::tree::{flatten_tree, hash_str, Fnv, TreeReconciler, TreeSnapshot, TreeStats};
 use crate::types::{Point, Rect, Size};
@@ -79,6 +79,29 @@ struct TaffyEntry {
 struct LeafMeasure {
     text: String,
     style: TextStyleSpec,
+    description: Option<(String, TextStyleSpec)>,
+    leading_inset: f32,
+}
+
+impl LeafMeasure {
+    fn measure(&self, text_engine: &mut TextEngine, max_width: Option<f32>) -> TextMetrics {
+        let available = max_width.map(|width| (width - self.leading_inset).max(0.0));
+        let title = text_engine.measure(&self.text, &self.style, available);
+        let mut width = title.width + self.leading_inset;
+        let mut height = title.height;
+        let mut line_count = title.line_count;
+        if let Some((description, style)) = self.description.as_ref() {
+            let desc = text_engine.measure(description, style, available);
+            width = width.max(desc.width + self.leading_inset);
+            height += 2.0 + desc.height;
+            line_count += desc.line_count;
+        }
+        TextMetrics {
+            width,
+            height,
+            line_count,
+        }
+    }
 }
 
 /// Taffy-backed layout engine with incremental node reuse and result caching.
@@ -194,6 +217,7 @@ impl LayoutEngine {
         scroll_offsets: &HashMap<String, Point>,
     ) -> LayoutResult {
         let snapshots = flatten_tree(tree);
+        let collapsed_hidden = collapsed_expansion_descendants(tree);
         let mut new_keys = HashSet::with_capacity(snapshots.len());
         for snapshot in &snapshots {
             new_keys.insert(snapshot.key.clone());
@@ -271,6 +295,9 @@ impl LayoutEngine {
             let parent_role = snapshot.parent.map(|parent| snapshots[parent].node.role);
             let mut taffy_style =
                 build_node_style(node, &compiled, theme, index == 0, parent_role, viewport);
+            if collapsed_hidden.contains(&node.id) {
+                taffy_style.display = Display::None;
+            }
             if let Some(metrics) = virtual_metrics_by_key.get(&snapshot.key) {
                 let explicit_height = compiled.height.is_some() || box_spec(node).height.is_some();
                 let flex_fills =
@@ -317,9 +344,32 @@ impl LayoutEngine {
             } else {
                 display_text(node).filter(|text| !text.is_empty())
             };
-            let leaf_measure = leaf_text.as_ref().map(|text| LeafMeasure {
-                text: text.clone(),
-                style: TextStyleSpec::from_compiled(&compiled, theme),
+            let leaf_measure = leaf_text.as_ref().map(|text| {
+                let style = TextStyleSpec::from_compiled(&compiled, theme);
+                let description = if node.role == Role::ListItem {
+                    node.description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|description| !description.is_empty())
+                        .map(|description| {
+                            let mut desc_style = style.clone();
+                            desc_style.size = 12.5;
+                            desc_style.weight = 400;
+                            desc_style.line_height = 1.4;
+                            desc_style.letter_spacing = 0.0;
+                            desc_style.color =
+                                theme.token_color_or("--text-secondary", theme.muted_foreground());
+                            (description.to_string(), desc_style)
+                        })
+                } else {
+                    None
+                };
+                LeafMeasure {
+                    text: text.clone(),
+                    style,
+                    description,
+                    leading_inset: if node.role == Role::Status { 14.0 } else { 0.0 },
+                }
             });
             let signature = layout_signature(&taffy_style, leaf_text.as_deref(), &compiled);
 
@@ -428,8 +478,6 @@ impl LayoutEngine {
             available,
             |inputs, node_id, _context, style| {
                 if let Some(leaf) = leaf_measures.get(&node_id) {
-                    let leaf_text = &leaf.text;
-                    let leaf_style = &leaf.style;
                     compute_leaf_layout(
                         inputs,
                         style,
@@ -441,7 +489,7 @@ impl LayoutEngine {
                                 .or_else(|| space.width.into_option())
                                 .filter(|width| width.is_finite())
                                 .map(|width| width.max(0.0));
-                            let metrics = text.measure(leaf_text, leaf_style, max_width);
+                            let metrics = leaf.measure(text, max_width);
                             TaffySize {
                                 width: metrics.width,
                                 height: metrics.height,
@@ -786,25 +834,51 @@ fn rich_text_content_height(
     y
 }
 
+/// Returns the ids of descendants hidden by a collapsed `ExpansionTile`.
+pub(crate) fn collapsed_expansion_descendants(tree: &SemanticTree) -> HashSet<String> {
+    fn walk(node: &Node, hidden: bool, out: &mut HashSet<String>) {
+        if hidden {
+            out.insert(node.id.clone());
+        }
+        let child_hidden = hidden
+            || (node.role == Role::ExpansionTile && node.state.expanded != Some(true))
+            || (node.role == Role::ListItem && node.state.expanded == Some(false));
+        for child in &node.children {
+            walk(child, child_hidden, out);
+        }
+    }
+    let mut out = HashSet::new();
+    walk(&tree.root, false, &mut out);
+    out
+}
+
 fn is_virtual_node(node: &Node) -> bool {
     if !matches!(node.role, Role::List | Role::Table | Role::TreeView) {
         return false;
     }
-    if node.children.len() > 32 {
-        return true;
-    }
     let props = node.compile_props();
-    if props.has_flag("virtual") || props.get("item-h").is_some() {
+    let explicit_item_height = props.get("item-h").is_some()
+        || node.description.as_deref().is_some_and(|description| {
+            description
+                .split_whitespace()
+                .any(|token| token == "item-h" || token.starts_with("item-h="))
+        });
+    if explicit_item_height || node.children.len() > 32 {
         return true;
     }
-    node.description.as_deref().is_some_and(|description| {
-        description.split_whitespace().any(|token| {
-            token == "virtual"
-                || token == "item-h"
-                || token.starts_with("item-h=")
-                || token.starts_with("virtual=")
-        })
-    })
+    let marked_virtual = props.has_flag("virtual")
+        || node.description.as_deref().is_some_and(|description| {
+            description
+                .split_whitespace()
+                .any(|token| token == "virtual" || token.starts_with("virtual="))
+        });
+    // Fixed-row virtualization positions children by index * item height.
+    // Only apply it to uniform leaf rows when no explicit item height is
+    // given; complex scroll content (for example chat messages with varying
+    // heights) must stay in normal flow and use the scroll container instead.
+    marked_virtual
+        && !node.children.is_empty()
+        && node.children.iter().all(|child| child.children.is_empty())
 }
 
 fn virtual_viewport_height(
@@ -1511,8 +1585,7 @@ fn build_node_style(
 
     apply_compiled_style(&mut style, compiled, role, horizontal_scroll);
 
-    if role == Role::ExpansionTile && !node.children.is_empty() {
-        // Reserve header space for the painted title above the expanded body.
+    if role == Role::ExpansionTile {
         let base = compiled
             .padding
             .as_ref()
@@ -1522,7 +1595,38 @@ fn build_node_style(
                 ResolvedDimension::Percent(_) => 0.0,
             })
             .unwrap_or(8.0);
-        style.padding.top = LengthPercentage::length(base + 24.0);
+        let bottom = compiled
+            .padding
+            .as_ref()
+            .and_then(|padding| padding.bottom)
+            .map(|dim| match dim {
+                ResolvedDimension::Px(value) => value.max(0.0),
+                ResolvedDimension::Percent(_) => 0.0,
+            })
+            .unwrap_or(8.0);
+        // The painted header occupies a fixed 22px row inside the padding, so
+        // keep at least header + vertical padding even when collapsed or when
+        // the body children are hidden.
+        style.min_size.height = LengthPercentageAuto::length(base + 22.0 + bottom);
+        if !node.children.is_empty() && node.state.expanded == Some(true) {
+            // Reserve header space for the painted title above the expanded body.
+            style.padding.top = LengthPercentage::length(base + 24.0);
+        }
+    }
+
+    if role == Role::ListItem && !node.children.is_empty() {
+        // Tree rows draw their own label in a reserved header row and flow
+        // nested rows beneath it.
+        let base = compiled
+            .padding
+            .as_ref()
+            .and_then(|padding| padding.top)
+            .map(|dim| match dim {
+                ResolvedDimension::Px(value) => value.max(0.0),
+                ResolvedDimension::Percent(_) => 0.0,
+            })
+            .unwrap_or(8.0);
+        style.padding.top = LengthPercentage::length(base + 22.0);
     }
 
     if role == Role::IconButton {
@@ -3194,7 +3298,7 @@ mod tests {
         approx(slider.rect.height, 6.0);
         let progress = &result.boxes["progress"];
         approx(progress.rect.width, 400.0);
-        approx(progress.rect.height, 8.0);
+        approx(progress.rect.height, 35.0);
         let spinner = &result.boxes["spinner"];
         approx(spinner.rect.width, 16.0);
         approx(spinner.rect.height, 16.0);
@@ -3456,6 +3560,53 @@ mod tests {
         let bar = result.boxes["bar"].rect;
         approx(bar.width, 400.0);
         approx(bar.height, 8.0);
+    }
+
+    #[test]
+    fn complex_virtual_lists_flow_instead_of_fixed_row_virtualization() {
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let message = |id: &str, body: &str| {
+            Node::new(id, Role::Stack, "").child(Node::new(format!("{id}/text"), Role::Text, body))
+        };
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App").child(
+                Node::new("messages", Role::List, "Messages")
+                    .description("virtual max-h=600")
+                    .children(vec![
+                        message("m1", "First message body"),
+                        message("m2", "Second message body"),
+                    ]),
+            ),
+        );
+        let mut engine = LayoutEngine::new();
+        let layout = engine.layout(&tree, &theme, &mut text, Size::new(400.0, 800.0));
+        assert!(!layout.virtual_metrics.contains_key("messages"));
+        let first = layout.boxes["m1"].rect;
+        let second = layout.boxes["m2"].rect;
+        assert!(
+            second.y >= first.y + first.height,
+            "complex messages should not overlap: {first:?} vs {second:?}"
+        );
+    }
+
+    #[test]
+    fn collapsed_expansion_tile_keeps_header_height_and_hides_body_space() {
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let collapsed = Node::new("tile", Role::ExpansionTile, "Advanced settings")
+            .description("Optional configuration")
+            .child(Node::new("tile/body", Role::Text, "Hidden body"));
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(collapsed));
+        let mut engine = LayoutEngine::new();
+        let layout = engine.layout(&tree, &theme, &mut text, Size::new(300.0, 200.0));
+        let tile = layout.boxes["tile"].rect;
+        assert!(tile.height >= 44.0, "collapsed tile height {}", tile.height);
+        let body = layout.boxes["tile/body"].rect;
+        assert!(
+            body.height <= 0.5,
+            "collapsed body should occupy no layout space: {body:?}"
+        );
     }
 
     #[test]
