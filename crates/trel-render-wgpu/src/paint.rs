@@ -358,12 +358,14 @@ struct TextIn {
     @location(0) pos: vec2<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) opacity: f32,
+    @location(3) clip: vec4<f32>,
 };
 
 struct TextOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) opacity: f32,
+    @location(2) @interpolate(flat) clip: vec4<f32>,
 };
 
 @vertex
@@ -372,6 +374,7 @@ fn vs_main(in: TextIn) -> TextOut {
     out.pos = vec4<f32>(in.pos, 0.0, 1.0);
     out.uv = in.uv;
     out.opacity = in.opacity;
+    out.clip = in.clip;
     return out;
 }
 
@@ -380,6 +383,9 @@ fn vs_main(in: TextIn) -> TextOut {
 
 @fragment
 fn fs_main(in: TextOut) -> @location(0) vec4<f32> {
+    if (in.pos.x < in.clip.x || in.pos.y < in.clip.y || in.pos.x >= in.clip.z || in.pos.y >= in.clip.w) {
+        discard;
+    }
     let c = textureSample(tex, samp, in.uv);
     let a = c.a * clamp(in.opacity, 0.0, 1.0);
     return vec4<f32>(c.rgb * a, a);
@@ -446,10 +452,16 @@ struct TextVertex {
     pos: [f32; 2],
     uv: [f32; 2],
     opacity: f32,
+    /// Clip rectangle in physical pixels `[x0, y0, x1, y1]`.
+    clip: [f32; 4],
 }
 
-const TEXT_ATTRS: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32];
+const TEXT_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    0 => Float32x2,
+    1 => Float32x2,
+    2 => Float32,
+    3 => Float32x4
+];
 
 struct Pipelines {
     rect: wgpu::RenderPipeline,
@@ -462,13 +474,59 @@ struct SurfaceState {
     pipelines: Pipelines,
 }
 
-const TEXTURE_CACHE_MAX_ENTRIES: usize = 512;
-const TEXTURE_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const TEXTURE_ATLAS_SIZE: u32 = 2048;
+const TEXTURE_ATLAS_MAX_ENTRIES: usize = 4096;
 const PATH_RASTER_CACHE_MAX_ENTRIES: usize = 128;
 const PATH_RASTER_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const PATH_TEXTURE_KEY_VERSION: u8 = 2;
 
-struct CachedTexture {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AtlasSlot {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl AtlasSlot {
+    fn uv(self, size: u32) -> [f32; 4] {
+        let s = size as f32;
+        [
+            self.x as f32 / s,
+            self.y as f32 / s,
+            (self.x + self.width) as f32 / s,
+            (self.y + self.height) as f32 / s,
+        ]
+    }
+}
+
+struct AtlasEntry {
+    slot: AtlasSlot,
+    last_frame: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextureRef {
+    Atlas(AtlasSlot),
+    Standalone(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextureBinding {
+    Atlas,
+    Standalone(usize),
+}
+
+impl TextureRef {
+    fn binding(self) -> TextureBinding {
+        match self {
+            TextureRef::Atlas(_) => TextureBinding::Atlas,
+            TextureRef::Standalone(index) => TextureBinding::Standalone(index),
+        }
+    }
+}
+
+struct StandaloneTexture {
     _texture: wgpu::Texture,
     _view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
@@ -476,95 +534,343 @@ struct CachedTexture {
     last_frame: u64,
 }
 
-/// Process-local LRU-ish (frame-clock) cache of uploaded GPU textures and
-/// their bind groups, keyed by content hash. Entries touched in the current
-/// frame are never evicted mid-frame so prepared draws always remain valid.
+const STANDALONE_MAX_ENTRIES: usize = 256;
+const STANDALONE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Persistent single-texture atlas for text/images/path rasters plus a
+/// bounded standalone texture cache for ``textures larger than the atlas.
+///
+/// Small textured quads share one bind group and one GPU vertex buffer per
+/// frame, allowing consecutive text/icon draws to be merged into a single draw
+/// call. Oversized images fall back to individually cached textures without
+/// dropping them from the frame.
 struct TextureCache {
-    entries: Vec<Option<CachedTexture>>,
-    free_slots: Vec<usize>,
-    map: HashMap<u64, usize>,
-    order: VecDeque<u64>,
-    bytes: u64,
+    size: u32,
+    _texture: wgpu::Texture,
+    _view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    entries: HashMap<u64, AtlasEntry>,
+    cursor_x: u32,
+    cursor_y: u32,
+    row_height: u32,
     frame: u64,
+    needs_reset: bool,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    sampler: wgpu::Sampler,
+    text_layout: wgpu::BindGroupLayout,
+    standalone: Vec<Option<StandaloneTexture>>,
+    standalone_free: Vec<usize>,
+    standalone_map: HashMap<u64, usize>,
+    standalone_order: VecDeque<u64>,
+    standalone_bytes: u64,
 }
 
 impl TextureCache {
-    fn new() -> Self {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sampler: &wgpu::Sampler,
+        layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("trel-texture-atlas"),
+            size: wgpu::Extent3d {
+                width: TEXTURE_ATLAS_SIZE,
+                height: TEXTURE_ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&texture_view_descriptor());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("trel-texture-atlas-bind-group"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
         Self {
-            entries: Vec::new(),
-            free_slots: Vec::new(),
-            map: HashMap::new(),
-            order: VecDeque::new(),
-            bytes: 0,
+            size: TEXTURE_ATLAS_SIZE,
+            _texture: texture,
+            _view: view,
+            bind_group,
+            entries: HashMap::new(),
+            cursor_x: 0,
+            cursor_y: 0,
+            row_height: 0,
             frame: 0,
+            needs_reset: false,
+            device: device.clone(),
+            queue: queue.clone(),
+            sampler: sampler.clone(),
+            text_layout: layout.clone(),
+            standalone: Vec::new(),
+            standalone_free: Vec::new(),
+            standalone_map: HashMap::new(),
+            standalone_order: VecDeque::new(),
+            standalone_bytes: 0,
         }
     }
 
     fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
-        self.evict_for(0);
+        if self.needs_reset
+            || self.entries.len() >= TEXTURE_ATLAS_MAX_ENTRIES
+            || self.cursor_y > self.size.saturating_mul(7) / 8
+        {
+            self.reset();
+        }
     }
 
-    fn lookup(&mut self, key: u64) -> Option<usize> {
-        let slot = *self.map.get(&key)?;
-        let entry = self.entries.get_mut(slot)?.as_mut()?;
-        entry.last_frame = self.frame;
-        if let Some(position) = self.order.iter().position(|ordered| *ordered == key) {
-            self.order.remove(position);
+    fn reset(&mut self) {
+        self.entries.clear();
+        self.cursor_x = 0;
+        self.cursor_y = 0;
+        self.row_height = 0;
+        self.needs_reset = false;
+    }
+
+    fn lookup(&mut self, key: u64) -> Option<TextureRef> {
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_frame = self.frame;
+            return Some(TextureRef::Atlas(entry.slot));
         }
-        self.order.push_back(key);
+        let slot = *self.standalone_map.get(&key)?;
+        let entry = self.standalone.get_mut(slot)?.as_mut()?;
+        entry.last_frame = self.frame;
+        if let Some(position) = self
+            .standalone_order
+            .iter()
+            .position(|ordered| *ordered == key)
+        {
+            self.standalone_order.remove(position);
+        }
+        self.standalone_order.push_back(key);
+        Some(TextureRef::Standalone(slot))
+    }
+
+    fn insert(&mut self, key: u64, width: u32, height: u32, pixels: &[u8]) -> Option<TextureRef> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if pixels.len() < expected {
+            return None;
+        }
+        if let Some(slot) = self.insert_atlas(key, width, height, &pixels[..expected]) {
+            return Some(TextureRef::Atlas(slot));
+        }
+        self.insert_standalone(key, width, height, &pixels[..expected])
+            .map(TextureRef::Standalone)
+    }
+
+    fn insert_atlas(
+        &mut self,
+        key: u64,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Option<AtlasSlot> {
+        if width > self.size || height > self.size {
+            return None;
+        }
+        if self.cursor_x.saturating_add(width) > self.size {
+            self.cursor_x = 0;
+            self.cursor_y = self.cursor_y.saturating_add(self.row_height + 1);
+            self.row_height = 0;
+        }
+        if self.cursor_y.saturating_add(height) > self.size {
+            self.needs_reset = true;
+            return None;
+        }
+        let slot = AtlasSlot {
+            x: self.cursor_x,
+            y: self.cursor_y,
+            width,
+            height,
+        };
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self._texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: slot.x,
+                    y: slot.y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.cursor_x = self.cursor_x.saturating_add(width + 1);
+        self.row_height = self.row_height.max(height);
+        self.entries.insert(
+            key,
+            AtlasEntry {
+                slot,
+                last_frame: self.frame,
+            },
+        );
         Some(slot)
     }
 
-    fn insert(&mut self, key: u64, mut entry: CachedTexture) -> usize {
-        entry.last_frame = self.frame;
-        let bytes = entry.bytes;
-        self.evict_for(bytes);
-        let slot = if let Some(slot) = self.free_slots.pop() {
-            self.entries[slot] = Some(entry);
+    fn insert_standalone(
+        &mut self,
+        key: u64,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Option<usize> {
+        let max_dimension = self.device.limits().max_texture_dimension_2d;
+        if width > max_dimension || height > max_dimension {
+            return None;
+        }
+        let bytes = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)? as u64;
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("trel-standalone-texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&texture_view_descriptor());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("trel-standalone-bind-group"),
+            layout: &self.text_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.evict_standalone(bytes);
+        let entry = StandaloneTexture {
+            _texture: texture,
+            _view: view,
+            bind_group,
+            bytes,
+            last_frame: self.frame,
+        };
+        let slot = if let Some(slot) = self.standalone_free.pop() {
+            self.standalone[slot] = Some(entry);
             slot
         } else {
-            let slot = self.entries.len();
-            self.entries.push(Some(entry));
+            let slot = self.standalone.len();
+            self.standalone.push(Some(entry));
             slot
         };
-        self.map.insert(key, slot);
-        self.order.push_back(key);
-        self.bytes = self.bytes.saturating_add(bytes);
-        slot
+        self.standalone_map.insert(key, slot);
+        self.standalone_order.push_back(key);
+        self.standalone_bytes = self.standalone_bytes.saturating_add(bytes);
+        Some(slot)
     }
 
-    fn evict_for(&mut self, extra_bytes: u64) {
-        while self.map.len() >= TEXTURE_CACHE_MAX_ENTRIES
-            || self.bytes.saturating_add(extra_bytes) > TEXTURE_CACHE_MAX_BYTES
+    fn evict_standalone(&mut self, extra_bytes: u64) {
+        while self.standalone_map.len() >= STANDALONE_MAX_ENTRIES
+            || self.standalone_bytes.saturating_add(extra_bytes) > STANDALONE_MAX_BYTES
         {
-            let candidate = self.order.iter().position(|key| {
-                self.map
+            let candidate = self.standalone_order.iter().position(|key| {
+                self.standalone_map
                     .get(key)
-                    .and_then(|slot| self.entries.get(*slot))
+                    .and_then(|slot| self.standalone.get(*slot))
                     .and_then(|entry| entry.as_ref())
                     .is_some_and(|entry| entry.last_frame < self.frame)
             });
             let Some(position) = candidate else {
                 break;
             };
-            let Some(key) = self.order.remove(position) else {
+            let Some(key) = self.standalone_order.remove(position) else {
                 break;
             };
-            if let Some(slot) = self.map.remove(&key) {
-                if let Some(old) = self.entries.get_mut(slot).and_then(Option::take) {
-                    self.bytes = self.bytes.saturating_sub(old.bytes);
-                    self.free_slots.push(slot);
+            if let Some(slot) = self.standalone_map.remove(&key) {
+                if let Some(old) = self.standalone.get_mut(slot).and_then(Option::take) {
+                    self.standalone_bytes = self.standalone_bytes.saturating_sub(old.bytes);
+                    self.standalone_free.push(slot);
                 }
             }
         }
     }
 
-    fn bind_group(&self, index: usize) -> Option<&wgpu::BindGroup> {
-        self.entries
+    fn max_texture_dimension(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    fn atlas_bind_group(&self) -> &wgpu::BindGroup {
+        &self.bind_group
+    }
+
+    fn standalone_bind_group(&self, index: usize) -> Option<&wgpu::BindGroup> {
+        self.standalone
             .get(index)?
             .as_ref()
             .map(|entry| &entry.bind_group)
+    }
+
+    fn uv(&self, texture: TextureRef) -> [f32; 4] {
+        match texture {
+            TextureRef::Atlas(slot) => slot.uv(self.size),
+            TextureRef::Standalone(_) => [0.0, 0.0, 1.0, 1.0],
+        }
     }
 }
 
@@ -642,8 +948,6 @@ impl PathRasterCache {
 pub struct WgpuRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    sampler: wgpu::Sampler,
-    text_layout: wgpu::BindGroupLayout,
     headless_pipelines: Pipelines,
     surface: Option<SurfaceState>,
     width: u32,
@@ -739,12 +1043,11 @@ impl WgpuRenderer {
             create_pipelines(&device, wgpu::TextureFormat::Rgba8UnormSrgb, &text_layout);
         let surface_pipelines = create_pipelines(&device, format, &text_layout);
         surface.configure(&device, &config);
+        let texture_cache = TextureCache::new(&device, &queue, &sampler, &text_layout);
 
         Ok(Self {
             device,
             queue,
-            sampler,
-            text_layout,
             headless_pipelines,
             surface: Some(SurfaceState {
                 surface,
@@ -753,7 +1056,7 @@ impl WgpuRenderer {
             }),
             width,
             height,
-            texture_cache: TextureCache::new(),
+            texture_cache,
             path_rasters: PathRasterCache::new(),
             paint_stats: PaintStats::default(),
         })
@@ -770,16 +1073,15 @@ impl WgpuRenderer {
         let text_layout = create_text_layout(&device);
         let headless_pipelines =
             create_pipelines(&device, wgpu::TextureFormat::Rgba8UnormSrgb, &text_layout);
+        let texture_cache = TextureCache::new(&device, &queue, &sampler, &text_layout);
         Ok(Self {
             device,
             queue,
-            sampler,
-            text_layout,
             headless_pipelines,
             surface,
             width,
             height,
-            texture_cache: TextureCache::new(),
+            texture_cache,
             path_rasters: PathRasterCache::new(),
             paint_stats: PaintStats::default(),
         })
@@ -848,8 +1150,6 @@ impl WgpuRenderer {
         let image = render_scene_into(
             &self.device,
             &self.queue,
-            &self.sampler,
-            &self.text_layout,
             &self.headless_pipelines,
             &target,
             &view,
@@ -935,8 +1235,6 @@ impl WgpuRenderer {
         render_scene_into(
             &self.device,
             &self.queue,
-            &self.sampler,
-            &self.text_layout,
             &surface_state.pipelines,
             &frame.texture,
             &view,
@@ -1225,28 +1523,53 @@ struct CopyTarget {
 }
 
 enum DrawStep {
-    Rects { start: u32, count: u32 },
-    Textured(usize),
+    Rects {
+        start: u32,
+        count: u32,
+    },
+    Textured {
+        binding: TextureBinding,
+        start: u32,
+        count: u32,
+    },
 }
 
 struct PreparedQuad {
-    texture_index: usize,
+    binding: TextureBinding,
     vertices: [TextVertex; 6],
-    scissor: [u32; 4],
 }
 
-struct DrawQuad {
-    texture_index: usize,
-    vertex_start: u32,
-    scissor: [u32; 4],
+fn push_prepared_quad(
+    steps: &mut Vec<DrawStep>,
+    quad_vertices: &mut Vec<TextVertex>,
+    binding: TextureBinding,
+    vertices: [TextVertex; 6],
+) {
+    let vertex_start = quad_vertices.len() as u32;
+    let vertex_count = vertices.len() as u32;
+    quad_vertices.extend_from_slice(&vertices);
+    if let Some(DrawStep::Textured {
+        binding: last_binding,
+        start,
+        count,
+    }) = steps.last_mut()
+    {
+        if *last_binding == binding && *start + *count == vertex_start {
+            *count += vertex_count;
+            return;
+        }
+    }
+    steps.push(DrawStep::Textured {
+        binding,
+        start: vertex_start,
+        count: vertex_count,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_scene_into(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    sampler: &wgpu::Sampler,
-    text_layout: &wgpu::BindGroupLayout,
     pipelines: &Pipelines,
     target_texture: &wgpu::Texture,
     target_view: &wgpu::TextureView,
@@ -1269,14 +1592,12 @@ fn render_scene_into(
 
     let mut rect_instances: Vec<RectInstance> = Vec::new();
     let mut steps: Vec<DrawStep> = Vec::new();
-    let mut prepared_quads: Vec<DrawQuad> = Vec::new();
     let mut quad_vertices: Vec<TextVertex> = Vec::new();
 
     // Stable sort by z-index: scene builders already emit sorted commands, and
     // sorting here makes hand-built scenes honor z-order too.
     let mut ordered: Vec<&SceneCommand> = scene.commands.iter().collect();
     ordered.sort_by_key(|command| command.z_index());
-
     for command in ordered {
         match command {
             SceneCommand::Rect(cmd) => {
@@ -1291,61 +1612,30 @@ fn render_scene_into(
             }
             SceneCommand::Text(cmd) => {
                 if let Some(prepared) = prepare_text(
-                    device,
-                    queue,
-                    sampler,
-                    text_layout,
-                    cmd,
-                    scene,
-                    text,
-                    scale,
-                    target_w_f,
-                    target_h_f,
-                    cache,
-                    stats,
+                    cmd, scene, text, scale, target_w_f, target_h_f, cache, stats,
                 ) {
-                    let index = prepared_quads.len();
-                    let vertex_start = quad_vertices.len() as u32;
-                    quad_vertices.extend_from_slice(&prepared.vertices);
-                    prepared_quads.push(DrawQuad {
-                        texture_index: prepared.texture_index,
-                        vertex_start,
-                        scissor: prepared.scissor,
-                    });
-                    steps.push(DrawStep::Textured(index));
+                    push_prepared_quad(
+                        &mut steps,
+                        &mut quad_vertices,
+                        prepared.binding,
+                        prepared.vertices,
+                    );
                 }
             }
             SceneCommand::Image(cmd) => {
-                if let Some(prepared) = prepare_image(
-                    device,
-                    queue,
-                    sampler,
-                    text_layout,
-                    cmd,
-                    scene,
-                    scale,
-                    target_w_f,
-                    target_h_f,
-                    cache,
-                    stats,
-                ) {
-                    let index = prepared_quads.len();
-                    let vertex_start = quad_vertices.len() as u32;
-                    quad_vertices.extend_from_slice(&prepared.vertices);
-                    prepared_quads.push(DrawQuad {
-                        texture_index: prepared.texture_index,
-                        vertex_start,
-                        scissor: prepared.scissor,
-                    });
-                    steps.push(DrawStep::Textured(index));
+                if let Some(prepared) =
+                    prepare_image(cmd, scene, scale, target_w_f, target_h_f, cache, stats)
+                {
+                    push_prepared_quad(
+                        &mut steps,
+                        &mut quad_vertices,
+                        prepared.binding,
+                        prepared.vertices,
+                    );
                 }
             }
             SceneCommand::Path(cmd) => {
                 if let Some(prepared) = prepare_path(
-                    device,
-                    queue,
-                    sampler,
-                    text_layout,
                     cmd,
                     scene,
                     scale,
@@ -1355,15 +1645,12 @@ fn render_scene_into(
                     path_rasters,
                     stats,
                 ) {
-                    let index = prepared_quads.len();
-                    let vertex_start = quad_vertices.len() as u32;
-                    quad_vertices.extend_from_slice(&prepared.vertices);
-                    prepared_quads.push(DrawQuad {
-                        texture_index: prepared.texture_index,
-                        vertex_start,
-                        scissor: prepared.scissor,
-                    });
-                    steps.push(DrawStep::Textured(index));
+                    push_prepared_quad(
+                        &mut steps,
+                        &mut quad_vertices,
+                        prepared.binding,
+                        prepared.vertices,
+                    );
                 }
             }
         }
@@ -1444,33 +1731,38 @@ fn render_scene_into(
             multiview_mask: None,
         });
 
+        pass.set_scissor_rect(0, 0, target_w, target_h);
         for step in &steps {
             match step {
                 DrawStep::Rects { start, count } => {
                     let Some(buffer) = rect_buffer.as_ref() else {
                         continue;
                     };
-                    pass.set_scissor_rect(0, 0, target_w, target_h);
                     pass.set_pipeline(&pipelines.rect);
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..6, *start..*start + *count);
                 }
-                DrawStep::Textured(index) => {
-                    let Some(prepared) = prepared_quads.get(*index) else {
-                        continue;
-                    };
-                    let Some(bind_group) = cache.bind_group(prepared.texture_index) else {
-                        continue;
-                    };
+                DrawStep::Textured {
+                    binding,
+                    start,
+                    count,
+                } => {
                     let Some(buffer) = quad_buffer.as_ref() else {
                         continue;
                     };
-                    let [sx, sy, sw, sh] = prepared.scissor;
-                    pass.set_scissor_rect(sx, sy, sw, sh);
+                    let bind_group = match binding {
+                        TextureBinding::Atlas => cache.atlas_bind_group(),
+                        TextureBinding::Standalone(index) => {
+                            let Some(bind_group) = cache.standalone_bind_group(*index) else {
+                                continue;
+                            };
+                            bind_group
+                        }
+                    };
                     pass.set_pipeline(&pipelines.text);
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(prepared.vertex_start..prepared.vertex_start + 6, 0..1);
+                    pass.draw(*start..*start + *count, 0..1);
                 }
             }
         }
@@ -1817,6 +2109,10 @@ fn clip_scissor(
     ])
 }
 
+fn scissor_clip([sx, sy, sw, sh]: [u32; 4]) -> [f32; 4] {
+    [sx as f32, sy as f32, (sx + sw) as f32, (sy + sh) as f32]
+}
+
 fn hash_f32(hasher: &mut DefaultHasher, value: f32) {
     value.to_bits().hash(hasher);
 }
@@ -1862,9 +2158,7 @@ fn hash_text_style(hasher: &mut DefaultHasher, style: &TextStyleSpec) {
     hash_color(hasher, style.color);
 }
 
-fn text_texture_key(cmd: &TextCommand, scale: f32) -> u64 {
-    let raster_width = cmd.rect.width + 1.0;
-    let raster_height = cmd.rect.height + 1.0;
+fn text_texture_key(cmd: &TextCommand, raster_width: f32, raster_height: f32, scale: f32) -> u64 {
     let mut hasher = DefaultHasher::new();
     1u8.hash(&mut hasher);
     cmd.text.hash(&mut hasher);
@@ -1940,77 +2234,14 @@ fn path_texture_key(cmd: &PathCommand, scale: f32) -> u64 {
     hasher.finish()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn create_cached_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    sampler: &wgpu::Sampler,
-    layout: &wgpu::BindGroupLayout,
-    label: &'static str,
-    width: u32,
-    height: u32,
-    pixels: &[u8],
-) -> CachedTexture {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    queue.write_texture(
-        texture.as_image_copy(),
-        pixels,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * 4),
-            rows_per_image: Some(height),
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    let view = texture.create_view(&texture_view_descriptor());
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(label),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-    CachedTexture {
-        _texture: texture,
-        _view: view,
-        bind_group,
-        bytes: u64::from(width) * u64::from(height) * 4,
-        last_frame: 0,
-    }
-}
-
 fn quad_vertices(
     rect: Rect,
-    uv_max: [f32; 2],
+    uv_rect: [f32; 4],
     opacity: f32,
     scale: f32,
     target_w: f32,
     target_h: f32,
+    clip: [f32; 4],
 ) -> [TextVertex; 6] {
     let x0 = rect.x * scale;
     let y0 = rect.y * scale;
@@ -2020,47 +2251,49 @@ fn quad_vertices(
     let nx1 = (x1 / target_w) * 2.0 - 1.0;
     let ny0 = 1.0 - (y0 / target_h) * 2.0;
     let ny1 = 1.0 - (y1 / target_h) * 2.0;
-    let [u_max, v_max] = uv_max;
+    let [u0, v0, u1, v1] = uv_rect;
     [
         TextVertex {
             pos: [nx0, ny0],
-            uv: [0.0, 0.0],
+            uv: [u0, v0],
             opacity,
+            clip,
         },
         TextVertex {
             pos: [nx1, ny0],
-            uv: [u_max, 0.0],
+            uv: [u1, v0],
             opacity,
+            clip,
         },
         TextVertex {
             pos: [nx0, ny1],
-            uv: [0.0, v_max],
+            uv: [u0, v1],
             opacity,
+            clip,
         },
         TextVertex {
             pos: [nx0, ny1],
-            uv: [0.0, v_max],
+            uv: [u0, v1],
             opacity,
+            clip,
         },
         TextVertex {
             pos: [nx1, ny0],
-            uv: [u_max, 0.0],
+            uv: [u1, v0],
             opacity,
+            clip,
         },
         TextVertex {
             pos: [nx1, ny1],
-            uv: [u_max, v_max],
+            uv: [u1, v1],
             opacity,
+            clip,
         },
     ]
 }
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_text(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    sampler: &wgpu::Sampler,
-    text_layout: &wgpu::BindGroupLayout,
     cmd: &TextCommand,
     scene: &Scene,
     text: &mut TextEngine,
@@ -2078,28 +2311,32 @@ fn prepare_text(
         return None;
     }
     let scissor = clip_scissor(cmd.clip, cmd.rect, scene, scale, target_w, target_h)?;
-
     // Taffy rounds measured text sizes to whole logical pixels (flooring a
     // 155.14px line to 155px), so rasterizing at exactly the box width would
     // re-wrap the final word. Rasterize one extra logical pixel in each axis
     // and sample only the original rect via the quad UVs below.
     let raster_width = cmd.rect.width + 1.0;
-    let raster_height = cmd.rect.height + 1.0;
-    let key = text_texture_key(cmd, scale);
-    let texture_index = if let Some(index) = cache.lookup(key) {
+    let render_height =
+        if cmd.rect.height > (cmd.style.size * cmd.style.line_height.max(1.0) * 4.0).max(1.0) {
+            let metrics = text.measure(&cmd.text, &cmd.style, Some(raster_width));
+            if metrics.height.is_finite() && metrics.height > 0.0 {
+                cmd.rect.height.min(metrics.height.ceil().max(1.0))
+            } else {
+                cmd.rect.height
+            }
+        } else {
+            cmd.rect.height
+        };
+    let raster_height = render_height + 1.0;
+    let key = text_texture_key(cmd, raster_width, raster_height, scale);
+    let texture = if let Some(texture) = cache.lookup(key) {
         stats.text_cache_hits += 1;
-        index
+        texture
     } else {
         stats.text_cache_misses += 1;
         let image: TextImage =
             text.rasterize(&cmd.text, &cmd.style, raster_width, raster_height, scale);
         if image.width == 0 || image.height == 0 {
-            return None;
-        }
-        let max_texture_dimension = device.limits().max_texture_dimension_2d;
-        if image.width > max_texture_dimension || image.height > max_texture_dimension {
-            // Skip glyph textures the device cannot allocate instead of creating
-            // an invalid texture and panicking in wgpu validation.
             return None;
         }
         let expected = (image.width as usize)
@@ -2108,36 +2345,30 @@ fn prepare_text(
         if image.pixels.len() < expected {
             return None;
         }
-        let entry = create_cached_texture(
-            device,
-            queue,
-            sampler,
-            text_layout,
-            "trel-text-texture",
-            image.width,
-            image.height,
-            &image.pixels[..expected],
-        );
-        cache.insert(key, entry)
+        cache.insert(key, image.width, image.height, &image.pixels[..expected])?
     };
 
-    let u_max = (cmd.rect.width / raster_width).clamp(0.0, 1.0);
-    let v_max = (cmd.rect.height / raster_height).clamp(0.0, 1.0);
-    let vertices = quad_vertices(cmd.rect, [u_max, v_max], opacity, scale, target_w, target_h);
-
+    let [u0, v0, u1, v1] = cache.uv(texture);
+    let u_max = u0 + (u1 - u0) * (cmd.rect.width / raster_width).clamp(0.0, 1.0);
+    let v_max = v0 + (v1 - v0) * (render_height / raster_height).clamp(0.0, 1.0);
+    let mut quad_rect = cmd.rect;
+    quad_rect.height = render_height;
     Some(PreparedQuad {
-        texture_index,
-        vertices,
-        scissor,
+        binding: texture.binding(),
+        vertices: quad_vertices(
+            quad_rect,
+            [u0, v0, u_max, v_max],
+            opacity,
+            scale,
+            target_w,
+            target_h,
+            scissor_clip(scissor),
+        ),
     })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_image(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    sampler: &wgpu::Sampler,
-    text_layout: &wgpu::BindGroupLayout,
     cmd: &ImageCommand,
     scene: &Scene,
     scale: f32,
@@ -2160,7 +2391,7 @@ fn prepare_image(
     }
     let scissor = clip_scissor(cmd.clip, cmd.rect, scene, scale, target_w, target_h)?;
 
-    let max_texture_dimension = device.limits().max_texture_dimension_2d;
+    let max_texture_dimension = cache.max_texture_dimension();
     if width > max_texture_dimension || height > max_texture_dimension {
         // Skip images the device cannot allocate instead of panicking in wgpu.
         return None;
@@ -2172,39 +2403,31 @@ fn prepare_image(
         return None;
     }
     let key = image_texture_key(&cmd.image, expected);
-    let texture_index = if let Some(index) = cache.lookup(key) {
+    let texture = if let Some(texture) = cache.lookup(key) {
         stats.image_cache_hits += 1;
-        index
+        texture
     } else {
         stats.image_cache_misses += 1;
-        let entry = create_cached_texture(
-            device,
-            queue,
-            sampler,
-            text_layout,
-            "trel-image-texture",
-            width,
-            height,
-            &cmd.image.pixels[..expected],
-        );
-        cache.insert(key, entry)
+        cache.insert(key, width, height, &cmd.image.pixels[..expected])?
     };
 
-    let vertices = quad_vertices(cmd.rect, [1.0, 1.0], opacity, scale, target_w, target_h);
-
+    let uv = cache.uv(texture);
     Some(PreparedQuad {
-        texture_index,
-        vertices,
-        scissor,
+        binding: texture.binding(),
+        vertices: quad_vertices(
+            cmd.rect,
+            uv,
+            opacity,
+            scale,
+            target_w,
+            target_h,
+            scissor_clip(scissor),
+        ),
     })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_path(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    sampler: &wgpu::Sampler,
-    text_layout: &wgpu::BindGroupLayout,
     cmd: &PathCommand,
     scene: &Scene,
     scale: f32,
@@ -2239,12 +2462,12 @@ fn prepare_path(
         return None;
     }
     let scissor = clip_scissor(cmd.clip, cmd.rect, scene, scale, target_w, target_h)?;
-    let max_texture_dimension = device.limits().max_texture_dimension_2d;
+    let max_texture_dimension = cache.max_texture_dimension();
     path_raster_size(cmd, scale, max_texture_dimension)?;
     let key = path_texture_key(cmd, scale);
-    let texture_index = if let Some(index) = cache.lookup(key) {
+    let texture = if let Some(texture) = cache.lookup(key) {
         stats.path_cache_hits += 1;
-        index
+        texture
     } else {
         stats.path_cache_misses += 1;
         let image = if let Some(cached) = path_rasters.get(key) {
@@ -2267,25 +2490,21 @@ fn prepare_path(
         if image.pixels.len() < expected {
             return None;
         }
-        let entry = create_cached_texture(
-            device,
-            queue,
-            sampler,
-            text_layout,
-            "trel-path-texture",
-            image.width,
-            image.height,
-            &image.pixels[..expected],
-        );
-        cache.insert(key, entry)
+        cache.insert(key, image.width, image.height, &image.pixels[..expected])?
     };
 
-    let vertices = quad_vertices(cmd.rect, [1.0, 1.0], opacity, scale, target_w, target_h);
-
+    let uv = cache.uv(texture);
     Some(PreparedQuad {
-        texture_index,
-        vertices,
-        scissor,
+        binding: texture.binding(),
+        vertices: quad_vertices(
+            cmd.rect,
+            uv,
+            opacity,
+            scale,
+            target_w,
+            target_h,
+            scissor_clip(scissor),
+        ),
     })
 }
 
@@ -2975,6 +3194,36 @@ mod tests {
         let outside = image.pixel(28, 20);
         assert!(inside[0] > 240 && inside[1] < 10, "inside {inside:?}");
         assert_eq!(outside, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn renders_oversized_image_through_standalone_texture_cache() {
+        let Some(mut renderer) = headless() else {
+            return;
+        };
+        let mut text = TextEngine::new();
+        let width = TEXTURE_ATLAS_SIZE + 8;
+        let height = 2;
+        let pixels = [0u8, 255, 0, 255].repeat((width * height) as usize);
+        let image_cmd = ImageCommand {
+            rect: Rect::new(8.0, 8.0, 24.0, 24.0),
+            image: Arc::new(RgbaImage::new(width, height, pixels)),
+            clip: None,
+            z_index: 0,
+            opacity: 1.0,
+        };
+        let scene = solid_scene(vec![SceneCommand::Image(image_cmd)]);
+        for _ in 0..2 {
+            let image = renderer
+                .render_to_image(&scene, &mut text, 1.0)
+                .expect("render oversized image");
+            let center = image.pixel(20, 20);
+            assert!(
+                center[0] < 10 && center[1] > 240 && center[2] < 10,
+                "center {center:?}"
+            );
+        }
+        assert!(renderer.stats().image_cache_hits >= 1);
     }
 
     #[test]

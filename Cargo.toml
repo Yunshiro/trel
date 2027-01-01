@@ -73,3 +73,36 @@ trel-platform-macos = { version = "0.1.0", path = "crates/trel-platform-macos" }
 trel-store = { version = "0.1.0", path = "crates/trel-store" }
 trel-store-sqlite = { version = "0.1.0", path = "crates/trel-store-sqlite" }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
+
+# Keep interactive native examples responsive in debug builds: optimize the
+# renderer, theme and text/SVG hot paths while leaving the rest of the
+# workspace at the default dev profile.
+[profile.dev.package.trel-render-wgpu]
+opt-level = 2
+
+[profile.dev.package.trel-theme]
+opt-level = 2
+
+[profile.dev.package.cosmic-text]
+opt-level = 2
+
+[profile.dev.package.harfrust]
+opt-level = 2
+
+[profile.dev.package.swash]
+opt-level = 2
+
+[profile.dev.package.fontdb]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.usvg]
+opt-level = 2

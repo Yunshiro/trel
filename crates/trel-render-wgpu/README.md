@@ -231,15 +231,25 @@ Local macOS release build (`examples/bench`, dashboard fixture 960×680, 1x,
 including GPU→CPU readback):
 
 - renderer/device init: ~156 ms cold (varies with shader/font cache warmup)
-- first frame: ~0.95 s cold (Metal first submit/pipeline warmup + first text
-  rasterization); warm frame build+scene+paint+readback: ~7.1 ms average over 20
-  frames after measure/raster cache hits.
-- Text raster images/measurements are cached in `TextEngine`; `WgpuRenderer`
-  keeps a cross-frame texture cache (512 entries / 64 MiB, LRU) for text,
-  image and path textures with hit/miss stats (`PaintStats`). Cold first-frame
-  and steady-state numbers are only a dashboard 960×680@1x smoke benchmark;
-  the full §8.5 matrix (10k/100k list scroll, streaming tokens, IME latency)
-  remains to be recorded.
+- first frame: ~0.5 s cold (Metal first submit/pipeline warmup + first text
+  rasterization); warm frame build+scene+paint+readback: ~6-7 ms average over
+  20 frames after measure/raster cache hits (offscreen readback dominates).
+- Text raster images/measurements are cached in `TextEngine`; font family
+  availability is cached and queried through the immutable font database so
+  cosmic-text's font-match cache is not invalidated per shaped run. Dev
+  profiles optimize the crate, theme and text/SVG dependencies so debug
+  examples stay interactive too.
+- `WgpuRenderer` batches all small text/icon/path quads through one persistent
+  2048×2048 atlas texture (`PaintStats` hit/miss counters), with per-vertex
+  clip rectangles so consecutive textured draws merge into one draw call.
+  Oversized images/labels fall back to a bounded standalone texture cache
+  (64 MiB LRU cap) instead of being dropped. Tall text boxes rasterize only
+  their measured content height to avoid transparent full-panel textures.
+- Gallery page switches (gallery with 6 cards/page, cold text caches) average
+  ~6 ms scene build + ~8 ms offscreen paint+readback at 1440×920@1x; steady
+  frames are ~6 ms including readback. These are local smoke numbers; the full
+  §8.5 matrix (10k/100k list scroll, streaming tokens, IME latency) remains to
+  be recorded.
 
 ## Not implemented yet (next steps)
 

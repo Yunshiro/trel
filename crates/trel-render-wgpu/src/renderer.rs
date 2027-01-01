@@ -100,6 +100,9 @@ pub struct NativeRenderer {
     /// rendering keeps this `true`; the native shell blinks it.
     pub caret_visible: bool,
     last_layout: Option<LayoutResult>,
+    last_layout_viewport: Option<Size>,
+    last_layout_inputs: Option<u64>,
+    layout_dirty: bool,
 }
 
 impl NativeRenderer {
@@ -121,6 +124,9 @@ impl NativeRenderer {
             asset_root: None,
             caret_visible: true,
             last_layout: None,
+            last_layout_viewport: None,
+            last_layout_inputs: None,
+            layout_dirty: true,
         }
     }
 
@@ -158,8 +164,7 @@ impl NativeRenderer {
         if !self.interactive_motion {
             return false;
         }
-        let effective = self.effective_tree();
-        self.sync_motion(&effective);
+        self.sync_motion_from_host();
         let mut remaining = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         while remaining > 0.0 {
             let step = remaining.min(0.1);
@@ -176,6 +181,29 @@ impl NativeRenderer {
         let mut live = Vec::new();
         let mut overlays = Vec::new();
         for (node, _) in tree.flatten() {
+            live.push(node.id.clone());
+            if is_overlay_role(node.role) {
+                overlays.push(node.id.clone());
+            }
+        }
+        let hovered = self.input.hovered.clone();
+        let pressed = self.input.pressed.clone();
+        let focused = self.input.focused.clone();
+        let snap = !self.interactive_motion;
+        self.motion.sync_targets(
+            hovered.as_deref(),
+            pressed.as_deref(),
+            focused.as_deref(),
+            &live,
+            &overlays,
+            snap,
+        );
+    }
+
+    fn sync_motion_from_host(&mut self) {
+        let mut live = Vec::new();
+        let mut overlays = Vec::new();
+        for (node, _) in self.tree.root.flatten() {
             live.push(node.id.clone());
             if is_overlay_role(node.role) {
                 overlays.push(node.id.clone());
@@ -343,23 +371,34 @@ impl NativeRenderer {
         }
         self.tree = tree;
         self.last_layout = None;
-        let effective = self.effective_tree();
-        self.sync_motion(&effective);
+        self.last_layout_viewport = None;
+        self.last_layout_inputs = None;
+        self.layout_dirty = true;
+        self.sync_motion_from_host();
     }
 
     /// Computes layout for `viewport` (logical px), caching the result for
-    /// input/accessibility queries. Uses the effective tree (drafts, IME
-    /// preedit and renderer-local interaction states) so wrapped text is
-    /// measured against the live draft.
+    /// input/accessibility queries. Uses the layout tree (drafts and IME
+    /// preedit) so wrapped text is measured against the live draft while
+    /// transient hover/press/focus state avoids invalidating geometry.
     pub fn layout(&mut self, viewport: Size) -> LayoutResult {
-        let tree = self.effective_tree();
-        self.sync_motion(&tree);
-        self.compute_layout(&tree, viewport)
+        self.sync_motion_from_host();
+        self.compute_layout(viewport)
     }
 
-    fn compute_layout(&mut self, tree: &SemanticTree, viewport: Size) -> LayoutResult {
+    fn compute_layout(&mut self, viewport: Size) -> LayoutResult {
+        let inputs = self.layout_input_signature();
+        if !self.layout_dirty
+            && self.last_layout_viewport == Some(viewport)
+            && self.last_layout_inputs == Some(inputs)
+        {
+            if let Some(last) = self.last_layout.as_ref() {
+                return last.clone();
+            }
+        }
+        let layout_tree = self.layout_tree();
         let mut layout = self.layout_engine.layout_with_scroll(
-            tree,
+            &layout_tree,
             &self.theme,
             &mut self.text_engine,
             viewport,
@@ -377,7 +416,32 @@ impl NativeRenderer {
             }
         }
         self.last_layout = Some(layout.clone());
+        self.last_layout_viewport = Some(viewport);
+        self.last_layout_inputs = Some(inputs);
+        self.layout_dirty = false;
         layout
+    }
+
+    fn layout_input_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.input.preedit.hash(&mut hasher);
+        self.input.focused.hash(&mut hasher);
+        let mut edits: Vec<_> = self.input.edits.iter().collect();
+        edits.sort_by_key(|(id, _)| id.as_str());
+        for (id, edit) in edits {
+            id.hash(&mut hasher);
+            edit.value.hash(&mut hasher);
+            edit.composing.hash(&mut hasher);
+        }
+        let mut scrolls: Vec<_> = self.input.scroll_offsets.iter().collect();
+        scrolls.sort_by_key(|(id, _)| id.as_str());
+        for (id, offset) in scrolls {
+            id.hash(&mut hasher);
+            offset.x.to_bits().hash(&mut hasher);
+            offset.y.to_bits().hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     pub fn last_layout(&self) -> Option<&LayoutResult> {
@@ -388,7 +452,7 @@ impl NativeRenderer {
     pub fn build_scene(&mut self, viewport: Size, scale: f32) -> (LayoutResult, Scene) {
         let tree = self.effective_tree();
         self.sync_motion(&tree);
-        let layout = self.compute_layout(&tree, viewport);
+        let layout = self.compute_layout(viewport);
         let overrides = self.build_style_overrides(&tree);
         let scene_options = SceneOptions {
             allow_local_images: self.allow_local_images,
@@ -632,6 +696,16 @@ impl NativeRenderer {
         self.effective_tree()
     }
 
+    /// Builds the layout tree with drafts/preedit applied but without local
+    /// transient hover/press/focus state. Transient states do not alter box
+    /// geometry for Trel role styles, so keeping them out lets layout reuse its
+    /// cached result across pointer movement and hover animation frames.
+    fn layout_tree(&self) -> SemanticTree {
+        let mut tree = self.tree.clone();
+        apply_layout_state(&mut tree.root, &self.input, self.input.focused.as_deref());
+        tree
+    }
+
     /// Builds the cloned tree used for layout, painting and accessibility.
     ///
     /// Renderer-local interaction state is layered over the host state so
@@ -666,13 +740,24 @@ impl NativeRenderer {
                 }
             }
         }
-        self.input.handle_event(
+        let affects_layout = matches!(
+            &event,
+            InputEvent::KeyPress { .. }
+                | InputEvent::ImeCommit { .. }
+                | InputEvent::ImePreedit { .. }
+        );
+        let scroll_before = self.input.scroll_offsets.clone();
+        let dispatched = self.input.handle_event(
             event,
             &self.tree,
             layout,
             &self.theme,
             &mut self.text_engine,
-        )
+        );
+        if affects_layout || self.input.scroll_offsets != scroll_before {
+            self.layout_dirty = true;
+        }
+        dispatched
     }
 
     /// Convenience: dispatches an input event against the latest layout,
@@ -896,6 +981,41 @@ fn apply_effective_state(
     }
     for child in &mut node.children {
         apply_effective_state(child, input, focused, hovered, pressed);
+    }
+}
+
+fn apply_layout_state(node: &mut Node, input: &InputState, focused: Option<&str>) {
+    let is_focused = focused == Some(node.id.as_str());
+    if let Some(edit) = input.edits.get(&node.id) {
+        let mut value = edit.value.clone();
+        if is_focused {
+            let preedit = input
+                .preedit
+                .as_deref()
+                .filter(|preedit| !preedit.is_empty())
+                .or_else(|| {
+                    edit.composing
+                        .as_deref()
+                        .filter(|preedit| !preedit.is_empty())
+                });
+            if let Some(preedit) = preedit {
+                value = overlay_preedit(edit, preedit);
+            }
+        }
+        node.value = Some(value);
+    } else if is_focused {
+        if let Some(preedit) = input
+            .preedit
+            .as_deref()
+            .filter(|preedit| !preedit.is_empty())
+        {
+            let mut value = node.value.clone().unwrap_or_default();
+            value.push_str(preedit);
+            node.value = Some(value);
+        }
+    }
+    for child in &mut node.children {
+        apply_layout_state(child, input, focused);
     }
 }
 

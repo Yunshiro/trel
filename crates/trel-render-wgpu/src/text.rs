@@ -157,6 +157,7 @@ pub struct TextEngine {
     swash_cache: SwashCache,
     raster_cache: HashMap<u64, TextImage>,
     measure_cache: HashMap<u64, TextMetrics>,
+    family_available: HashMap<String, bool>,
     fallback_events: usize,
     generic_fallbacks: usize,
     fallback_families: Vec<String>,
@@ -175,6 +176,7 @@ impl TextEngine {
             swash_cache: SwashCache::new(),
             raster_cache: HashMap::new(),
             measure_cache: HashMap::new(),
+            family_available: HashMap::new(),
             fallback_events: 0,
             generic_fallbacks: 0,
             fallback_families: Vec::new(),
@@ -504,11 +506,23 @@ impl TextEngine {
             if let Some(generic) = generic_family(trimmed) {
                 return generic;
             }
-            let available = self.font_system.db_mut().faces().any(|face| {
-                face.families
-                    .iter()
-                    .any(|(name, _)| name.eq_ignore_ascii_case(trimmed))
-            });
+            // Query through the immutable database accessor: `db_mut()`
+            // invalidates cosmic-text's font match cache, making every shaped
+            // run rescan the full system font database (~10ms per text).
+            // Cache availability per family name as well, since scanning the
+            // face list on every shaped run is still measurable on systems
+            // with many installed fonts.
+            let available = if let Some(&available) = self.family_available.get(trimmed) {
+                available
+            } else {
+                let available = self.font_system.db().faces().any(|face| {
+                    face.families
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case(trimmed))
+                });
+                self.family_available.insert(trimmed.to_string(), available);
+                available
+            };
             if available {
                 return Family::Name(trimmed);
             }
