@@ -558,6 +558,7 @@ pub(crate) fn initial_edit_value(node: &Node) -> String {
                 format!("{}, ", tags.join(", "))
             }
         }
+        Role::CommandPalette => String::new(),
         Role::MaskedInput => {
             if raw.trim().is_empty() {
                 String::new()
@@ -1117,6 +1118,9 @@ impl InputState {
                                     push_edit_text_event(node, &value, &mut events);
                                 }
                             }
+                            if node.role == Role::CommandPalette {
+                                self.sync_command_active(node);
+                            }
                         }
                     }
                 }
@@ -1308,9 +1312,54 @@ impl InputState {
     ) {
         self.selecting = None;
         let modal_id = top_modal_id(tree, index);
+        if (modifiers.ctrl || modifiers.meta)
+            && matches!(key, Key::Character('k') | Key::Character('K'))
+        {
+            if let Some(palette) = index
+                .nodes
+                .values()
+                .copied()
+                .find(|node| node.role == Role::CommandPalette && node.state.enabled)
+            {
+                self.focus_target(Some(palette), events);
+                return;
+            }
+        }
         if key == Key::Escape {
+            if let Some(node) = self
+                .focused
+                .as_deref()
+                .and_then(|focused| index.node(focused))
+                .filter(|node| node.role == Role::CommandPalette)
+            {
+                if let Some(edit) = self.edits.get_mut(&node.id) {
+                    edit.value.clear();
+                    edit.caret = 0;
+                    edit.selection_anchor = None;
+                }
+                self.pressed = None;
+                self.hovered = command_palette_items(node, "")
+                    .first()
+                    .map(|item| item.id.clone());
+                return;
+            }
             if let Some(modal_id) = modal_id.as_deref() {
                 if let Some(node) = index.node(modal_id) {
+                    if node.role == Role::CommandPalette {
+                        if let Some(edit) = self.edits.get_mut(&node.id) {
+                            edit.value.clear();
+                            edit.caret = 0;
+                            edit.selection_anchor = None;
+                        }
+                        self.hovered = command_palette_items(node, "")
+                            .first()
+                            .map(|item| item.id.clone());
+                        if let Some(focus_node) = index.node(&node.id) {
+                            self.focused = Some(focus_node.id.clone());
+                        }
+                        self.pressed = None;
+                        return;
+                    }
                     if overlay::is_dismissable_role(node.role) {
                         events.push(close_event(node));
                         self.restore_focus_outside(index, modal_id);
@@ -1408,6 +1457,9 @@ impl InputState {
         if self.handle_value_arrows(node, key, events) {
             return;
         }
+        if self.handle_command_palette_navigation(node, key, events) {
+            return;
+        }
         if self.handle_option_navigation(index, node, key, events) {
             return;
         }
@@ -1426,6 +1478,11 @@ impl InputState {
 
         if is_editable_node(node) {
             self.handle_editable_key(node, key, modifiers, text, events);
+            if node.role == Role::CommandPalette
+                && matches!(key, Key::Character(_) | Key::Backspace | Key::Delete)
+            {
+                self.sync_command_active(node);
+            }
         } else if (is_focusable_node(node) || !node.actions.is_empty())
             && matches!(key, Key::Enter | Key::Character(' '))
             && !modifiers.ctrl
@@ -1858,6 +1915,12 @@ impl InputState {
                 .entry(node.id.clone())
                 .or_insert_with(|| EditState::new(initial_edit_value(node)));
         }
+        if node.role == Role::CommandPalette {
+            let query = command_palette_query(self, &node.id, node);
+            self.hovered = command_palette_items(node, &query)
+                .first()
+                .map(|item| item.id.clone());
+        }
         if changed && node.actions.contains(&Action::Focus) {
             events.push(ActionEvent {
                 node_id: node.id.clone(),
@@ -2007,6 +2070,70 @@ impl InputState {
         true
     }
 
+    fn sync_command_active(&mut self, node: &Node) {
+        let query = command_palette_query(self, &node.id, node);
+        self.hovered = command_palette_items(node, &query)
+            .first()
+            .map(|item| item.id.clone());
+    }
+
+    fn handle_command_palette_navigation(
+        &mut self,
+        node: &Node,
+        key: Key,
+        events: &mut Vec<ActionEvent>,
+    ) -> bool {
+        if node.role != Role::CommandPalette {
+            return false;
+        }
+        let query = command_palette_query(self, &node.id, node);
+        let items = command_palette_items(node, &query);
+        match key {
+            Key::ArrowDown | Key::ArrowUp | Key::Home | Key::End => {
+                if items.is_empty() {
+                    self.hovered = None;
+                    return true;
+                }
+                let current = self
+                    .hovered
+                    .as_deref()
+                    .and_then(|hovered| items.iter().position(|item| item.id == hovered));
+                let next = match (key, current) {
+                    (Key::Home, _) => 0,
+                    (Key::End, _) => items.len() - 1,
+                    (Key::ArrowDown, Some(index)) => (index + 1) % items.len(),
+                    (Key::ArrowUp, Some(index)) => (index + items.len() - 1) % items.len(),
+                    (Key::ArrowDown, None) => 0,
+                    (Key::ArrowUp, None) => items.len() - 1,
+                    _ => 0,
+                };
+                self.hovered = Some(items[next].id.clone());
+                true
+            }
+            Key::Enter => {
+                let active: Option<&Node> = self
+                    .hovered
+                    .as_deref()
+                    .and_then(|hovered| items.iter().find(|item| item.id == hovered).copied())
+                    .or_else(|| items.first().copied());
+                if let Some(item) = active {
+                    if let Some(action) =
+                        preferred_action(item, &[Action::Click, Action::Press, Action::Select])
+                    {
+                        events.push(ActionEvent {
+                            node_id: item.id.clone(),
+                            role: item.role,
+                            action,
+                            arg: None,
+                        });
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn handle_expansion_navigation(
         &mut self,
         node: &Node,
@@ -2111,6 +2238,9 @@ impl InputState {
         key: Key,
         events: &mut Vec<ActionEvent>,
     ) -> bool {
+        if node.role == Role::CommandPalette {
+            return false;
+        }
         let Some(group) = group_root_for(index, &node.id) else {
             return false;
         };
@@ -2867,7 +2997,7 @@ fn scroll_extents(index: &NodeIndex<'_>, layout: &LayoutResult, node_id: &str) -
 }
 
 fn push_edit_text_event(node: &Node, value: &str, events: &mut Vec<ActionEvent>) {
-    if node.role == Role::TagInput {
+    if matches!(node.role, Role::TagInput | Role::CommandPalette) {
         return;
     }
     push_text_event(node, value, events);
@@ -2926,6 +3056,23 @@ fn upload_file_summary(path: &str) -> String {
         out.push_str("...");
         out
     }
+}
+
+fn command_palette_items<'a>(node: &'a Node, query: &str) -> Vec<&'a Node> {
+    let query = query.trim().to_lowercase();
+    node.children
+        .iter()
+        .filter(|child| child.role == Role::Button && child.state.enabled)
+        .filter(|child| query.is_empty() || child.label.to_lowercase().contains(&query))
+        .collect()
+}
+
+fn command_palette_query(input: &InputState, node_id: &str, fallback: &Node) -> String {
+    input
+        .edits
+        .get(node_id)
+        .map(|edit| edit.value.clone())
+        .unwrap_or_else(|| fallback.value.clone().unwrap_or_default())
 }
 
 fn tag_remove_hit(node: &Node, layout: &LayoutResult, point: Point) -> Option<String> {
@@ -2990,6 +3137,7 @@ fn is_editable_role(role: Role) -> bool {
             | Role::MaskedInput
             | Role::OtpInput
             | Role::TagInput
+            | Role::CommandPalette
     )
 }
 
@@ -5383,6 +5531,91 @@ mod tests {
         );
         assert!(events.is_empty());
         assert_eq!(state.focused.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn command_palette_filters_navigates_and_resets_query() {
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "Demo").child(
+                Node::new("palette", Role::CommandPalette, "Commands")
+                    .child(Node::new("toggle", Role::Button, "Toggle theme").action(Action::Click))
+                    .child(
+                        Node::new("settings", Role::Button, "Open settings").action(Action::Click),
+                    )
+                    .child(Node::new("new", Role::Button, "New file").action(Action::Click)),
+            ),
+        );
+        let layout = make_layout(
+            Size::new(500.0, 400.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 500.0, 400.0)),
+                ("palette", layout_box(20.0, 20.0, 420.0, 160.0)),
+                ("toggle", layout_box(32.0, 70.0, 396.0, 32.0)),
+                ("settings", layout_box(32.0, 104.0, 396.0, 32.0)),
+                ("new", layout_box(32.0, 138.0, 396.0, 32.0)),
+            ],
+        );
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+        let meta = Modifiers {
+            meta: true,
+            ..Modifiers::NONE
+        };
+        let events = state.handle_event(
+            key_with(Key::Character('k'), meta),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert!(events.is_empty());
+        assert_eq!(state.focused.as_deref(), Some("palette"));
+        assert_eq!(state.edit_state("palette").unwrap().value, "");
+        assert_eq!(state.hovered.as_deref(), Some("toggle"));
+
+        // Typing filters locally without emitting actions.
+        let events =
+            state.handle_event(key(Key::Character('s')), &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty());
+        assert_eq!(state.edit_state("palette").unwrap().value, "s");
+        assert_eq!(state.hovered.as_deref(), Some("settings"));
+        let events = state.handle_event(key(Key::Enter), &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].node_id, "settings");
+        assert_eq!(events[0].role, Role::Button);
+        assert_eq!(events[0].action, Action::Click);
+
+        // A query with no matching command clears the active item.
+        state.handle_event(key(Key::Character('x')), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.hovered, None);
+        let events = state.handle_event(key(Key::Enter), &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty());
+
+        // Escape clears the query and refocuses the input instead of closing.
+        let events = state.handle_event(key(Key::Escape), &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty());
+        assert_eq!(state.edit_state("palette").unwrap().value, "");
+        assert_eq!(state.focused.as_deref(), Some("palette"));
+        assert_eq!(state.hovered.as_deref(), Some("toggle"));
+
+        // Query "e" matches all items; arrows wrap between matches.
+        state.handle_event(key(Key::Character('e')), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.hovered.as_deref(), Some("toggle"));
+        state.handle_event(key(Key::ArrowDown), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.hovered.as_deref(), Some("settings"));
+        state.handle_event(key(Key::ArrowDown), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.hovered.as_deref(), Some("new"));
+        state.handle_event(key(Key::ArrowDown), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.hovered.as_deref(), Some("toggle"));
+        state.handle_event(key(Key::End), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.hovered.as_deref(), Some("new"));
+        state.handle_event(key(Key::Home), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.hovered.as_deref(), Some("toggle"));
+        // Backspace narrows the query and resets active to the first match.
+        state.handle_event(key(Key::Backspace), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.edit_state("palette").unwrap().value, "");
+        assert_eq!(state.hovered.as_deref(), Some("toggle"));
     }
 
     #[test]

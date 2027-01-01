@@ -291,6 +291,30 @@ impl LayoutEngine {
         let snapshots = flatten_tree(tree);
         let collapsed_hidden = collapsed_expansion_descendants(tree);
         let table_plans = table_child_plans(&snapshots);
+        let mut command_hidden: HashSet<usize> = HashSet::new();
+        for snapshot in &snapshots {
+            if snapshot.node.role != Role::CommandPalette {
+                continue;
+            }
+            let query = snapshot
+                .node
+                .value
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if query.is_empty() {
+                continue;
+            }
+            for &child_index in &snapshot.children {
+                let child = &snapshots[child_index];
+                if child.node.role == Role::Button
+                    && !child.node.label.to_lowercase().contains(&query)
+                {
+                    command_hidden.insert(child_index);
+                }
+            }
+        }
         let mut new_keys = HashSet::with_capacity(snapshots.len());
         for snapshot in &snapshots {
             new_keys.insert(snapshot.key.clone());
@@ -388,6 +412,9 @@ impl LayoutEngine {
                         bottom: LengthPercentage::length(bottom),
                     };
                 }
+            }
+            if command_hidden.contains(&index) {
+                taffy_style.display = Display::None;
             }
             if let Some(plan) = table_plans.get(&index) {
                 match plan {

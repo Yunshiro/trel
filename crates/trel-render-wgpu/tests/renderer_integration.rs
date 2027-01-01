@@ -217,3 +217,209 @@ fn fixtures_render_real_gpu_frames_with_ink() {
         assert!(verify_fixture_has_ink(&image));
     }
 }
+
+#[test]
+fn command_palette_autofocuses_filters_and_activates_commands() {
+    let tree = SemanticTree::new(
+        Node::new("window", Role::Window, "Demo")
+            .style(
+                NodeStyle::new()
+                    .with_width(Dimension::Percent(100.0))
+                    .with_height(Dimension::Percent(100.0)),
+            )
+            .child(
+                Node::new("palette", Role::CommandPalette, "Commands")
+                    .child(Node::new("toggle", Role::Button, "Toggle theme").action(Action::Click))
+                    .child(
+                        Node::new("settings", Role::Button, "Open settings").action(Action::Click),
+                    )
+                    .child(Node::new("new", Role::Button, "New file").action(Action::Click)),
+            ),
+    );
+    let mut renderer = NativeRenderer::new(
+        tree,
+        &trel_theme::Theme::shadcn_zinc(),
+        ColorScheme::Light,
+        1.0,
+    );
+    let layout = renderer.layout(Size::new(600.0, 420.0));
+    let (_layout, initial) = renderer.build_scene(Size::new(600.0, 420.0), 1.0);
+    let texts = |scene: &trel_render_wgpu::Scene| -> Vec<String> {
+        scene
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                SceneCommand::Text(text) => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let initial_texts = texts(&initial);
+    assert!(initial_texts.contains(&"Type a command…".to_string()));
+    for label in ["Toggle theme", "Open settings", "New file"] {
+        assert!(
+            initial_texts.contains(&label.to_string()),
+            "{initial_texts:?}"
+        );
+    }
+
+    // The input is autofocused; typing filters the list without clicking.
+    let events = renderer.handle_event(
+        InputEvent::KeyPress {
+            key: trel_render_wgpu::Key::Character('s'),
+            modifiers: Default::default(),
+            text: Some("s".to_string()),
+        },
+        &layout,
+    );
+    assert!(events.is_empty());
+    let (_layout, filtered) = renderer.build_scene(Size::new(600.0, 420.0), 1.0);
+    let filtered_texts = texts(&filtered);
+    assert!(
+        filtered_texts.contains(&"Open settings".to_string()),
+        "{filtered_texts:?}"
+    );
+    assert!(!filtered_texts.contains(&"Toggle theme".to_string()));
+    assert!(!filtered_texts.contains(&"New file".to_string()));
+
+    let events = renderer.handle_event(
+        InputEvent::KeyPress {
+            key: trel_render_wgpu::Key::Enter,
+            modifiers: Default::default(),
+            text: None,
+        },
+        &layout,
+    );
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].node_id, "settings");
+    assert_eq!(events[0].action, Action::Click);
+}
+
+#[test]
+fn modal_autofocuses_content_and_restores_trigger_focus() {
+    let trigger_tree = SemanticTree::new(
+        Node::new("window", Role::Window, "Demo")
+            .style(
+                NodeStyle::new()
+                    .with_width(Dimension::Percent(100.0))
+                    .with_height(Dimension::Percent(100.0)),
+            )
+            .child(Node::new("trigger", Role::Button, "Open").action(Action::Click)),
+    );
+    let dialog_tree = SemanticTree::new(
+        Node::new("window", Role::Window, "Demo")
+            .style(
+                NodeStyle::new()
+                    .with_width(Dimension::Percent(100.0))
+                    .with_height(Dimension::Percent(100.0)),
+            )
+            .child(Node::new("trigger", Role::Button, "Open").action(Action::Click))
+            .child(
+                Node::new("dialog", Role::Dialog, "Edit name")
+                    .action(Action::Close)
+                    .child(Node::new("name", Role::TextInput, "Name").action(Action::SetText))
+                    .child(Node::new("save", Role::Button, "Save").action(Action::Click)),
+            ),
+    );
+    let mut renderer = NativeRenderer::new(
+        trigger_tree.clone(),
+        &trel_theme::Theme::shadcn_zinc(),
+        ColorScheme::Light,
+        1.0,
+    );
+    let trigger_layout = renderer.layout(Size::new(600.0, 420.0));
+    let trigger_point = trigger_layout.boxes["trigger"].rect.center();
+    renderer.handle_event(
+        InputEvent::PointerDown {
+            position: trigger_point,
+            button: trel_render_wgpu::PointerButton::Primary,
+        },
+        &trigger_layout,
+    );
+    renderer.handle_event(
+        InputEvent::PointerUp {
+            position: trigger_point,
+            button: trel_render_wgpu::PointerButton::Primary,
+        },
+        &trigger_layout,
+    );
+    assert!(
+        renderer
+            .tree_with_edits()
+            .find("trigger")
+            .unwrap()
+            .state
+            .focused
+    );
+    renderer.set_tree(dialog_tree);
+    let layout = renderer.layout(Size::new(600.0, 420.0));
+    assert!(
+        renderer
+            .tree_with_edits()
+            .find("name")
+            .unwrap()
+            .state
+            .focused,
+        "dialog autofocuses its first input"
+    );
+    let events = renderer.handle_event(
+        InputEvent::KeyPress {
+            key: trel_render_wgpu::Key::Character('A'),
+            modifiers: Default::default(),
+            text: Some("A".to_string()),
+        },
+        &layout,
+    );
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].node_id, "name");
+    assert_eq!(events[0].action, Action::SetText);
+    assert_eq!(events[0].arg.as_deref(), Some("A"));
+
+    // Closing the dialog restores the trigger focus from the stack.
+    renderer.set_tree(trigger_tree);
+    assert!(
+        renderer
+            .tree_with_edits()
+            .find("trigger")
+            .unwrap()
+            .state
+            .focused
+    );
+
+    // Alert dialogs prefer their primary action button.
+    let confirm_tree = SemanticTree::new(
+        Node::new("window", Role::Window, "Demo")
+            .style(
+                NodeStyle::new()
+                    .with_width(Dimension::Percent(100.0))
+                    .with_height(Dimension::Percent(100.0)),
+            )
+            .child(
+                Node::new("confirm", Role::ConfirmDialog, "Delete")
+                    .description("This cannot be undone.")
+                    .child(Node::new("cancel", Role::Button, "Cancel").action(Action::Click))
+                    .child(Node::new("save", Role::Button, "Save").action(Action::Click)),
+            ),
+    );
+    renderer.set_tree(confirm_tree);
+    let layout = renderer.layout(Size::new(600.0, 420.0));
+    assert!(
+        renderer
+            .tree_with_edits()
+            .find("save")
+            .unwrap()
+            .state
+            .focused
+    );
+    let events = renderer.handle_event(
+        InputEvent::KeyPress {
+            key: trel_render_wgpu::Key::Enter,
+            modifiers: Default::default(),
+            text: None,
+        },
+        &layout,
+    );
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].node_id, "save");
+    assert_eq!(events[0].action, Action::Click);
+}

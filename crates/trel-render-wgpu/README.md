@@ -195,9 +195,7 @@ The first-round adversarial review findings are addressed in code/tests:
   `click to dismiss` hint, and LoadingOverlay is an inline subtle status panel
   with the animated spinner instead of a modal scrim. Default Button follows
   the HTML primary/secondary heuristic (`save`/`create`/`new` primary, others
-  secondary subtle). Remaining visual differences are mostly CSS-only effects,
-  component-specific rich recipes, reduced-motion/preference hooks,
-  Form controls now match the HTML `.field`/control anatomy: MultiSelect
+  secondary subtle). Form controls now match the HTML `.field`/control anatomy: MultiSelect
   switches between the subtle bordered checkbox-list container (`expanded` is
   not false, with `No options` empty state) and the 36px trigger summary with
   chevron (`expanded=false`, hiding option children); TagInput renders pill
@@ -222,10 +220,16 @@ The first-round adversarial review findings are addressed in code/tests:
   buttons, blank-padded Monday grids, 30px day cells, 11.5px mono numbers and
   uppercase footer, with day/prev/next pointer hit targets; Rating uses 28px
   star buttons with strict `index <= value` activation and per-star pointer
-  args. Remaining visual differences are mostly CSS-only effects,
-  component-specific rich recipes, reduced-motion/preference hooks,
-  per-day/nav/menu keyboard roving focus, modal initial-focus/inert/scroll-lock,
-  live CommandPalette filtering, and exact per-role focus-ring/inset-shadow
+  args. CommandPalette auto-focuses its local search draft (Ctrl/Cmd+K also
+  focuses it), filters Button children by case-insensitive label substring,
+  highlights/cycles matches with ArrowUp/Down/Home/End, activates with Enter,
+  and resets the query on Escape instead of closing. Modals auto-focus their
+  first editable control (ConfirmDialog prefers its primary button;
+  CommandPalette focuses its input) and restore the previous trigger focus
+  when a host update closes the modal. Remaining visual differences are mostly
+  CSS-only effects, component-specific rich recipes, reduced-motion/preference
+  hooks, per-day/nav/menu keyboard roving focus, modal background
+  inert/aria-hidden and scroll-lock, and exact per-role focus-ring/inset-shadow
   parity.
 - **Media limits**: `Image` loads only local relative raster images when
   `SceneOptions.allow_local_images` + `asset_root` are explicitly configured;
@@ -244,7 +248,7 @@ The first-round adversarial review findings are addressed in code/tests:
   caret/selection/IME composition-underline overlays; copy/cut/paste/select-all
   use an internal clipboard with best-effort OS `arboard` mirroring. Upload
   handles focus/click and `InputEvent::FileDropped` (emits the declared
-  `Drag`/`Click` action with the dropped path and highlights the drop target)
+  `Drag`/`Click` action with the basename summary and highlights the drop target)
   but does not perform network upload transport; winit OS file-drop event
   wiring and platform candidate-window positioning still need desktop QA/host
   wiring.
@@ -270,11 +274,14 @@ The first-round adversarial review findings are addressed in code/tests:
   selected-file summary inline. TimePicker/ColorPicker/Combobox/MultiSelect
   do not synthesize popup contents themselves: the host tree supplies the
   time/palette/listbox overlay and keyboard activation/option navigation emits
-  declared actions. Modal initial focus/inert background/scroll lock,
-  per-day/calendar roving focus, live CommandPalette filtering, hover-delay
-  timers, pointer-anchor placement for context menus and carousel autoplay
-  still depend on the host loop; TreeView has no type-ahead search and Stepper
-  only navigates through declared child actions.
+  declared actions. CommandPalette keeps a renderer-local query draft (Escape
+  resets it), auto-focuses on open, and activates the highlighted command on
+  Enter; modals auto-focus their first editable control or primary action and
+  restore trigger focus when closed by a host tree update. Background
+  inert/aria-hidden and host scroll-lock hooks, per-day/calendar roving focus,
+  hover-delay timers, pointer-anchor placement for context menus and carousel
+  autoplay still depend on the host loop; TreeView has no type-ahead search
+  and Stepper only navigates through declared child actions.
 - **Scrollbar**: visual track/thumb, wheel/PageUp/Down scrolling and direct
   pointer thumb dragging/track click are wired into `InputState` (mapping to
   the enclosing scrollable node's offset); disabled scrollbars ignore input.

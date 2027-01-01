@@ -12,7 +12,7 @@ use crate::a11y::{self, AccessibilityTree};
 use crate::input::{initial_edit_value, ActionEvent, EditState, InputEvent, InputState};
 use crate::layout::{LayoutEngine, LayoutResult};
 use crate::motion::{blend_compiled_style, MotionController};
-use crate::overlay::is_overlay_role;
+use crate::overlay::{is_overlay_role, overlay_entries, top_modal};
 use crate::paint::{render_scene_to_image, PaintError, RgbaImage};
 use crate::scene::{RectCommand, Scene, SceneBuilder, SceneCommand, SceneOptions};
 use crate::text::{TextEngine, TextStyleSpec};
@@ -112,7 +112,7 @@ pub struct NativeRenderer {
 impl NativeRenderer {
     pub fn new(tree: SemanticTree, theme: &Theme, scheme: ColorScheme, scale_factor: f32) -> Self {
         let continuous_animation = tree_has_continuous_motion(&tree);
-        Self {
+        let mut renderer = Self {
             tree,
             theme: WgpuTheme::new(theme, scheme),
             layout_engine: LayoutEngine::new(),
@@ -134,6 +134,57 @@ impl NativeRenderer {
             last_layout_viewport: None,
             last_layout_inputs: None,
             layout_dirty: true,
+        };
+        renderer.focus_initial_command_palette();
+        renderer
+    }
+
+    fn focus_initial_command_palette(&mut self) {
+        self.focus_initial_modal();
+    }
+
+    fn focus_initial_modal(&mut self) {
+        let entries = overlay_entries(&self.tree);
+        let Some(entry) = top_modal(&entries).cloned() else {
+            return;
+        };
+        let Some(modal) = self.tree.find(&entry.node_id).cloned() else {
+            return;
+        };
+        if let Some(focused) = self.input.focused.clone() {
+            if tree_contains_node(&modal, &focused) {
+                return;
+            }
+        }
+        let Some(target) = initial_modal_focus_target(&modal) else {
+            return;
+        };
+        if self.input.focused.as_deref() != Some(target.id.as_str()) {
+            if let Some(old) = self.input.focused.clone() {
+                self.input.focus_stack.push(old);
+                if self.input.focus_stack.len() > 32 {
+                    self.input.focus_stack.remove(0);
+                }
+                self.input.previous_focus = None;
+            }
+            self.input.focused = Some(target.id.clone());
+            self.input.preedit = None;
+        }
+        if target.role == Role::CommandPalette {
+            self.input
+                .edits
+                .entry(target.id.clone())
+                .or_insert_with(|| EditState::new(String::new()));
+            self.input.hovered = target
+                .children
+                .iter()
+                .find(|child| child.role == Role::Button && child.state.enabled)
+                .map(|child| child.id.clone());
+        } else if is_editable_role_for_focus(target.role) {
+            self.input
+                .edits
+                .entry(target.id.clone())
+                .or_insert_with(|| EditState::new(initial_edit_value(target)));
         }
     }
 
@@ -368,9 +419,27 @@ impl NativeRenderer {
                 self.input.preedit = None;
             }
         }
-        if let Some(focused) = self.input.focused.as_deref() {
-            if tree.find(focused).is_none() {
-                self.input.focused = None;
+        if let Some(focused) = self.input.focused.clone() {
+            if tree.find(&focused).is_none() {
+                let mut restored = None;
+                while let Some(candidate) = self.input.focus_stack.pop() {
+                    if let Some(node) = tree.find(&candidate) {
+                        if node.state.enabled && is_modal_focusable(node) {
+                            restored = Some(candidate);
+                            break;
+                        }
+                    }
+                }
+                if restored.is_none() {
+                    if let Some(previous) = self.input.previous_focus.take() {
+                        if let Some(node) = tree.find(&previous) {
+                            if node.state.enabled && is_modal_focusable(node) {
+                                restored = Some(previous);
+                            }
+                        }
+                    }
+                }
+                self.input.focused = restored;
                 self.input.preedit = None;
             }
         }
@@ -385,6 +454,7 @@ impl NativeRenderer {
             }
         }
         self.tree = tree;
+        self.focus_initial_command_palette();
         self.last_layout = None;
         self.last_layout_viewport = None;
         self.last_layout_inputs = None;
@@ -509,6 +579,9 @@ impl NativeRenderer {
             return;
         };
         if !node.state.enabled || !is_draft_editable_node(node) {
+            return;
+        }
+        if matches!(node.role, Role::TagInput | Role::CommandPalette) {
             return;
         }
         let Some(layout_box) = layout.boxes.get(&focused_id).cloned() else {
@@ -955,6 +1028,7 @@ fn is_draft_editable_role(role: trel_core::Role) -> bool {
             | trel_core::Role::DatePicker
             | trel_core::Role::TimePicker
             | trel_core::Role::ColorPicker
+            | trel_core::Role::CommandPalette
     )
 }
 
@@ -1007,6 +1081,126 @@ fn apply_effective_state(
     for child in &mut node.children {
         apply_effective_state(child, input, focused, hovered, pressed);
     }
+}
+
+fn tree_contains_node(root: &Node, id: &str) -> bool {
+    if root.id == id {
+        return true;
+    }
+    root.children
+        .iter()
+        .any(|child| tree_contains_node(child, id))
+}
+
+fn is_editable_role_for_focus(role: Role) -> bool {
+    matches!(
+        role,
+        Role::TextInput
+            | Role::Textarea
+            | Role::Search
+            | Role::NumberInput
+            | Role::MaskedInput
+            | Role::OtpInput
+            | Role::TagInput
+            | Role::Combobox
+            | Role::MultiSelect
+            | Role::DatePicker
+            | Role::TimePicker
+            | Role::ColorPicker
+            | Role::CommandPalette
+    )
+}
+
+fn is_modal_focusable(node: &Node) -> bool {
+    if !node.state.enabled {
+        return false;
+    }
+    if matches!(node.role, Role::Window | Role::Screen | Role::Scaffold) {
+        return false;
+    }
+    is_editable_role_for_focus(node.role)
+        || matches!(
+            node.role,
+            Role::Button
+                | Role::IconButton
+                | Role::Checkbox
+                | Role::Radio
+                | Role::Switch
+                | Role::Tab
+                | Role::ListItem
+                | Role::Popover
+                | Role::SegmentedButton
+                | Role::Pagination
+                | Role::ColumnHeader
+                | Role::Chip
+                | Role::Upload
+                | Role::Rating
+                | Role::ExpansionTile
+                | Role::Scrollbar
+                | Role::Calendar
+                | Role::TreeView
+                | Role::Carousel
+                | Role::Stepper
+                | Role::Breadcrumb
+                | Role::Row
+                | Role::Cell
+        )
+        || !node.actions.is_empty()
+}
+
+fn first_modal_focusable(node: &Node) -> Option<&Node> {
+    for child in &node.children {
+        if is_modal_focusable(child) {
+            return Some(child);
+        }
+        if let Some(found) = first_modal_focusable(child) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn initial_modal_focus_target(modal: &Node) -> Option<&Node> {
+    if modal.role == Role::CommandPalette {
+        return Some(modal);
+    }
+    if modal.role == Role::ConfirmDialog {
+        let buttons: Vec<&Node> = modal
+            .children
+            .iter()
+            .filter(|child| child.role == Role::Button && child.state.enabled)
+            .collect();
+        if let Some(primary) = buttons
+            .iter()
+            .copied()
+            .find(|button| button_is_primary_focus(button))
+            .or_else(|| buttons.first().copied())
+        {
+            return Some(primary);
+        }
+    }
+    // Prefer the first editable/select-like descendant, then any focusable.
+    fn first_input(node: &Node) -> Option<&Node> {
+        for child in &node.children {
+            if is_editable_role_for_focus(child.role) && child.state.enabled {
+                return Some(child);
+            }
+            if let Some(found) = first_input(child) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    first_input(modal).or_else(|| first_modal_focusable(modal))
+}
+
+fn button_is_primary_focus(node: &Node) -> bool {
+    let label = node.label.to_ascii_lowercase();
+    node.id.ends_with("/primary")
+        || node.id.ends_with("/new")
+        || label.starts_with("save")
+        || label.starts_with("create")
+        || label.starts_with("new ")
 }
 
 fn tree_has_continuous_motion(tree: &SemanticTree) -> bool {

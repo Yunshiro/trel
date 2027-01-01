@@ -238,6 +238,16 @@ impl SceneBuilder {
             let parent_node = parents
                 .get(id.as_str())
                 .and_then(|parent_id| nodes.get(parent_id).copied());
+            if parent_role == Some(Role::CommandPalette) && node.role == Role::Button {
+                let query = parent_node
+                    .and_then(|parent| parent.value.as_deref())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                if !query.is_empty() && !node.label.to_lowercase().contains(&query) {
+                    continue;
+                }
+            }
             let table_last_row = node.role == Role::Row
                 && parent_role == Some(Role::Table)
                 && parent_node
@@ -3000,7 +3010,15 @@ impl<'a> RoleDraw<'a> {
         let canvas = self
             .theme
             .token_color_or("--surface-canvas", self.theme.background());
-        let border = self.border_color();
+        let border = if self.node.state.focused {
+            self.theme.token_color_or(
+                "--border-focus",
+                self.theme
+                    .token_color_or("--border-strong", self.border_color()),
+            )
+        } else {
+            self.border_color()
+        };
         let shadow = ShadowSpec {
             offset_x: 0.0,
             offset_y: 1.0,
@@ -3020,13 +3038,18 @@ impl<'a> RoleDraw<'a> {
         );
         let props = self.node.compile_props();
         let free = props.free_text().trim();
-        let placeholder = if free.is_empty() {
+        let fallback = if free.is_empty() {
             "Type a command…"
         } else {
             free
         };
-        let muted = self.ink_muted();
-        let mut style = self.styled(14.0, 400, muted);
+        let query = self.node.value.as_deref().unwrap_or("");
+        let (text, color) = if query.is_empty() {
+            (fallback.to_string(), self.ink_muted())
+        } else {
+            (query.to_string(), self.ink_primary())
+        };
+        let mut style = self.styled(14.0, 400, color);
         style.line_height = 1.5;
         style.letter_spacing = 0.0;
         let h = 21.0_f32.min(input.height);
@@ -3037,8 +3060,21 @@ impl<'a> RoleDraw<'a> {
             h,
         );
         if !text_rect.is_empty() {
-            let r = center_text_rect(self.text, placeholder, &style, text_rect);
-            self.push_text(r, placeholder, style, 0);
+            let r = center_text_rect(self.text, &text, &style, text_rect);
+            self.push_text(r, &text, style.clone(), 0);
+            if self.node.state.focused && !query.is_empty() && r.x <= input.right() - 12.0 {
+                let width = self
+                    .text
+                    .measure(query, &style, None)
+                    .width
+                    .min((input.right() - 12.0 - r.x).max(0.0));
+                let caret_x = r.x + width;
+                self.fill(
+                    Rect::new(caret_x, r.y + 2.0, 1.2, (r.height - 4.0).max(8.0)),
+                    Radii::ZERO,
+                    self.ink_primary(),
+                );
+            }
         }
         let icon_size = 16.0_f32.min(input.height - 8.0).max(8.0);
         let icon_rect = Rect::new(
@@ -3047,7 +3083,7 @@ impl<'a> RoleDraw<'a> {
             icon_size,
             icon_size,
         );
-        self.icon("search", icon_rect, icon_size, muted);
+        self.icon("search", icon_rect, icon_size, self.ink_muted());
     }
 
     fn draw_loading_overlay(&mut self) {
