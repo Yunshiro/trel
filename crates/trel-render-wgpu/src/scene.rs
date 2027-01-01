@@ -235,6 +235,53 @@ impl SceneBuilder {
                 .get(id.as_str())
                 .and_then(|parent_id| nodes.get(parent_id))
                 .map(|parent| parent.role);
+            let menu_item_child = matches!(
+                parent_role,
+                Some(Role::PopupMenu | Role::ContextMenu | Role::CommandPalette)
+            ) && matches!(node.role, Role::Button | Role::ListItem);
+            if menu_item_child {
+                let hovered = node.state.hovered && node.state.enabled;
+                let background = if hovered {
+                    theme.token_color_or("--surface-hover", Color::new(0.957, 0.957, 0.961, 1.0))
+                } else {
+                    Color::TRANSPARENT
+                };
+                let foreground = theme.token_color_or("--ink-primary", theme.foreground());
+                let [r, g, b, a] = background.to_rgba8();
+                style.background = Some(CompiledBackground::Color(ResolvedColor::new(
+                    r,
+                    g,
+                    b,
+                    f32::from(a) / 255.0,
+                )));
+                let [r, g, b, a] = foreground.to_rgba8();
+                let fg = ResolvedColor::new(r, g, b, f32::from(a) / 255.0);
+                style.foreground = Some(fg);
+                style.border = None;
+                style.shadow = None;
+                style.radius = Some(trel_theme::CompiledRadius::uniform(6.0));
+                if let Some(text) = style.text.as_mut() {
+                    text.font_family = Some("body".into());
+                    text.font_size = Some(CompiledFontSize::Px(13.0));
+                    text.font_weight = Some(400);
+                    text.line_height = Some(trel_core::LineHeight::Multiple(1.5));
+                    text.letter_spacing = Some(0.0);
+                    text.color = Some(fg);
+                }
+            }
+            if node.role == Role::Drawer
+                && crate::overlay::drawer_side(node) == crate::overlay::OverlaySide::Left
+            {
+                if let Some(border) = style.border.as_mut() {
+                    let mut sides = border.sides.unwrap_or(trel_core::BorderSides::all());
+                    sides.left = false;
+                    sides.right = true;
+                    border.sides = Some(sides);
+                }
+                if let Some(shadow) = style.shadow.as_mut() {
+                    shadow.css = shadow.css.replacen("-16px", "16px", 1);
+                }
+            }
             if node.role == Role::Button
                 && matches!(
                     parent_role,
@@ -361,7 +408,7 @@ impl SceneBuilder {
                 }
             }
 
-            if crate::overlay::is_modal_role(node.role) {
+            if crate::overlay::is_modal_role(node.role) && node.role != Role::CommandPalette {
                 let viewport = Rect::new(0.0, 0.0, layout.viewport.width, layout.viewport.height);
                 if !viewport.is_empty() {
                     let scrim = theme.token_color_or("--scrim", Color::new(0.0, 0.0, 0.0, 0.45));
@@ -608,6 +655,7 @@ impl SceneBuilder {
                     clip: node_clip,
                     tab_line_parent,
                     nav_child,
+                    menu_item: menu_item_child,
                 };
                 draw.draw()
             };
@@ -853,6 +901,9 @@ impl SceneBuilder {
                 }
                 let mut text_style = TextStyleSpec::from_compiled(&style, theme);
                 apply_role_text_alignment(node, &style, &mut text_style);
+                if menu_item_child {
+                    text_style.text_align = TextAlign::Start;
+                }
                 if crate::layout::field_wrapper_role(node.role)
                     && node
                         .value
@@ -1779,7 +1830,8 @@ fn display_text(node: &Node) -> Option<String> {
         | DatePicker | Rating | TagInput | MaskedInput | SegmentedButton | Heatmap | Chart
         | CodeViewer | RichText | Form | FormField | Tooltip | Breadcrumb | Pagination
         | Stepper | TreeView | Timeline | Carousel | Statistic | LoadingOverlay | Upload
-        | CommandPalette | MultiSelect => return None,
+        | CommandPalette | MultiSelect | Dialog | Drawer | BottomSheet | ConfirmDialog
+        | Popover | HoverCard | PopupMenu | ContextMenu | Toast => return None,
         RefreshIndicator => {
             if !label.is_empty() {
                 label.to_string()
@@ -1841,9 +1893,7 @@ fn display_text(node: &Node) -> Option<String> {
                 free_text.to_string()
             }
         }
-        Banner | Toast | Empty | ExpansionTile | Card | Dialog | Drawer | BottomSheet
-        | ConfirmDialog | Popover | HoverCard | PopupMenu | ContextMenu | Status | Text
-        | Heading => {
+        Banner | Empty | ExpansionTile | Card | Status | Text | Heading => {
             let joined = join_label_value(node);
             if !joined.trim().is_empty() {
                 joined
@@ -1887,6 +1937,7 @@ struct RoleDraw<'a> {
     clip: Option<Rect>,
     tab_line_parent: bool,
     nav_child: bool,
+    menu_item: bool,
 }
 
 impl<'a> RoleDraw<'a> {
@@ -2255,14 +2306,7 @@ impl<'a> RoleDraw<'a> {
             }
             Toast => self.draw_toast(),
             Popover | HoverCard => {
-                let side = self.placement_side("bottom");
-                let fill = match self.style.background.as_ref() {
-                    Some(CompiledBackground::Color(color)) => Color::from_resolved(*color),
-                    _ => self
-                        .theme
-                        .token_color_or("--surface-overlay", self.surface_raised()),
-                };
-                self.draw_side_arrow(side, fill);
+                self.draw_popover_header();
             }
             PopupMenu | ContextMenu => {
                 // Box/shadow come from the style; menu item backgrounds come from
@@ -2312,12 +2356,69 @@ impl<'a> RoleDraw<'a> {
             }
             _ => {}
         }
+        if self.menu_item {
+            let props = self.node.compile_props();
+            let meta = props.free_text().trim();
+            if !meta.is_empty() && meta != self.node.label.trim() {
+                let mut style = self.mono_style(10.5, self.ink_muted());
+                style.weight = 400;
+                style.line_height = 1.5;
+                style.letter_spacing = 0.42;
+                style.text_align = TextAlign::End;
+                let rect = self.rect;
+                let area = Rect::new(
+                    rect.x + 8.0,
+                    rect.y,
+                    (rect.width - 16.0).max(0.0),
+                    rect.height,
+                );
+                let meta_w = self
+                    .text
+                    .measure(meta, &style, Some(area.width.max(1.0)))
+                    .width
+                    .min(area.width);
+                if meta_w > 0.0 {
+                    let r = center_text_rect(
+                        self.text,
+                        meta,
+                        &style,
+                        Rect::new(area.right() - meta_w, area.y, meta_w, area.height),
+                    );
+                    self.push_text(r, meta, style, 0);
+                }
+            }
+        }
         visual
+    }
+
+    fn ink_primary(&self) -> Color {
+        self.theme.token_color_or(
+            "--ink-primary",
+            self.theme.token_color_or("--text-primary", self.foreground),
+        )
+    }
+
+    fn ink_muted(&self) -> Color {
+        self.theme.token_color_or(
+            "--text-muted",
+            self.theme.token_color_or(
+                "--ink-muted",
+                self.theme.token_color_or("--text-tertiary", self.muted()),
+            ),
+        )
+    }
+
+    fn ink_secondary(&self) -> Color {
+        self.theme.token_color_or(
+            "--text-secondary",
+            self.theme
+                .token_color_or("--ink-secondary", self.ink_muted()),
+        )
     }
 
     fn draw_side_arrow(&mut self, side: &'static str, fill: Color) {
         let rect = self.rect;
-        let size = 10.0f32.min(rect.width * 0.15).min(rect.height * 0.15);
+        let size = 8.0f32.min(rect.width * 0.15).min(rect.height * 0.15);
         if size < 4.0 {
             return;
         }
@@ -2347,6 +2448,29 @@ impl<'a> RoleDraw<'a> {
         );
     }
 
+    fn draw_eyebrow(&mut self, id: &str, prefix: &str, x: f32, y: f32, width: f32) {
+        let mark = 6.0_f32.min(width).min(18.0);
+        if mark < 2.0 {
+            return;
+        }
+        let px = self.ink_primary();
+        let mark_rect = Rect::new(x, y + (18.0 - mark) / 2.0, mark, mark);
+        self.push_rect(mark_rect, Radii::uniform(1.0), Some(px), None, None);
+        let raw = id
+            .strip_prefix(prefix)
+            .unwrap_or_else(|| prefix.trim_end_matches('.'));
+        let eyebrow = raw.to_ascii_uppercase();
+        let mut style = self.styled(12.0, 500, self.ink_muted());
+        style.families = self.theme.font_families(crate::theme::FontRole::Body);
+        style.line_height = 1.5;
+        style.letter_spacing = 0.0;
+        let text_x = x + mark + 8.0;
+        let text_w = (x + width - text_x).max(0.0);
+        if text_w > 0.0 {
+            self.push_text(Rect::new(text_x, y, text_w, 18.0), &eyebrow, style, 0);
+        }
+    }
+
     fn draw_tooltip(&mut self) {
         let label = self.node.label.trim().to_string();
         let value = self.node.value.as_deref().unwrap_or("").trim().to_string();
@@ -2358,28 +2482,71 @@ impl<'a> RoleDraw<'a> {
                 .token_color_or("--surface-overlay", self.surface_raised()),
         };
         self.draw_side_arrow(side, fill);
-        let inner = self.content_rect.inset(6.0);
+        let inner = self.content_rect.inset(0.0);
         if inner.is_empty() {
             return;
         }
         let mut y = inner.y;
         if !label.is_empty() {
-            let style = self.styled(12.5, 500, self.foreground);
+            let mut style = self.styled(12.0, 500, self.foreground);
+            style.line_height = 1.35;
+            style.letter_spacing = -0.06;
             let h = self
                 .text
                 .measure(&label, &style, Some(inner.width.max(1.0)))
                 .height
-                .max(14.0)
+                .max(16.0)
                 .min(inner.height);
             if h > 0.0 {
                 self.push_text(Rect::new(inner.x, y, inner.width, h), &label, style, 0);
-                y += h + 2.0;
+                y += h + 4.0;
             }
         }
         if !value.is_empty() && y < inner.bottom() - 2.0 {
-            let style = self.styled(11.5, 400, self.muted());
+            let mut style = self.styled(12.0, 400, self.foreground.with_alpha(0.78));
+            style.line_height = 1.35;
             let h = (inner.bottom() - y).max(10.0);
             self.push_text(Rect::new(inner.x, y, inner.width, h), &value, style, 0);
+        }
+    }
+
+    fn draw_popover_header(&mut self) {
+        let rect = self.rect;
+        let x = rect.x + 4.0;
+        let width = (rect.width - 8.0).max(0.0);
+        if width <= 0.0 {
+            return;
+        }
+        let mut y = rect.y + 4.0;
+        let label = self.node.label.trim();
+        let mut drew = false;
+        if !label.is_empty() {
+            let mut style = self.styled(13.0, 600, self.ink_primary());
+            style.line_height = 1.5;
+            style.letter_spacing = -0.13;
+            let h = 19.5_f32.min((rect.bottom() - 4.0 - y).max(0.0));
+            if h > 0.0 {
+                self.push_text(Rect::new(x, y, width, h), label, style, 0);
+                y += 19.5;
+                drew = true;
+            }
+        }
+        if let Some(description) = self
+            .node
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if drew {
+                y += 8.0;
+            }
+            let mut style = self.styled(12.5, 400, self.ink_secondary());
+            style.line_height = 1.55;
+            let h = 19.375_f32.min((rect.bottom() - 4.0 - y).max(0.0));
+            if h > 0.0 {
+                self.push_text(Rect::new(x, y, width, h), description, style, 0);
+            }
         }
     }
 
@@ -2387,41 +2554,131 @@ impl<'a> RoleDraw<'a> {
         let rect = self.rect;
         match self.node.role {
             Role::Dialog => {
-                if self.node.actions.contains(&Action::Close) {
-                    let size = 16.0f32.min(rect.width * 0.2).min(rect.height * 0.2);
-                    let x = rect.right() - size - 12.0;
-                    let y = rect.y + 12.0;
-                    if size >= 8.0 && x >= rect.x {
-                        let muted = self.muted();
-                        self.icon("x", Rect::new(x, y, size, size), size, muted);
+                let x = rect.x + 24.0;
+                let width = (rect.width - 48.0).max(0.0);
+                self.draw_eyebrow(&self.node.id, "dialog.", x, rect.y + 24.0, width);
+                let label = self.node.label.trim();
+                if !label.is_empty() {
+                    let mut style = self.styled(18.0, 600, self.ink_primary());
+                    style.line_height = 1.4;
+                    style.letter_spacing = -0.18;
+                    let y = rect.y + 24.0 + 18.0 + 8.0;
+                    let h = 25.2_f32.min((rect.bottom() - y).max(0.0));
+                    if h > 0.0 {
+                        self.push_text(Rect::new(x, y, width, h), label, style, 0);
                     }
                 }
             }
             Role::ConfirmDialog => {
-                let size = 18.0f32.min(rect.width * 0.2).min(rect.height * 0.2);
-                let x = rect.right() - size - 12.0;
-                let y = rect.y + 12.0;
-                if size >= 10.0 && x >= rect.x && y >= rect.y {
-                    let danger = self.danger();
-                    self.icon("alert-triangle", Rect::new(x, y, size, size), size, danger);
+                let x = rect.x + 24.0;
+                let width = (rect.width - 48.0).max(0.0);
+                let title = {
+                    let raw = self.node.label.trim();
+                    if raw.is_empty() {
+                        "Confirm".to_string()
+                    } else {
+                        raw.to_string()
+                    }
+                };
+                let mut title_style = self.styled(17.0, 600, self.ink_primary());
+                title_style.line_height = 1.5;
+                title_style.letter_spacing = -0.17;
+                let title_h = 25.5_f32.min((rect.bottom() - 24.0 - rect.y).max(0.0));
+                if title_h > 0.0 {
+                    self.push_text(
+                        Rect::new(x, rect.y + 24.0, width, title_h),
+                        &title,
+                        title_style,
+                        0,
+                    );
+                }
+                if let Some(description) = self
+                    .node
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    let mut style = self.styled(13.5, 400, self.ink_secondary());
+                    style.line_height = 1.6;
+                    let y = rect.y + 24.0 + 25.5 + 12.0;
+                    let h = 21.6_f32.min((rect.bottom() - y).max(0.0));
+                    if h > 0.0 {
+                        self.push_text(Rect::new(x, y, width, h), description, style, 0);
+                    }
                 }
             }
             Role::Drawer => {
-                let left = self.description_has_word("left");
-                let line_x = if left { rect.x } else { rect.right() - 1.0 };
-                let color = self.border_color().with_alpha(0.6);
-                self.fill(
-                    Rect::new(line_x, rect.y, 1.0, rect.height),
-                    Radii::ZERO,
-                    color,
-                );
+                let x = rect.x + 24.0;
+                let width = (rect.width - 48.0).max(0.0);
+                self.draw_eyebrow(&self.node.id, "drawer.", x, rect.y + 24.0, width);
+                let label = self.node.label.trim();
+                let mut content_bottom = rect.y + 24.0 + 18.0 + 12.0;
+                if !label.is_empty() {
+                    let mut style = self.styled(24.0, 600, self.ink_primary());
+                    style.line_height = 1.12;
+                    style.letter_spacing = -0.24;
+                    let h = 26.88_f32.min((rect.bottom() - content_bottom - 24.0).max(0.0));
+                    if h > 0.0 {
+                        self.push_text(Rect::new(x, content_bottom, width, h), label, style, 0);
+                    }
+                    content_bottom += 26.88;
+                }
+                let line_y = content_bottom + 24.0;
+                if line_y <= rect.bottom() {
+                    let color = self.border_color();
+                    self.fill(
+                        Rect::new(rect.x + 1.0, line_y, (rect.width - 2.0).max(0.0), 1.0),
+                        Radii::ZERO,
+                        color,
+                    );
+                }
             }
             Role::BottomSheet => {
-                let width = 32.0f32.min((rect.width - 16.0).max(0.0));
-                if width > 0.0 && rect.height > 12.0 {
-                    let color = self.muted().with_alpha(0.45);
-                    let bar = Rect::new(rect.center().x - width / 2.0, rect.y + 8.0, width, 4.0);
-                    self.fill(bar, Radii::uniform(2.0), color);
+                let x = rect.x + 24.0;
+                let width = (rect.width - 48.0).max(0.0);
+                let title = {
+                    let raw = self.node.label.trim();
+                    if raw.is_empty() {
+                        "Sheet".to_string()
+                    } else {
+                        raw.to_string()
+                    }
+                };
+                let mut title_style = self.styled(19.0, 600, self.ink_primary());
+                title_style.line_height = 1.5;
+                title_style.letter_spacing = -0.19;
+                let mut y = rect.y + 24.0;
+                let title_h = 28.5_f32.min((rect.bottom() - y).max(0.0));
+                if title_h > 0.0 {
+                    self.push_text(Rect::new(x, y, width, title_h), &title, title_style, 0);
+                    y += 28.5;
+                }
+                let mut subtitle_h = 0.0;
+                if let Some(description) = self
+                    .node
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    y += 8.0;
+                    let mut style = self.styled(13.0, 400, self.ink_secondary());
+                    style.line_height = 1.5;
+                    let h = 19.5_f32.min((rect.bottom() - y).max(0.0));
+                    if h > 0.0 {
+                        self.push_text(Rect::new(x, y, width, h), description, style, 0);
+                    }
+                    subtitle_h = 8.0 + 19.5;
+                }
+                let line_y = rect.y + 24.0 + 28.5 + subtitle_h + 16.0;
+                if line_y <= rect.bottom() {
+                    let color = self.border_color();
+                    self.fill(
+                        Rect::new(rect.x + 1.0, line_y, (rect.width - 2.0).max(0.0), 1.0),
+                        Radii::ZERO,
+                        color,
+                    );
                 }
             }
             _ => {}
@@ -2430,139 +2687,153 @@ impl<'a> RoleDraw<'a> {
 
     fn draw_toast(&mut self) {
         let rect = self.rect;
-        let lower = self.description_lower();
-        let dot_color = if lower.contains("success") || lower.contains("online") {
-            self.success()
-        } else if lower.contains("error") || lower.contains("danger") || lower.contains("fail") {
-            self.danger()
-        } else if lower.contains("warning") || lower.contains("warn") {
-            self.warning()
-        } else {
-            self.accent()
-        };
-        let diameter = 8.0f32.min(rect.height * 0.4).max(4.0);
-        let dot = Rect::new(
-            rect.x + 12.0,
-            rect.center().y - diameter / 2.0,
-            diameter,
-            diameter,
+        let dot_color = self
+            .theme
+            .token_color_or("--accent-dot", self.ink_primary());
+        let halo = self
+            .theme
+            .token_color_or("--accent-halo", Color::new(0.094, 0.094, 0.106, 0.12));
+        let dot_y = rect.center().y;
+        let halo_d = 12.0_f32.min(rect.height * 0.6).max(6.0);
+        self.fill(
+            Rect::new(rect.x + 16.0 - 3.0, dot_y - halo_d / 2.0, halo_d, halo_d),
+            Radii::uniform(halo_d / 2.0),
+            halo,
         );
-        self.fill(dot, Radii::uniform(diameter / 2.0), dot_color);
-        if self.node.actions.contains(&Action::Close) {
-            let size = 14.0f32.min(rect.height * 0.6).max(8.0);
-            let x = rect.right() - size - 10.0;
-            let y = rect.center().y - size / 2.0;
-            if x >= rect.x {
-                let muted = self.muted();
-                self.icon("x", Rect::new(x, y, size, size), size, muted);
+        self.fill(
+            Rect::new(rect.x + 16.0, dot_y - 3.0, 6.0, 6.0),
+            Radii::uniform(3.0),
+            dot_color,
+        );
+        let hint = "click to dismiss";
+        let mut hint_style = self.mono_style(10.0, self.ink_muted());
+        hint_style.weight = 400;
+        hint_style.line_height = 1.35;
+        hint_style.letter_spacing = 0.7;
+        hint_style.text_transform = TextTransform::Uppercase;
+        let hint_w = self.text.measure(hint, &hint_style, None).width.max(0.0);
+        let hint_x = rect.right() - 16.0 - hint_w;
+        let hint_h = 13.5_f32.min(rect.height);
+        if hint_x > rect.x + 16.0 {
+            self.push_text(
+                Rect::new(hint_x, rect.center().y - hint_h / 2.0, hint_w, hint_h),
+                hint,
+                hint_style,
+                0,
+            );
+            let divider_x = hint_x - 12.0 - 1.0;
+            if divider_x > rect.x {
+                let color = self.border_color();
+                self.fill(
+                    Rect::new(
+                        divider_x,
+                        rect.center().y - 7.0,
+                        1.0,
+                        14.0_f32.min(rect.height),
+                    ),
+                    Radii::ZERO,
+                    color,
+                );
+            }
+        }
+        let label = {
+            let raw = self.node.label.trim();
+            if raw.is_empty() {
+                self.node.value.as_deref().unwrap_or("").trim().to_string()
+            } else {
+                raw.to_string()
+            }
+        };
+        if !label.is_empty() {
+            let mut style = self.styled(13.0, 400, self.ink_primary());
+            style.line_height = 1.5;
+            let text_x = rect.x + 16.0 + 6.0 + 12.0;
+            let text_right = if hint_x > rect.x + 16.0 {
+                hint_x - 12.0 - 16.0
+            } else {
+                rect.right() - 16.0
+            };
+            let w = (text_right - text_x).max(0.0);
+            let h = 19.5_f32.min(rect.height);
+            if w > 0.0 && h > 0.0 {
+                let r = center_text_rect(
+                    self.text,
+                    &label,
+                    &style,
+                    Rect::new(text_x, rect.center().y - h / 2.0, w, h),
+                );
+                self.push_text(r, &label, style, 0);
             }
         }
     }
 
     fn draw_command_palette(&mut self) {
         let rect = self.rect;
-        let has_search_child = self
-            .node
-            .children
-            .iter()
-            .any(|child| matches!(child.role, Role::Search | Role::TextInput));
-        if has_search_child {
-            return;
-        }
-        let label = self.node.label.trim().to_string();
-        if !label.is_empty() {
-            let style = self.styled(13.0, 500, self.foreground);
-            let area = Rect::new(
-                rect.x + 12.0,
-                rect.y + 10.0,
-                (rect.width - 24.0).max(0.0),
-                20.0,
-            );
-            self.push_text(area, &label, style, 0);
-            return;
-        }
-        let size = 16.0f32
-            .min((rect.height - 16.0).max(0.0))
-            .min((rect.width - 16.0).max(0.0));
-        if size < 8.0 {
-            return;
-        }
-        let icon_rect = Rect::new(rect.x + 12.0, rect.y + 12.0, size, size);
-        let muted = self.muted();
-        self.icon("search", icon_rect, size, muted);
-        let label_x = icon_rect.right() + 8.0;
-        let area = Rect::new(
-            label_x,
-            rect.y + 10.0,
-            (rect.right() - 12.0 - label_x).max(0.0),
-            20.0,
+        let input = Rect::new(
+            rect.x + 12.0,
+            rect.y + 12.0,
+            (rect.width - 24.0).max(0.0),
+            36.0_f32.min((rect.height - 24.0).max(0.0)),
         );
-        if !area.is_empty() {
-            let style = self.styled(12.5, 400, muted);
-            let placeholder = "Search commands…";
-            let r = center_text_rect(self.text, placeholder, &style, area);
-            self.push_text(r, placeholder, style, 0);
-        }
-    }
-
-    fn draw_loading_overlay(&mut self) {
-        let rect = self.rect;
-        let viewport = Rect::new(
-            0.0,
-            0.0,
-            self.layout.viewport.width,
-            self.layout.viewport.height,
-        );
-        let card_area = if rect.width <= 240.0 && rect.height <= 140.0 {
-            rect
-        } else {
-            viewport
-        };
-        if card_area.is_empty() {
+        if input.is_empty() || input.height < 8.0 {
             return;
         }
-        let card_w = 200.0f32
-            .min((card_area.width - 24.0).max(0.0))
-            .max(80.0)
-            .min(card_area.width.max(1.0));
-        let card_h = 104.0f32
-            .min((card_area.height - 24.0).max(0.0))
-            .max(60.0)
-            .min(card_area.height.max(1.0));
-        let card = Rect::new(
-            card_area.center().x - card_w / 2.0,
-            card_area.center().y - card_h / 2.0,
-            card_w,
-            card_h,
-        );
-        let bg = self.surface_raised();
+        let canvas = self
+            .theme
+            .token_color_or("--surface-canvas", self.theme.background());
         let border = self.border_color();
+        let shadow = ShadowSpec {
+            offset_x: 0.0,
+            offset_y: 1.0,
+            blur: 2.0,
+            spread: 0.0,
+            color: Color::new(0.0, 0.0, 0.0, 0.05),
+        };
         self.push_rect(
-            card,
-            Radii::uniform(12.0),
-            Some(bg),
+            input,
+            Radii::uniform(8.0),
+            Some(canvas),
             Some(BorderSpec {
                 width: 1.0,
                 colors: [border; 4],
             }),
-            Some(ShadowSpec {
-                offset_x: 0.0,
-                offset_y: 8.0,
-                blur: 24.0,
-                spread: 0.0,
-                color: Color::new(0.0, 0.0, 0.0, 0.18),
-            }),
+            Some(shadow),
         );
-        let icon_size = 24.0f32.min(card.height * 0.35).max(12.0);
+        let props = self.node.compile_props();
+        let free = props.free_text().trim();
+        let placeholder = if free.is_empty() {
+            "Type a command…"
+        } else {
+            free
+        };
+        let muted = self.ink_muted();
+        let mut style = self.styled(14.0, 400, muted);
+        style.line_height = 1.5;
+        style.letter_spacing = 0.0;
+        let h = 21.0_f32.min(input.height);
+        let text_rect = Rect::new(
+            input.x + 12.0,
+            input.center().y - h / 2.0,
+            (input.width - 24.0).max(0.0),
+            h,
+        );
+        if !text_rect.is_empty() {
+            let r = center_text_rect(self.text, placeholder, &style, text_rect);
+            self.push_text(r, placeholder, style, 0);
+        }
+        let icon_size = 16.0_f32.min(input.height - 8.0).max(8.0);
         let icon_rect = Rect::new(
-            card.center().x - icon_size / 2.0,
-            card.y + 18.0,
+            input.x + 12.0,
+            input.center().y - icon_size / 2.0,
             icon_size,
             icon_size,
         );
-        let accent = self.accent();
-        self.icon("loader", icon_rect, icon_size, accent);
-        let label = {
+        self.icon("search", icon_rect, icon_size, muted);
+    }
+
+    fn draw_loading_overlay(&mut self) {
+        let rect = self.rect;
+        let title = {
             let raw = self.node.label.trim();
             if raw.is_empty() {
                 "Loading".to_string()
@@ -2570,33 +2841,68 @@ impl<'a> RoleDraw<'a> {
                 raw.to_string()
             }
         };
-        let label_y = icon_rect.bottom() + 8.0;
-        if label_y < card.bottom() - 6.0 {
-            let style = self.styled(13.0, 500, self.foreground);
-            let area = Rect::new(
-                card.x + 8.0,
-                label_y,
-                (card.width - 16.0).max(0.0),
-                20.0f32.min(card.bottom() - label_y),
-            );
-            self.text_centered(area, &label, style, 0);
-        }
         let description = self
             .node
             .description
             .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if !description.is_empty() && label_y + 22.0 < card.bottom() - 6.0 {
-            let style = self.styled(11.0, 400, self.muted());
-            let area = Rect::new(
-                card.x + 8.0,
-                label_y + 20.0,
-                (card.width - 16.0).max(0.0),
-                14.0f32.min(card.bottom() - (label_y + 20.0) - 4.0),
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let ink = self.ink_primary();
+        let secondary = self.ink_secondary();
+        let mut title_style = self.styled(13.5, 500, ink);
+        title_style.line_height = 1.5;
+        let mut desc_style = self.styled(12.5, 400, secondary);
+        desc_style.line_height = 1.5;
+        let max_w = (rect.width - 48.0).max(0.0);
+        let title_w = self
+            .text
+            .measure(&title, &title_style, Some(max_w.max(1.0)))
+            .width
+            .min(max_w);
+        let desc_w = description
+            .as_deref()
+            .map(|text| {
+                self.text
+                    .measure(text, &desc_style, Some(max_w.max(1.0)))
+                    .width
+                    .min(max_w)
+            })
+            .unwrap_or(0.0);
+        let col_w = title_w.max(desc_w);
+        let spinner = 18.0_f32;
+        let gap = 12.0_f32;
+        let total_w = spinner + gap + col_w;
+        let inner = rect.inset(24.0);
+        let start_x = (rect.center().x - total_w / 2.0).max(inner.x);
+        let title_h = 20.25_f32;
+        let desc_h = 18.75_f32;
+        let col_h = title_h
+            + if description.is_some() {
+                2.0 + desc_h
+            } else {
+                0.0
+            };
+        let top = rect.center().y - col_h / 2.0;
+        let spinner_rect = Rect::new(start_x, rect.center().y - spinner / 2.0, spinner, spinner);
+        self.draw_spinner_ring(spinner_rect, spinner, ink);
+        let text_x = start_x + spinner + gap;
+        let w = (rect.right() - 24.0 - text_x).max(col_w.min(max_w));
+        if w > 0.0 {
+            self.push_text(
+                Rect::new(text_x, top, w.min(col_w.max(1.0)), title_h),
+                &title,
+                title_style,
+                0,
             );
-            self.text_centered(area, &description, style, 0);
+            if let Some(description) = description.as_deref() {
+                self.push_text(
+                    Rect::new(text_x, top + title_h + 2.0, w.min(col_w.max(1.0)), desc_h),
+                    description,
+                    desc_style,
+                    0,
+                );
+            }
         }
     }
 
@@ -6456,8 +6762,211 @@ mod tests {
         assert_eq!(dialog_fill_z, crate::overlay::z_order(Role::Dialog) as i32);
         assert!(scrim.fill.expect("scrim color").a > 0.25);
         assert!(
-            !images_in(&scene, dialog_rect).is_empty(),
-            "dialog close icon"
+            images_in(&scene, dialog_rect).is_empty(),
+            "HTML dialog has no chrome icon"
+        );
+        assert!(texts(&scene).iter().any(|text| text == "DIALOG"));
+    }
+
+    #[test]
+    fn dialog_flow_anatomy_separates_header_body_and_footer() {
+        let dialog = Node::new("dialog", Role::Dialog, "Confirm changes")
+            .action(Action::Close)
+            .style(trel_core::NodeStyle::new().with_width(trel_core::Dimension::Px(420.0)))
+            .child(Node::new(
+                "body",
+                Role::Text,
+                "Save changes to this workspace?",
+            ))
+            .child(Node::new("cancel", Role::Button, "Cancel").action(Action::Click))
+            .child(
+                Node::new("save", Role::Button, "Save")
+                    .variant("primary")
+                    .action(Action::Click),
+            );
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(dialog));
+        let (layout, scene) = build_scene_with_scene_options(&tree);
+        let rect = layout.boxes["dialog"].rect;
+        approx_rect_width(rect.width, 328.0);
+        let all_texts = texts(&scene);
+        assert!(all_texts.contains(&"DIALOG".to_string()), "{all_texts:?}");
+        assert!(all_texts.contains(&"Confirm changes".to_string()));
+        assert!(all_texts
+            .iter()
+            .any(|text| text.starts_with("Save changes")));
+        let body = layout.boxes["body"].rect;
+        let cancel = layout.boxes["cancel"].rect;
+        let save = layout.boxes["save"].rect;
+        assert!(body.y >= rect.y + 24.0 + 18.0 + 8.0 + 25.0);
+        assert!(cancel.right() <= save.x);
+        assert!((save.right() - (rect.right() - 24.0)).abs() <= 0.75);
+        assert!((save.bottom() - (rect.bottom() - 24.0)).abs() <= 0.75);
+        assert!(body.bottom() <= cancel.y);
+        // Buttons use the HTML primary/secondary heuristic.
+        let cancel_fill = scene.commands.iter().find_map(|command| match command {
+            SceneCommand::Rect(cmd) if cmd.rect == cancel && cmd.fill.is_some() => cmd.fill,
+            _ => None,
+        });
+        let save_fill = scene.commands.iter().find_map(|command| match command {
+            SceneCommand::Rect(cmd) if cmd.rect == save && cmd.fill.is_some() => cmd.fill,
+            _ => None,
+        });
+        assert_ne!(cancel_fill, save_fill);
+    }
+
+    #[test]
+    fn overlay_hidden_expanded_false_is_not_rendered() {
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App")
+                .child(
+                    Node::new("sheet", Role::BottomSheet, "Hidden sheet")
+                        .expanded(false)
+                        .child(Node::new("sheet-body", Role::Text, "Hidden sheet body")),
+                )
+                .child(
+                    Node::new("confirm", Role::ConfirmDialog, "Hidden confirm")
+                        .expanded(false)
+                        .child(Node::new("confirm-action", Role::Button, "Hidden action")),
+                )
+                .child(
+                    Node::new("menu", Role::PopupMenu, "")
+                        .expanded(false)
+                        .child(Node::new("menu-item", Role::Button, "Hidden item")),
+                )
+                .child(
+                    Node::new("context", Role::ContextMenu, "")
+                        .expanded(false)
+                        .child(Node::new("context-item", Role::Button, "Hidden context")),
+                ),
+        );
+        let (_, scene) = build_scene_with_scene_options(&tree);
+        let all_texts = texts(&scene);
+        for hidden in [
+            "Hidden sheet",
+            "Hidden sheet body",
+            "Hidden confirm",
+            "Hidden action",
+            "Hidden item",
+            "Hidden context",
+        ] {
+            assert!(
+                !all_texts.iter().any(|text| text == hidden),
+                "hidden overlay text {hidden:?} rendered: {all_texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn confirm_dialog_renders_message_and_right_aligned_actions() {
+        let confirm = Node::new("confirm", Role::ConfirmDialog, "Delete workspace")
+            .description("This action cannot be undone.")
+            .style(trel_core::NodeStyle::new().with_width(trel_core::Dimension::Px(360.0)))
+            .child(Node::new("cancel", Role::Button, "Cancel").action(Action::Click))
+            .child(
+                Node::new("delete", Role::Button, "Delete")
+                    .variant("destructive")
+                    .action(Action::Click),
+            );
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(confirm));
+        let (layout, scene) = build_scene_with_scene_options(&tree);
+        let rect = layout.boxes["confirm"].rect;
+        let all_texts = texts(&scene);
+        assert!(all_texts.contains(&"Delete workspace".to_string()));
+        assert!(all_texts.contains(&"This action cannot be undone.".to_string()));
+        assert!(images_in(&scene, rect).is_empty(), "no alert icon");
+        let cancel = layout.boxes["cancel"].rect;
+        let delete = layout.boxes["delete"].rect;
+        assert!(cancel.right() <= delete.x);
+        assert!((delete.right() - (rect.right() - 24.0)).abs() <= 0.75);
+        assert!((delete.bottom() - (rect.bottom() - 24.0)).abs() <= 0.75);
+    }
+
+    #[test]
+    fn menu_items_and_command_palette_match_html_rows() {
+        let menu = Node::new("menu", Role::PopupMenu, "")
+            .expanded(true)
+            .child(
+                Node::new("rename", Role::Button, "Rename")
+                    .description("⌘R")
+                    .action(Action::Click),
+            )
+            .child(Node::new("delete", Role::Button, "Delete").action(Action::Click));
+        let palette = Node::new("palette", Role::CommandPalette, "Commands")
+            .style(trel_core::NodeStyle::new().with_width(trel_core::Dimension::Px(400.0)))
+            .child(
+                Node::new("theme", Role::Button, "Toggle theme")
+                    .description("⌘K")
+                    .action(Action::Click),
+            );
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App")
+                .child(menu)
+                .child(palette),
+        );
+        let (layout, scene) = build_scene_with_scene_options(&tree);
+        let all_texts = texts(&scene);
+        assert!(all_texts.contains(&"Rename".to_string()));
+        assert!(all_texts.contains(&"⌘R".to_string()));
+        assert!(all_texts.contains(&"Type a command…".to_string()));
+        assert!(all_texts.contains(&"⌘K".to_string()));
+        let menu_rect = layout.boxes["menu"].rect;
+        let rename = layout.boxes["rename"].rect;
+        assert!((rename.x - (menu_rect.x + 4.0)).abs() <= 0.75);
+        assert!(rename.width >= menu_rect.width - 8.5);
+        // Menu row text is left aligned, not centered like a regular button.
+        let rename_text = scene
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                SceneCommand::Text(text) if text.text == "Rename" => Some(text),
+                _ => None,
+            })
+            .expect("rename text");
+        assert!(rename_text.rect.x <= rename.x + 10.0);
+        // No dark primary fill behind menu rows.
+        assert!(!scene.commands.iter().any(|command| match command {
+            SceneCommand::Rect(cmd) => {
+                cmd.rect == rename
+                    && cmd
+                        .fill
+                        .is_some_and(|fill| fill.to_rgba8() == [0x18, 0x18, 0x1B, 0xFF])
+            }
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn popover_and_toast_use_html_content_and_hint() {
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App")
+                .child(
+                    Node::new("pop", Role::Popover, "Details")
+                        .description("Quick actions")
+                        .style(
+                            trel_core::NodeStyle::new().with_width(trel_core::Dimension::Px(210.0)),
+                        )
+                        .child(Node::new("pop-body", Role::Text, "Anchored popover body")),
+                )
+                .child(Node::new("toast", Role::Toast, "Changes saved")),
+        );
+        let (layout, scene) = build_scene_with_scene_options(&tree);
+        let all_texts = texts(&scene);
+        assert!(all_texts.contains(&"Details".to_string()));
+        assert!(all_texts.contains(&"Quick actions".to_string()));
+        assert!(all_texts.contains(&"Anchored popover body".to_string()));
+        assert!(all_texts.contains(&"Changes saved".to_string()));
+        assert!(all_texts.contains(&"click to dismiss".to_string()));
+        let pop = layout.boxes["pop"].rect;
+        let body = layout.boxes["pop-body"].rect;
+        assert!(body.y >= pop.y + 4.0 + 19.5 + 8.0 + 19.0);
+        let toast = layout.boxes["toast"].rect;
+        assert!(toast.width > 0.0 && toast.bottom() <= 260.0);
+    }
+
+    fn approx_rect_width(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() <= 0.75,
+            "expected width {expected}, got {actual}"
         );
     }
 
@@ -7291,7 +7800,7 @@ mod tests {
     }
 
     #[test]
-    fn loading_overlay_emits_scrim_centered_card_loader_and_label() {
+    fn loading_overlay_renders_inline_panel_spinner_and_text() {
         let overlay = Node::new("loading", Role::LoadingOverlay, "Loading data")
             .description("Fetching records")
             .style(fixed_size_style(320.0, 200.0));
@@ -7301,28 +7810,32 @@ mod tests {
         let all_texts = texts(&scene);
         assert!(all_texts.contains(&"Loading data".to_string()));
         assert!(all_texts.contains(&"Fetching records".to_string()));
-        assert!(!images_in(&scene, rect).is_empty(), "loader icon");
-        let scrim = scene.commands.iter().find_map(|command| match command {
+        assert!(scene.commands.iter().any(|command| matches!(
+            command,
+            SceneCommand::Rect(cmd)
+                if cmd.rect == rect && cmd.fill.is_some() && cmd.border.is_some() && cmd.shadow.is_none()
+        )));
+        assert!(!scene.commands.iter().any(|command| matches!(
+            command,
             SceneCommand::Rect(cmd)
                 if cmd.rect.width == 360.0
                     && cmd.rect.height == 260.0
                     && cmd.z_index > 0
-                    && cmd.fill.is_some_and(|fill| fill.a > 0.25 && fill.a < 0.9) =>
-            {
-                Some(cmd.z_index)
-            }
-            _ => None,
-        });
-        assert!(scrim.is_some_and(|z| z > 0), "loading scrim above content");
-        assert!(scene.commands.iter().any(|command| matches!(
-            command,
-            SceneCommand::Rect(cmd)
-                if cmd.fill.is_some()
-                    && cmd.shadow.is_some()
-                    && cmd.rect.width < rect.width
-                    && cmd.rect.height < rect.height
-                    && cmd.z_index > 0
+                    && cmd.fill.is_some()
         )));
+        let spinner_dots = scene
+            .commands
+            .iter()
+            .filter(|command| match command {
+                SceneCommand::Rect(cmd) => {
+                    cmd.rect.width <= 4.0
+                        && cmd.rect.center().x >= rect.x
+                        && cmd.rect.center().x <= rect.right()
+                }
+                _ => false,
+            })
+            .count();
+        assert!(spinner_dots >= 20, "spinner ring dots: {spinner_dots}");
     }
 
     #[test]

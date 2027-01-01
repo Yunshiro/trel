@@ -707,10 +707,6 @@ fn bottom_border(name: &str) -> Border {
     border_side(name, 1.0, sides(false, false, true, false))
 }
 
-fn left_border(name: &str) -> Border {
-    border_side(name, 1.0, sides(false, false, false, true))
-}
-
 fn radius_tok(name: &str) -> Radius {
     Radius::Token(format!("radius.{name}"))
 }
@@ -1011,9 +1007,10 @@ fn tooltip_style() -> NodeStyle {
         .background(token("accent.default"))
         .foreground(token("accent.ink"))
         .border(no_border())
-        .radius(radius_tok("md"))
-        .padding(edges(12.0, 6.0))
+        .radius(radius_tok("sm"))
+        .padding(edges(8.0, 8.0))
         .gap(px(4.0))
+        .max_width(px(260.0))
         .shadow(shadow_tok("tooltip"))
         .text(body_text("xs", 500, 1.35))
 }
@@ -1348,30 +1345,41 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .with_height(px(1.0))
             .padding(all_edges(0.0))
             .shrink(0.0),
-        Dialog | ConfirmDialog => {
-            overlay_style("lg", 24.0, 16.0, shadow_tok("dialog")).max_width(px(512.0))
-        }
+        Dialog => overlay_style("lg", 24.0, 16.0, shadow_tok("dialog")).max_width(px(540.0)),
+        ConfirmDialog => overlay_style("lg", 24.0, 12.0, shadow_tok("dialog")).max_width(px(420.0)),
         Drawer => NodeStyle::new()
             .background(token("surface.overlay"))
             .foreground(token("text.primary"))
-            .border(left_border("border.default"))
-            .radius(Radius::Uniform(0.0))
+            .border(border("border.default"))
+            .radius(radius_tok("lg"))
             .padding(all_edges(24.0))
             .gap(px(16.0))
-            .shadow(shadow_tok("drawer"))
-            .max_width(px(384.0))
+            .shadow(shadow_tok("dialog"))
+            .max_width(px(420.0))
             .text(body_text("sm", 400, 1.5)),
-        BottomSheet => overlay_style("xl", 24.0, 16.0, shadow_tok("sheet")),
-        Toast => overlay_style("lg", 16.0, 12.0, shadow_tok("toast"))
-            .min_width(px(280.0))
-            .max_width(px(420.0)),
+        BottomSheet => overlay_style("lg", 24.0, 16.0, shadow_tok("dialog")).max_width(px(680.0)),
+        Toast => overlay_style("md", 12.0, 12.0, shadow_tok("toast"))
+            .padding(edges(16.0, 12.0))
+            .text(TextStyle {
+                font_size: Some(FontSize::Px(13.0)),
+                font_weight: Some(400),
+                line_height: Some(LineHeight::Multiple(1.5)),
+                ..body_text("sm", 400, 1.5)
+            }),
         Tooltip => tooltip_style(),
-        Popover => overlay_style("md", 16.0, 8.0, shadow_tok("float")).min_width(px(240.0)),
-        HoverCard => overlay_style("md", 16.0, 8.0, shadow_tok("float")).min_width(px(256.0)),
-        PopupMenu | ContextMenu => {
-            overlay_style("md", 4.0, 2.0, shadow_tok("float")).min_width(px(160.0))
+        Popover | HoverCard => {
+            overlay_style("md", 4.0, 8.0, shadow_tok("float")).max_width(px(300.0))
         }
-        CommandPalette => overlay_style("xl", 8.0, 4.0, shadow_tok("dialog")).min_width(px(320.0)),
+        PopupMenu | ContextMenu => overlay_style("md", 4.0, 2.0, shadow_tok("float"))
+            .min_width(px(200.0))
+            .max_width(px(320.0))
+            .text(TextStyle {
+                font_size: Some(FontSize::Px(13.0)),
+                font_weight: Some(400),
+                line_height: Some(LineHeight::Multiple(1.5)),
+                ..body_text("sm", 400, 1.5)
+            }),
+        CommandPalette => overlay_style("lg", 12.0, 8.0, shadow_tok("dialog")).max_width(px(460.0)),
         Empty => NodeStyle::new()
             .foreground(token("text.muted"))
             .border(dashed_border("border.default"))
@@ -1541,14 +1549,16 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .text(body_text_px(12.5, 500, 1.4))
             .state(StyleState::Disabled, NodeStyle::new().opacity(0.45)),
         LoadingOverlay => NodeStyle::new()
-            .background(token("surface.overlay").with_alpha(0.85))
+            .background(token("surface.subtle"))
             .foreground(token("text.secondary"))
-            .border(no_border())
-            .padding(all_edges(16.0))
-            .gap(px(8.0))
+            .border(border("border.default"))
+            .radius(radius_tok("lg"))
+            .padding(all_edges(24.0))
+            .gap(px(12.0))
+            .min_height(px(120.0))
             .align(Align::Center)
             .justify(Justify::Center)
-            .text(body_text("sm", 400, 1.4)),
+            .text(body_text("sm", 400, 1.5)),
         Scrollbar => NodeStyle::new()
             .background(token("surface.active"))
             .border(no_border())
@@ -1736,14 +1746,19 @@ pub fn variant_style(role: trel_core::Role, variant: &str) -> NodeStyle {
             "secondary" => NodeStyle::new()
                 .background(token("surface.subtle"))
                 .foreground(token("text.primary"))
-                .border(transparent_border())
+                .border(border("border.default"))
+                .shadow(ShadowRef::None)
                 .state(
                     StyleState::Hover,
-                    NodeStyle::new().background(token("surface.active")),
+                    NodeStyle::new()
+                        .background(token("surface.hover"))
+                        .border(border("border.default")),
                 )
                 .state(
                     StyleState::Pressed,
-                    NodeStyle::new().background(token("surface.active")),
+                    NodeStyle::new()
+                        .background(token("surface.hover"))
+                        .border(border("border.default")),
                 )
                 .state(StyleState::Focused, focus_style())
                 .state(StyleState::Disabled, disabled_style()),
@@ -3302,7 +3317,7 @@ mod tests {
 
         let dialog = light.resolve_node(&Node::new("d", Role::Dialog, "Dialog"));
         assert_eq!(dialog.radius, Some(CompiledRadius::uniform(10.0)));
-        assert_eq!(dialog.max_width, Some(ResolvedDimension::Px(512.0)));
+        assert_eq!(dialog.max_width, Some(ResolvedDimension::Px(540.0)));
 
         let checkbox = light.resolve_node(&Node::new("cb", Role::Checkbox, "Accept").with_state(
             NodeState {

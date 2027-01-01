@@ -1257,6 +1257,7 @@ mod tests {
     #[test]
     fn hover_and_focus_change_button_scene_style() {
         let tree = root(vec![CoreNode::new("go", Role::Button, "Go")
+            .variant("primary")
             .action(Action::Click)
             .style(
                 trel_core::NodeStyle::new()
@@ -1457,6 +1458,7 @@ mod tests {
 
     fn button_tree() -> SemanticTree {
         root(vec![CoreNode::new("go", Role::Button, "Go")
+            .variant("primary")
             .action(Action::Click)
             .style(
                 trel_core::NodeStyle::new()

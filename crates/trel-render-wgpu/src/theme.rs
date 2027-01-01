@@ -82,6 +82,26 @@ impl WgpuTheme {
     }
 
     pub fn resolve_style(&self, node: &Node) -> CompiledStyle {
+        if node.role == trel_core::Role::Button
+            && node
+                .variant
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+        {
+            let effective = if button_is_primary(node) {
+                "primary"
+            } else {
+                "secondary"
+            };
+            return self.style_resolver().resolve(
+                node.role,
+                Some(effective),
+                node.size.as_deref(),
+                &node.state,
+                node.style.as_ref(),
+            );
+        }
         self.style_resolver().resolve_node(node)
     }
 
@@ -186,6 +206,15 @@ impl WgpuTheme {
             self.token_color_or("--border-focus", Color::BLACK),
         )
     }
+}
+
+fn button_is_primary(node: &Node) -> bool {
+    let label = node.label.to_ascii_lowercase();
+    node.id.ends_with("/primary")
+        || node.id.ends_with("/new")
+        || label.starts_with("save")
+        || label.starts_with("create")
+        || label.starts_with("new ")
 }
 
 /// Parses a CSS px token (`12px`) or bare number.

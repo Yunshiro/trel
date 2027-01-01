@@ -3572,8 +3572,20 @@ mod tests {
             &mut text,
         );
         assert!(events.is_empty());
-        assert_eq!(state.focused, None);
-        assert_eq!(state.pressed, None);
+        assert_eq!(state.focused.as_deref(), Some("go"));
+        assert_eq!(state.pressed.as_deref(), Some("go"));
+        let escape = state.handle_event(
+            InputEvent::KeyPress {
+                key: Key::Escape,
+                modifiers: Modifiers::default(),
+                text: None,
+            },
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert!(escape.is_empty(), "inline loading panel is non-dismissable");
     }
 
     #[test]
@@ -4296,11 +4308,12 @@ mod tests {
         let theme = WgpuTheme::light();
         let mut text = TextEngine::new();
         let mut state = InputState::new();
-        // Public hit testing respects the modal scope.
+        // LoadingOverlay is an inline status panel in HTML, so it does not
+        // block pointer interaction with background controls.
         let hit = state
             .hit_test(&tree, &layout, Point::new(20.0, 20.0))
             .map(|node| node.id.as_str());
-        assert_ne!(hit, Some("go"));
+        assert_eq!(hit, Some("go"));
         state.handle_event(
             InputEvent::PointerMove {
                 position: Point::new(20.0, 20.0),
@@ -4310,8 +4323,8 @@ mod tests {
             &theme,
             &mut text,
         );
-        assert_ne!(state.hovered.as_deref(), Some("go"));
-        let events = state.handle_event(
+        assert_eq!(state.hovered.as_deref(), Some("go"));
+        state.handle_event(
             InputEvent::PointerDown {
                 position: Point::new(20.0, 20.0),
                 button: PointerButton::Primary,
@@ -4321,9 +4334,7 @@ mod tests {
             &theme,
             &mut text,
         );
-        assert!(events.is_empty());
-        assert_eq!(state.focused, None);
-        assert_eq!(state.pressed, None);
+        assert_eq!(state.pressed.as_deref(), Some("go"));
         let events = state.handle_event(
             InputEvent::PointerUp {
                 position: Point::new(20.0, 20.0),
@@ -4334,7 +4345,9 @@ mod tests {
             &theme,
             &mut text,
         );
-        assert!(events.is_empty());
+        assert!(events
+            .iter()
+            .any(|event| event.action == Action::Click && event.role == Role::Button));
     }
 
     #[test]

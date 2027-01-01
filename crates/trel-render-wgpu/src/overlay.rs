@@ -175,14 +175,12 @@ pub fn place_overlay(
 /// Paints above normal content, in ascending order.
 pub fn z_order(role: Role) -> u16 {
     match role {
-        Role::Tooltip | Role::Popover | Role::HoverCard | Role::PopupMenu | Role::ContextMenu => {
-            100
-        }
-        Role::Toast => 200,
+        Role::Tooltip | Role::Popover | Role::HoverCard | Role::PopupMenu => 100,
+        Role::ContextMenu => 500,
+        Role::Toast => 420,
         Role::Drawer | Role::BottomSheet => 300,
         Role::Dialog => 320,
         Role::ConfirmDialog => 360,
-        Role::LoadingOverlay => 380,
         Role::CommandPalette => 400,
         _ => 0,
     }
@@ -278,7 +276,6 @@ pub fn is_overlay_role(role: Role) -> bool {
             | Role::ContextMenu
             | Role::Popover
             | Role::HoverCard
-            | Role::LoadingOverlay
     )
 }
 
@@ -291,13 +288,12 @@ pub fn is_modal_role(role: Role) -> bool {
             | Role::Drawer
             | Role::BottomSheet
             | Role::CommandPalette
-            | Role::LoadingOverlay
     )
 }
 
 /// Whether Escape / outside-clicks may dismiss the overlay.
 pub fn is_dismissable_role(role: Role) -> bool {
-    is_overlay_role(role) && role != Role::LoadingOverlay && role != Role::Tooltip
+    is_overlay_role(role) && role != Role::Tooltip
 }
 
 /// One overlay node in paint/stacking order.
@@ -500,11 +496,12 @@ mod tests {
     #[test]
     fn z_order_and_toast_window_are_stable() {
         assert!(z_order(Role::Button) < z_order(Role::Tooltip));
-        assert!(z_order(Role::Tooltip) < z_order(Role::Toast));
-        assert!(z_order(Role::Toast) < z_order(Role::Drawer));
+        assert!(z_order(Role::Tooltip) < z_order(Role::Drawer));
         assert!(z_order(Role::Drawer) < z_order(Role::Dialog));
         assert!(z_order(Role::Dialog) < z_order(Role::ConfirmDialog));
         assert!(z_order(Role::ConfirmDialog) < z_order(Role::CommandPalette));
+        assert!(z_order(Role::CommandPalette) < z_order(Role::Toast));
+        assert!(z_order(Role::Toast) < z_order(Role::ContextMenu));
         assert_eq!(toast_window(0), (0, 0));
         assert_eq!(toast_window(5), (5, 0));
         assert_eq!(toast_window(8), (5, 3));
@@ -527,14 +524,14 @@ mod tests {
         );
         let entries = overlay_entries(&tree);
         let ids: Vec<&str> = entries.iter().map(|entry| entry.node_id.as_str()).collect();
-        assert_eq!(ids, ["tip", "pop", "toast", "dialog", "inner"]);
+        assert_eq!(ids, ["tip", "pop", "dialog", "inner", "toast"]);
         assert_eq!(
             top_modal(&entries).map(|e| e.node_id.as_str()),
             Some("dialog")
         );
         assert_eq!(
             top_dismissable(&entries).map(|e| e.node_id.as_str()),
-            Some("inner")
+            Some("toast")
         );
         let inner = entries
             .iter()
@@ -546,7 +543,8 @@ mod tests {
             .unwrap();
         assert!(inner.z > dialog.z, "nested overlay above host overlay");
         assert!(is_overlay_role(Role::CommandPalette));
-        assert!(is_modal_role(Role::LoadingOverlay));
+        assert!(!is_overlay_role(Role::LoadingOverlay));
+        assert!(!is_modal_role(Role::LoadingOverlay));
         assert!(!is_dismissable_role(Role::LoadingOverlay));
         assert!(is_dismissable_role(Role::Toast));
     }
@@ -560,12 +558,11 @@ mod tests {
         );
         let entries = overlay_entries(&tree);
         let ids: Vec<&str> = entries.iter().map(|entry| entry.node_id.as_str()).collect();
-        assert_eq!(ids, ["dialog", "loading"]);
+        assert_eq!(ids, ["dialog"]);
         assert_eq!(entries[0].z, z_order(Role::Dialog));
-        assert_eq!(entries[1].z, z_order(Role::LoadingOverlay));
         assert_eq!(
             top_modal(&entries).map(|entry| entry.node_id.as_str()),
-            Some("loading")
+            Some("dialog")
         );
     }
 
@@ -580,9 +577,9 @@ mod tests {
         );
         let entries = overlay_entries(&tree);
         let ids: Vec<&str> = entries.iter().map(|entry| entry.node_id.as_str()).collect();
-        assert_eq!(ids, ["toast", "pop"]);
-        assert_eq!(entries[0].z, z_order(Role::Toast));
-        assert_eq!(entries[1].z, z_order(Role::Popover) + 150);
+        assert_eq!(ids, ["pop", "toast"]);
+        assert_eq!(entries[0].z, z_order(Role::Popover) + 150);
+        assert_eq!(entries[1].z, z_order(Role::Toast));
         assert_eq!(
             effective_z(&Node::new("plain", Role::Button, "Go"), None),
             0

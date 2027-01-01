@@ -185,9 +185,20 @@ The first-round adversarial review findings are addressed in code/tests:
   filtering and caret navigation; Slider renders its label/output head, filled
   track and thumb; DatePicker/Calendar render the 280px calendar card with
   Monday-start grid, prev/next nav arrows, selected day and footer.
-  Remaining visual differences are mostly CSS-only effects, component-specific
-  rich recipes, reduced-motion/preference hooks, overlay flow anatomy,
-  per-day/nav hit targets, and exact per-role focus-ring/inset-shadow parity.
+  Overlay roles now match the HTML flow anatomy: Dialog/ConfirmDialog have
+  eyebrow/title/body/footer partitioning with right-aligned primary/secondary
+  buttons, Drawer has head/body rows and left/right border-shadow variants,
+  BottomSheet has title/subtitle/body rows and respects `expanded=false`;
+  Popover/HoverCard render title/description without a side arrow, menu rows
+  are transparent 13px items with mono meta, CommandPalette paints its 36px
+  input and list rows, Toast has the 6px dot/halo, divider and
+  `click to dismiss` hint, and LoadingOverlay is an inline subtle status panel
+  with the animated spinner instead of a modal scrim. Default Button follows
+  the HTML primary/secondary heuristic (`save`/`create`/`new` primary, others
+  secondary subtle). Remaining visual differences are mostly CSS-only effects,
+  component-specific rich recipes, reduced-motion/preference hooks,
+  per-day/nav/menu hit targets, modal initial-focus/inert/scroll-lock, live
+  CommandPalette filtering, and exact per-role focus-ring/inset-shadow parity.
 - **Media limits**: `Image` loads only local relative raster images when
   `SceneOptions.allow_local_images` + `asset_root` are explicitly configured;
   remote URLs, `data:` sources and traversal/unsafe paths fall back to the
@@ -218,13 +229,16 @@ The first-round adversarial review findings are addressed in code/tests:
   nested overlays stack above hosts) and given modal scrims; input routes
   Escape / outside dismissal to the top modal or dismissable overlay, traps
   focus within modals and restores focus; Tooltip bubbles only paint while
-  their trigger is hovered or focused. DatePicker/TimePicker/ColorPicker and
-  Combobox/MultiSelect do not synthesize popup contents themselves: the host
-  tree supplies the calendar/time/palette/listbox overlay and keyboard
-  activation/option navigation emits declared actions. Hover-delay timers,
-  pointer-anchor placement for context menus and carousel autoplay still
-  depend on the host loop; TreeView has no type-ahead search and Stepper only
-  navigates through declared child actions.
+  their trigger is hovered or focused. BottomSheet/ConfirmDialog/PopupMenu/
+  ContextMenu hide when `expanded=false`; LoadingOverlay is inline flow
+  content. DatePicker/Calendar render the 280px widget directly while
+  TimePicker/ColorPicker/Combobox/MultiSelect do not synthesize popup contents
+  themselves: the host tree supplies the time/palette/listbox overlay and
+  keyboard activation/option navigation emits declared actions. Modal initial
+  focus/inert background/scroll lock, live CommandPalette filtering, hover-delay
+  timers, pointer-anchor placement for context menus and carousel autoplay
+  still depend on the host loop; TreeView has no type-ahead search and Stepper
+  only navigates through declared child actions.
 - **Scrollbar**: visual track/thumb, wheel/PageUp/Down scrolling and direct
   pointer thumb dragging/track click are wired into `InputState` (mapping to
   the enclosing scrollable node's offset); disabled scrollbars ignore input.
@@ -290,7 +304,8 @@ including GPU→CPU readback):
 - End-to-end desktop file-drop QA (winit `DroppedFile` → `InputEvent::FileDropped`
   → Upload action path exists); Upload network transport is intentionally out of
   scope.
-- More animation types (dialog slide/scale, stagger/list enter), reduced-motion option.
+- More animation types (role-specific dialog 160ms/sheet 200ms/toast 180ms slide-up
+  timing, stagger/list enter) and reduced-motion detection.
 - Real-device screen-reader/IME QA and Linux/Windows role golden
   generation/commit (checked-in goldens are macOS; other platforms verify real
   GPU ink and compare goldens when present).

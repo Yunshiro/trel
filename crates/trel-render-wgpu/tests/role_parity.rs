@@ -594,9 +594,12 @@ fn role_scene_markers_cover_dedicated_visuals() {
     for modal in [Role::Dialog, Role::ConfirmDialog] {
         let (layout, scene) = scene_for(modal);
         let rect = layout.boxes["sample"].rect;
+        let modal_texts = texts_in(&scene, rect);
         assert!(
-            images_in(&scene, rect) >= 1,
-            "{} chrome icon",
+            modal_texts
+                .iter()
+                .any(|text| text == "Confirm changes" || text == "Delete workspace"),
+            "{} title text: {modal_texts:?}",
             modal.as_str()
         );
         let overlay_z = trel_render_wgpu::z_order(modal) as i32;
@@ -688,16 +691,31 @@ fn role_scene_markers_cover_dedicated_visuals() {
 
     let (layout, scene) = scene_for(Role::LoadingOverlay);
     let rect = layout.boxes["sample"].rect;
-    assert!((rect.width - 900.0).abs() < 0.5 && (rect.height - 700.0).abs() < 0.5);
+    assert!(rect.width > 300.0, "inline panel width: {rect:?}");
+    assert!(
+        (rect.height - 120.0).abs() < 0.5,
+        "inline panel min-height: {rect:?}"
+    );
     assert!(scene.commands.iter().any(|command| match command {
         SceneCommand::Rect(cmd) => {
-            cmd.fill.is_some_and(|fill| fill.a > 0.25)
-                && (cmd.rect.width - 900.0).abs() < 0.5
-                && (cmd.rect.height - 700.0).abs() < 0.5
-                && cmd.z_index > 0
+            cmd.fill.is_some()
+                && cmd.border.is_some()
+                && (cmd.rect.width - rect.width).abs() < 0.5
+                && (cmd.rect.height - rect.height).abs() < 0.5
         }
         _ => false,
     }));
+    assert!(
+        !scene.commands.iter().any(|command| match command {
+            SceneCommand::Rect(cmd) => {
+                cmd.fill.is_some_and(|fill| fill.a > 0.1 && fill.a < 0.9)
+                    && (cmd.rect.width - 900.0).abs() < 0.5
+                    && (cmd.rect.height - 700.0).abs() < 0.5
+            }
+            _ => false,
+        }),
+        "inline loading panel must not paint a modal scrim"
+    );
     let texts = texts_in(&scene, rect);
     assert!(
         texts.iter().any(|text| text.contains("Loading data")),
@@ -1101,14 +1119,14 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
     (
         Role::Dialog,
         &[
-            RoleMarker::Layout(2),
+            RoleMarker::Layout(3),
             RoleMarker::Texts(&[
+                "DIALOG",
                 "Confirm changes",
                 "Save changes to this workspace?",
                 "Cancel",
                 "Save",
             ]),
-            RoleMarker::Image(1),
         ],
     ),
     (
@@ -1121,7 +1139,6 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
                 "Cancel",
                 "Delete",
             ]),
-            RoleMarker::Image(1),
         ],
     ),
     (
@@ -1140,7 +1157,7 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
     ),
     (
         Role::Toast,
-        &[RoleMarker::Text("Changes saved"), RoleMarker::Image(1)],
+        &[RoleMarker::Texts(&["Changes saved", "click to dismiss"])],
     ),
     (
         Role::Popover,
@@ -1173,16 +1190,13 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
     (
         Role::CommandPalette,
         &[
-            RoleMarker::Layout(3),
-            RoleMarker::Texts(&["Search commands", "Toggle theme", "Open settings"]),
+            RoleMarker::Layout(2),
+            RoleMarker::Texts(&["Type a command…", "Toggle theme", "Open settings"]),
         ],
     ),
     (
         Role::LoadingOverlay,
-        &[
-            RoleMarker::Texts(&["Loading data", "Fetching records"]),
-            RoleMarker::Image(1),
-        ],
+        &[RoleMarker::Texts(&["Loading data", "Fetching records"])],
     ),
     (
         Role::Tooltip,

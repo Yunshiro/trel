@@ -295,6 +295,27 @@ impl LayoutEngine {
             let parent_role = snapshot.parent.map(|parent| snapshots[parent].node.role);
             let mut taffy_style =
                 build_node_style(node, &compiled, theme, index == 0, parent_role, viewport);
+            if matches!(
+                node.role,
+                Role::Dialog
+                    | Role::ConfirmDialog
+                    | Role::Drawer
+                    | Role::BottomSheet
+                    | Role::Popover
+                    | Role::HoverCard
+                    | Role::CommandPalette
+                    | Role::Toast
+            ) {
+                if let Some((top, right, bottom, left)) = overlay_layout_padding(node, theme, text)
+                {
+                    taffy_style.padding = taffy::Rect {
+                        left: LengthPercentage::length(left),
+                        right: LengthPercentage::length(right),
+                        top: LengthPercentage::length(top),
+                        bottom: LengthPercentage::length(bottom),
+                    };
+                }
+            }
             if collapsed_hidden.contains(&node.id) {
                 taffy_style.display = Display::None;
             }
@@ -995,13 +1016,131 @@ pub(crate) fn form_field_metrics(node: &Node) -> (f32, f32) {
     )
 }
 
+fn overlay_is_primary(node: &Node) -> bool {
+    let label = node.label.to_ascii_lowercase();
+    node.id.ends_with("/primary")
+        || node.id.ends_with("/new")
+        || label.starts_with("save")
+        || label.starts_with("create")
+        || label.starts_with("new ")
+}
+
+/// Full padding override for overlay roles whose HTML anatomy is a flow of
+/// header/body/footer rows rather than a single padded surface.
+fn overlay_layout_padding(
+    node: &Node,
+    theme: &WgpuTheme,
+    text: &mut TextEngine,
+) -> Option<(f32, f32, f32, f32)> {
+    let has_children = !node.children.is_empty();
+    let label = !node.label.trim().is_empty();
+    let description = node
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match node.role {
+        Role::Dialog => {
+            let has_footer = node.children.iter().any(|child| child.role == Role::Button);
+            let title_h = if label { 18.0 * 1.4 } else { 0.0 };
+            let top = 24.0 + 18.0 + if label { 8.0 + title_h } else { 0.0 } + 16.0;
+            let bottom = 24.0 + if has_footer { 16.0 + 36.0 } else { 0.0 };
+            Some((top, 24.0, bottom, 24.0))
+        }
+        Role::ConfirmDialog => {
+            let title_h = 17.0 * 1.5;
+            let message_h = if description.is_some() {
+                13.5 * 1.6
+            } else {
+                0.0
+            };
+            let mut top = 24.0 + title_h;
+            if description.is_some() {
+                top += 12.0 + message_h;
+            }
+            let has_actions = has_children;
+            if has_actions {
+                top += 12.0 + 8.0;
+            }
+            let bottom = 24.0 + if has_actions { 36.0 } else { 0.0 };
+            Some((top, 24.0, bottom, 24.0))
+        }
+        Role::Drawer => {
+            let title_h = if label { 24.0 * 1.12 } else { 0.0 };
+            let top = 24.0 + 18.0 + 12.0 + title_h + 24.0 + 1.0;
+            Some((top, 24.0, 32.0, 24.0))
+        }
+        Role::BottomSheet => {
+            let title_h = 19.0 * 1.5;
+            let subtitle_h = if description.is_some() {
+                8.0 + 13.0 * 1.5
+            } else {
+                0.0
+            };
+            let top = 24.0 + title_h + subtitle_h + 16.0 + 1.0 + 16.0;
+            Some((top, 24.0, 24.0, 24.0))
+        }
+        Role::Popover | Role::HoverCard => {
+            let title_h = if label { 13.0 * 1.5 } else { 0.0 };
+            let desc_h = if description.is_some() {
+                12.5 * 1.55
+            } else {
+                0.0
+            };
+            let mut header = 0.0;
+            if label {
+                header += title_h;
+            }
+            if description.is_some() {
+                if header > 0.0 {
+                    header += 8.0;
+                }
+                header += desc_h;
+            }
+            if has_children && header > 0.0 {
+                header += 8.0;
+            }
+            Some((4.0 + header, 4.0, 4.0, 4.0))
+        }
+        Role::CommandPalette => {
+            let top = 12.0 + 36.0 + if has_children { 8.0 } else { 0.0 };
+            Some((top, 12.0, 12.0, 12.0))
+        }
+        Role::Toast => {
+            let mut hint_style = TextStyleSpec {
+                families: theme.font_families(crate::theme::FontRole::Mono),
+                size: 10.0,
+                weight: 400,
+                line_height: 1.35,
+                letter_spacing: 0.7,
+                text_transform: trel_core::TextTransform::Uppercase,
+                ..TextStyleSpec::default()
+            };
+            hint_style.color = theme.muted_foreground();
+            let hint_w = text
+                .measure("CLICK TO DISMISS", &hint_style, None)
+                .width
+                .max(0.0);
+            let left = 16.0 + 6.0 + 12.0;
+            let right = 16.0 + 12.0 + 4.0 + 1.0 + 12.0 + hint_w;
+            Some((12.0, right, 12.0, left))
+        }
+        _ => None,
+    }
+}
+
 /// Returns the ids of descendants hidden by a collapsed `ExpansionTile`.
 pub(crate) fn collapsed_expansion_descendants(tree: &SemanticTree) -> HashSet<String> {
     fn walk(node: &Node, hidden: bool, out: &mut HashSet<String>) {
-        if hidden {
+        let expanded_hidden = matches!(
+            node.role,
+            Role::BottomSheet | Role::ConfirmDialog | Role::PopupMenu | Role::ContextMenu
+        ) && node.state.expanded == Some(false);
+        if hidden || expanded_hidden {
             out.insert(node.id.clone());
         }
         let child_hidden = hidden
+            || expanded_hidden
             || (node.role == Role::ExpansionTile && node.state.expanded != Some(true))
             || (node.role == Role::TabPanel && !node.state.selected)
             || (node.role == Role::ListItem && node.state.expanded == Some(false));
@@ -1101,7 +1240,7 @@ fn post_process_overlays(
     }
     let mut toast_targets: HashMap<usize, Rect> = HashMap::new();
     for group in toast_groups.values() {
-        let mut cursor_y = viewport_rect.bottom() - 24.0;
+        let mut cursor_y = viewport_rect.bottom() - 28.0;
         for &index in group.iter().rev() {
             let snapshot = &snapshots[index];
             let Some(layout_box) = boxes.get(&snapshot.node.id) else {
@@ -1173,7 +1312,6 @@ fn post_process_overlays(
 
         let target = match node.role {
             Role::Toast => toast_targets.get(&index).copied().unwrap_or(measured),
-            Role::LoadingOverlay => viewport_rect,
             Role::Dialog | Role::ConfirmDialog => {
                 let mut width = measured.width;
                 if !width.is_finite() || width <= 0.0 {
@@ -1200,9 +1338,9 @@ fn post_process_overlays(
             Role::Drawer => {
                 let mut width = measured.width;
                 if !width.is_finite() || width <= 0.0 {
-                    width = 360.0;
+                    width = 420.0;
                 }
-                width = width.min((viewport_rect.width * 0.9).max(0.0));
+                width = width.min(420.0).min(viewport_rect.width.max(0.0));
                 let x = if overlay::drawer_side(node) == overlay::OverlaySide::Left {
                     viewport_rect.x
                 } else {
@@ -1214,15 +1352,15 @@ fn post_process_overlays(
                 let mut width = if measured.width.is_finite() && measured.width > 0.0 {
                     measured.width
                 } else {
-                    viewport_rect.width.min(640.0)
+                    viewport_rect.width.min(680.0)
                 };
-                width = width.min(viewport_rect.width).min(640.0);
+                width = width.min(viewport_rect.width).min(680.0);
                 let mut height = if measured.height.is_finite() {
                     measured.height.max(0.0)
                 } else {
                     0.0
                 };
-                height = height.min(viewport_rect.height * 0.85);
+                height = height.min(viewport_rect.height * 0.75);
                 let x = viewport_rect.x + (viewport_rect.width - width) / 2.0;
                 let y = viewport_rect.bottom() - height;
                 Rect::new(x, y, width, height)
@@ -1231,9 +1369,9 @@ fn post_process_overlays(
                 let mut width = if measured.width.is_finite() && measured.width > 0.0 {
                     measured.width
                 } else {
-                    560.0
+                    460.0
                 };
-                width = width.min((viewport_rect.width - 32.0).max(0.0));
+                width = width.min((viewport_rect.width - 32.0).max(0.0)).min(460.0);
                 let y = viewport_rect.y + viewport_rect.height * 0.12;
                 let mut height = if measured.height.is_finite() {
                     measured.height.max(0.0)
@@ -1296,6 +1434,77 @@ fn post_process_overlays(
         if dx.abs() > f32::EPSILON || dy.abs() > f32::EPSILON {
             shift_overlay_descendants(snapshots, index, dx, dy, boxes);
         }
+        if matches!(node.role, Role::Dialog | Role::ConfirmDialog) {
+            position_overlay_footer_buttons(snapshots, index, boxes);
+        }
+    }
+}
+
+fn position_overlay_footer_buttons(
+    snapshots: &[TreeSnapshot<'_>],
+    index: usize,
+    boxes: &mut HashMap<String, LayoutBox>,
+) {
+    let Some(parent) = snapshots.get(index) else {
+        return;
+    };
+    let Some(parent_box) = boxes.get(&parent.node.id) else {
+        return;
+    };
+    let target = parent_box.rect;
+    let mut buttons: Vec<usize> = parent
+        .children
+        .iter()
+        .copied()
+        .filter(|&child_index| {
+            snapshots
+                .get(child_index)
+                .is_some_and(|child| child.node.role == Role::Button)
+        })
+        .collect();
+    if buttons.is_empty() {
+        return;
+    }
+    if parent.node.role == Role::Dialog {
+        buttons.sort_by_key(|&child_index| {
+            usize::from(overlay_is_primary(snapshots[child_index].node))
+        });
+    }
+    let padding = 24.0;
+    let gap = 8.0;
+    let button_h = 36.0;
+    let mut widths = Vec::new();
+    for &child_index in &buttons {
+        let child = &snapshots[child_index];
+        let width = boxes
+            .get(&child.node.id)
+            .map(|layout_box| layout_box.rect.width)
+            .unwrap_or(0.0);
+        widths.push(if width.is_finite() && width > 0.0 {
+            width
+        } else {
+            72.0
+        });
+    }
+    let total: f32 = widths.iter().sum::<f32>() + gap * (buttons.len().saturating_sub(1) as f32);
+    let mut x = target.right() - padding - total;
+    if x < target.x + padding {
+        x = target.x + padding;
+    }
+    let y = target.bottom() - padding - button_h;
+    for (child_index, width) in buttons.into_iter().zip(widths) {
+        let child = &snapshots[child_index];
+        if let Some(layout_box) = boxes.get_mut(&child.node.id) {
+            let height = if layout_box.rect.height.is_finite() && layout_box.rect.height > 0.0 {
+                layout_box.rect.height.max(button_h)
+            } else {
+                button_h
+            };
+            layout_box.rect = Rect::new(x, y, width, height);
+            layout_box.content_rect = layout_box.rect;
+            layout_box.clip = None;
+        }
+        x += width + gap;
     }
 }
 
@@ -1665,6 +1874,12 @@ fn build_node_style(
             style.flex_direction = FlexDirection::Column;
             style.size.width = TaffyDimension::percent(1.0);
         }
+        Role::LoadingOverlay => {
+            style.flex_direction = FlexDirection::Row;
+            style.align_items = AlignItems::CENTER;
+            style.justify_content = JustifyContent::CENTER;
+            style.size.width = TaffyDimension::percent(1.0);
+        }
         Role::Card
         | Role::Dialog
         | Role::Drawer
@@ -1679,7 +1894,6 @@ fn build_node_style(
         | Role::ContextMenu
         | Role::CommandPalette
         | Role::ExpansionTile
-        | Role::LoadingOverlay
         | Role::ConfirmDialog => {
             style.flex_direction = FlexDirection::Column;
         }
@@ -1727,7 +1941,18 @@ fn build_node_style(
         // Overlays are measured out of flow against the viewport, then
         // positioned by `post_process_overlays`.
         style.flex_direction = FlexDirection::Column;
-        style.size.width = TaffyDimension::auto();
+        style.size.width = if matches!(
+            role,
+            Role::Dialog
+                | Role::ConfirmDialog
+                | Role::Drawer
+                | Role::BottomSheet
+                | Role::CommandPalette
+        ) {
+            TaffyDimension::percent(1.0)
+        } else {
+            TaffyDimension::auto()
+        };
         style.size.height = TaffyDimension::auto();
         if !is_root {
             style.position = Position::Absolute;
@@ -1746,6 +1971,45 @@ fn build_node_style(
     }
 
     apply_compiled_style(&mut style, compiled, role, horizontal_scroll);
+
+    if matches!(
+        role,
+        Role::PopupMenu | Role::ContextMenu | Role::CommandPalette
+    ) {
+        style.flex_direction = FlexDirection::Column;
+        if role == Role::CommandPalette {
+            style.gap = square_lp(2.0);
+        }
+    }
+    if role == Role::Toast {
+        style.flex_direction = FlexDirection::Row;
+        style.align_items = AlignItems::CENTER;
+        style.gap = square_lp(12.0);
+    }
+    if matches!(
+        parent_role,
+        Some(Role::PopupMenu | Role::ContextMenu | Role::CommandPalette)
+    ) && matches!(role, Role::Button | Role::ListItem)
+    {
+        style.flex_direction = FlexDirection::Row;
+        style.align_items = AlignItems::CENTER;
+        style.justify_content = JustifyContent::SPACE_BETWEEN;
+        style.size.width = TaffyDimension::percent(1.0);
+        style.size.height = TaffyDimension::auto();
+        style.min_size.height = LengthPercentageAuto::length(0.0);
+        style.padding = taffy::Rect {
+            left: LengthPercentage::length(8.0),
+            right: LengthPercentage::length(8.0),
+            top: LengthPercentage::length(6.0),
+            bottom: LengthPercentage::length(6.0),
+        };
+        style.flex_shrink = 0.0;
+    }
+    if matches!(parent_role, Some(Role::Dialog | Role::ConfirmDialog)) && role == Role::Button {
+        style.position = Position::Absolute;
+        style.size.height = TaffyDimension::length(36.0);
+        style.flex_shrink = 0.0;
+    }
 
     if role == Role::NavigationDrawer && !node.label.trim().is_empty() {
         let title_height = 24.0_f32;
@@ -3635,10 +3899,11 @@ mod tests {
         assert!(dialog.width > 0.0 && dialog.width <= 368.0);
         assert!(dialog.height > 0.0);
         let ok = result.boxes["ok"].rect;
-        approx(ok.x, dialog.x + 24.0);
+        approx(ok.right(), dialog.right() - 24.0);
+        assert!(ok.x >= dialog.x);
         assert!(ok.y >= dialog.y);
-        assert!(ok.right() <= dialog.right() + 0.75);
         assert!(ok.bottom() <= dialog.bottom() + 0.75);
+        approx(ok.bottom(), dialog.bottom() - 24.0);
         assert_eq!(result.boxes["ok"].clip, None);
         assert_eq!(result.boxes["dialog"].clip, None);
     }
@@ -3694,7 +3959,7 @@ mod tests {
         approx(first.x, 20.0);
         approx(second.x, 20.0);
         approx(first.width, 360.0);
-        approx(second.bottom(), 276.0);
+        approx(second.bottom(), 272.0);
         approx(second.y - first.bottom(), 8.0);
         assert!(first.height > 0.0);
     }
@@ -3715,8 +3980,8 @@ mod tests {
         let pop = result.boxes["pop"].rect;
         // Preferred bottom overflows the viewport and flips above the anchor.
         approx(pop.bottom(), 264.0);
-        approx(pop.x, 8.0);
-        approx(pop.width, 240.0);
+        approx(pop.center().x, 50.0);
+        assert!(pop.x >= 8.0 && pop.width > 0.0 && pop.width <= 300.0);
 
         let tooltip_tree = SemanticTree::new(
             Node::new("root", Role::Window, "App").child(
@@ -3746,7 +4011,11 @@ mod tests {
         )));
         let mut engine = LayoutEngine::new();
         let result = engine.layout(&tree, &theme, &mut text, Size::new(300.0, 200.0));
-        approx_rect(result.boxes["loading"].rect, 0.0, 0.0, 300.0, 200.0);
+        let loading = result.boxes["loading"].rect;
+        approx(loading.x, 0.0);
+        approx(loading.y, 0.0);
+        approx(loading.width, 300.0);
+        approx(loading.height, 120.0);
     }
 
     #[test]

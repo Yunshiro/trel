@@ -102,15 +102,6 @@ fn sample_list_item(id: &str, label: &str, description: &str) -> Node {
     Node::new(id, Role::ListItem, label).description(description)
 }
 
-fn margin_top_style(top: f32) -> NodeStyle {
-    NodeStyle::new().margin(Edges {
-        top: Some(px(top)),
-        right: None,
-        bottom: None,
-        left: None,
-    })
-}
-
 /// Raises descendants of an overlay role to the overlay's z-layer so children
 /// paint above the overlay surface rather than beneath it.
 fn elevate_overlay_descendants(node: &mut Node, z_index: i32) {
@@ -315,72 +306,72 @@ pub fn role_sample_node(role: Role) -> Node {
             .action(Action::Click),
         Dialog => Node::new("sample", Dialog, "Confirm changes")
             .action(Action::Close)
-            .style(fixed_style(360.0, 170.0))
-            .child(
-                sample_text("sample/body", "Save changes to this workspace?")
-                    .style(margin_top_style(26.0)),
-            )
-            .child(
-                Node::new("sample/actions", Row, "")
-                    .style(row_style(8.0).align(Align::End))
-                    .child(sample_button("sample/cancel", "Cancel"))
-                    .child(sample_button("sample/save", "Save")),
-            ),
+            .style(NodeStyle::new().with_width(Dimension::Px(420.0)))
+            .child(sample_text(
+                "sample/body",
+                "Save changes to this workspace?",
+            ))
+            .child(sample_button("sample/cancel", "Cancel"))
+            .child(sample_button("sample/save", "Save")),
         ConfirmDialog => Node::new("sample", ConfirmDialog, "Delete workspace")
             .expanded(true)
-            .style(fixed_style(340.0, 160.0))
-            .child(sample_text("sample/body", "This action cannot be undone."))
+            .description("This action cannot be undone.")
+            .style(NodeStyle::new().with_width(Dimension::Px(340.0)))
+            .child(sample_button("sample/cancel", "Cancel"))
             .child(
-                Node::new("sample/actions", Row, "")
-                    .style(row_style(8.0).align(Align::End))
-                    .child(sample_button("sample/cancel", "Cancel"))
-                    .child(
-                        Node::new("sample/delete", Button, "Delete")
-                            .variant("destructive")
-                            .action(Action::Click),
-                    ),
+                Node::new("sample/delete", Button, "Delete")
+                    .variant("destructive")
+                    .action(Action::Click),
             ),
         Drawer => Node::new("sample", Drawer, "Filters")
             .description("left")
             .action(Action::Close)
             .style(NodeStyle::new().with_width(Dimension::Px(320.0)))
-            .child(sample_text("sample/body", "Filter options").style(margin_top_style(26.0)))
+            .child(sample_text("sample/body", "Filter options"))
             .child(sample_button("sample/apply", "Apply")),
         BottomSheet => Node::new("sample", BottomSheet, "Filters")
             .expanded(true)
-            .style(fixed_style(420.0, 160.0))
-            .child(sample_text("sample/body", "Sheet body copy").style(margin_top_style(26.0)))
+            .style(NodeStyle::new().with_width(Dimension::Px(420.0)))
+            .child(sample_text("sample/body", "Sheet body copy"))
             .child(sample_button("sample/apply", "Apply")),
         Toast => Node::new("sample", Toast, "Changes saved")
-            .description("success")
-            .action(Action::Close)
-            .style(fixed_style(320.0, 56.0)),
+            .action(Action::Click)
+            .style(NodeStyle::new().with_width(Dimension::Px(320.0))),
         Popover => Node::new("sample", Popover, "Details")
+            .description("Quick actions")
             .action(Action::Close)
-            .style(fixed_style(210.0, 80.0))
-            .child(
-                sample_text("sample/body", "Anchored popover body").style(margin_top_style(22.0)),
-            ),
+            .style(NodeStyle::new().with_width(Dimension::Px(210.0)))
+            .child(sample_text("sample/body", "Anchored popover body")),
         HoverCard => Node::new("sample", HoverCard, "Ada Lovelace")
+            .description("Design engineer at Acme")
             .action(Action::Close)
-            .style(fixed_style(220.0, 80.0))
-            .child(
-                sample_text("sample/body", "Design engineer at Acme").style(margin_top_style(22.0)),
-            ),
+            .style(NodeStyle::new().with_width(Dimension::Px(220.0)))
+            .child(sample_text("sample/body", "Profile preview")),
         PopupMenu => Node::new("sample", PopupMenu, "")
             .expanded(true)
-            .style(fixed_style(170.0, 84.0))
-            .child(sample_button("sample/rename", "Rename"))
+            .style(NodeStyle::new().with_width(Dimension::Px(200.0)))
+            .child(
+                Node::new("sample/rename", Button, "Rename")
+                    .description("⌘R")
+                    .action(Action::Click),
+            )
             .child(sample_button("sample/delete", "Delete")),
         ContextMenu => Node::new("sample", ContextMenu, "")
             .expanded(true)
-            .style(fixed_style(170.0, 84.0))
-            .child(sample_button("sample/copy", "Copy"))
+            .style(NodeStyle::new().with_width(Dimension::Px(200.0)))
+            .child(
+                Node::new("sample/copy", Button, "Copy")
+                    .description("⌘C")
+                    .action(Action::Click),
+            )
             .child(sample_button("sample/delete", "Delete")),
         CommandPalette => Node::new("sample", CommandPalette, "Commands")
-            .style(fixed_style(460.0, 180.0))
-            .child(Node::new("sample/search", Search, "Search commands").value(""))
-            .child(sample_button("sample/theme", "Toggle theme"))
+            .style(NodeStyle::new().with_width(Dimension::Px(420.0)))
+            .child(
+                Node::new("sample/theme", Button, "Toggle theme")
+                    .description("⌘K")
+                    .action(Action::Click),
+            )
             .child(sample_button("sample/settings", "Open settings")),
         LoadingOverlay => {
             Node::new("sample", LoadingOverlay, "Loading data").description("Fetching records")
