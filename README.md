@@ -41,7 +41,7 @@ accessibility, tests, CLI automation and agent interaction.
 ## Demo video
 
 <p align="center">
-  <video controls width="100%" src="docs/assets/trel-launch-1080p60.mp4"></video>
+  <video controls width="100%" src="https://raw.githubusercontent.com/Yunshiro/trel/main/docs/assets/trel-launch-1080p60.mp4"></video>
 </p>
 
 <p align="center">

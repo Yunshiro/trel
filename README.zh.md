@@ -40,7 +40,7 @@ Trel 是一个语义驱动的 Rust UI 组件库与确定性无头运行时。同
 ## 演示视频
 
 <p align="center">
-  <video controls width="100%" src="docs/assets/trel-launch-1080p60.mp4"></video>
+  <video controls width="100%" src="https://raw.githubusercontent.com/Yunshiro/trel/main/docs/assets/trel-launch-1080p60.mp4"></video>
 </p>
 
 <p align="center">
