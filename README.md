@@ -13,9 +13,7 @@
   <a href="README.zh.md">简体中文</a>
 </p>
 
-<p align="center">
-  <video controls width="100%" src="https://raw.githubusercontent.com/Yunshiro/trel/main/docs/assets/trel-launch-1080p60.mp4"></video>
-</p>
+https://github.com/user-attachments/assets/5cbe2afc-a3f7-4850-8dbe-18a3e8abe92b
 
 > [!WARNING]
 > Trel is `0.1.0` in active development and is **not yet published to crates.io**.
