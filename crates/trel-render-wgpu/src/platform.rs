@@ -441,6 +441,7 @@ impl ApplicationHandler<UserEvent> for Application {
             scale_factor,
         );
         renderer.set_interactive_motion(self.options.interactive_motion);
+        renderer.set_reduced_motion(self.options.reduced_motion);
         renderer.set_allow_local_images(self.options.allow_local_images);
         renderer.set_asset_root(self.options.asset_root.clone());
         let now = Instant::now();

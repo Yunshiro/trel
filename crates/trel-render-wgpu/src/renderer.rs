@@ -11,7 +11,7 @@ use trel_theme::{CompiledStyle, Theme};
 use crate::a11y::{self, AccessibilityTree};
 use crate::input::{initial_edit_value, ActionEvent, EditState, InputEvent, InputState};
 use crate::layout::{LayoutEngine, LayoutResult};
-use crate::motion::{blend_compiled_style, MotionController};
+use crate::motion::{blend_compiled_style, overlay_entrance_spec, MotionController};
 use crate::overlay::{is_overlay_role, overlay_entries, top_modal};
 use crate::paint::{render_scene_to_image, PaintError, RgbaImage};
 use crate::scene::{RectCommand, Scene, SceneBuilder, SceneCommand, SceneOptions};
@@ -53,6 +53,10 @@ pub struct RenderOptions {
     /// native window. Headless snapshots/tests always render static target
     /// states; hosts can set this false for instant state changes.
     pub interactive_motion: bool,
+    /// Snap all transitions and stop continuous animation (the equivalent of
+    /// CSS `prefers-reduced-motion: reduce`). Hosts should set this when the OS
+    /// requests reduced motion.
+    pub reduced_motion: bool,
     /// Called with semantic actions produced by input and accessibility
     /// events. The callback runs on the window event thread and does not
     /// mutate the renderer's tree directly; hosts that need to update the tree
@@ -72,6 +76,7 @@ impl Default for RenderOptions {
             allow_local_images: false,
             asset_root: None,
             interactive_motion: true,
+            reduced_motion: false,
             on_action: None,
         }
     }
@@ -92,6 +97,8 @@ pub struct NativeRenderer {
     /// Enables animated transitions. Defaults to `false`; the native window
     /// shell opts in so headless tests/snapshots remain immediate.
     pub interactive_motion: bool,
+    /// Snap transitions and stop continuous animation for reduced-motion hosts.
+    pub reduced_motion: bool,
     /// Whether local image files may be loaded for `Image` nodes.
     pub allow_local_images: bool,
     /// Optional root directory for relative local image paths.
@@ -125,6 +132,7 @@ impl NativeRenderer {
             },
             motion: MotionController::new(),
             interactive_motion: false,
+            reduced_motion: false,
             allow_local_images: false,
             asset_root: None,
             caret_visible: true,
@@ -212,9 +220,20 @@ impl NativeRenderer {
         }
     }
 
+    /// Enables/disables reduced-motion behavior. When enabled, hover/press/
+    /// focus/overlay progress snaps to its final state and continuous spinner/
+    /// skeleton animation stops (matching `prefers-reduced-motion: reduce`).
+    pub fn set_reduced_motion(&mut self, enabled: bool) {
+        self.reduced_motion = enabled;
+        if enabled {
+            self.animation_time = 0.0;
+        }
+    }
+
     /// Whether any motion transition is currently in flight.
     pub fn motion_active(&self) -> bool {
-        self.motion.is_active() || (self.interactive_motion && self.continuous_animation)
+        self.motion.is_active()
+            || (self.interactive_motion && !self.reduced_motion && self.continuous_animation)
     }
 
     /// Advances motion by `dt` seconds and returns whether motion remains
@@ -222,7 +241,7 @@ impl NativeRenderer {
     /// complete short transitions without the controller's dt clamp skipping
     /// the animation entirely.
     pub fn advance_motion(&mut self, dt: f32) -> bool {
-        if !self.interactive_motion {
+        if !self.interactive_motion || self.reduced_motion {
             return false;
         }
         self.sync_motion_from_host();
@@ -242,44 +261,31 @@ impl NativeRenderer {
     }
 
     fn sync_motion(&mut self, tree: &SemanticTree) {
+        self.sync_motion_tree(tree);
+    }
+
+    fn sync_motion_from_host(&mut self) {
+        let tree = self.tree.clone();
+        self.sync_motion_tree(&tree);
+    }
+
+    fn sync_motion_tree(&mut self, tree: &SemanticTree) {
         let mut live = Vec::new();
         let mut overlays = Vec::new();
         for (node, _) in tree.flatten() {
             live.push(node.id.clone());
             if is_overlay_role(node.role) {
-                overlays.push(node.id.clone());
+                if let Some(spec) = overlay_entrance_spec(node.role) {
+                    overlays.push((node.id.clone(), spec.duration, spec.slide));
+                }
             }
         }
         let hovered = self.input.hovered.clone();
         let pressed = self.input.pressed.clone();
         let focused = self.input.focused.clone();
-        let snap = !self.interactive_motion;
+        let snap = !self.interactive_motion || self.reduced_motion;
         self.continuous_animation = tree_has_continuous_motion(tree);
-        self.motion.sync_targets(
-            hovered.as_deref(),
-            pressed.as_deref(),
-            focused.as_deref(),
-            &live,
-            &overlays,
-            snap,
-        );
-    }
-
-    fn sync_motion_from_host(&mut self) {
-        let mut live = Vec::new();
-        let mut overlays = Vec::new();
-        for (node, _) in self.tree.root.flatten() {
-            live.push(node.id.clone());
-            if is_overlay_role(node.role) {
-                overlays.push(node.id.clone());
-            }
-        }
-        let hovered = self.input.hovered.clone();
-        let pressed = self.input.pressed.clone();
-        let focused = self.input.focused.clone();
-        let snap = !self.interactive_motion;
-        self.continuous_animation = tree_has_continuous_motion(&self.tree);
-        self.motion.sync_targets(
+        self.motion.sync_targets_with_overlays(
             hovered.as_deref(),
             pressed.as_deref(),
             focused.as_deref(),
@@ -320,7 +326,7 @@ impl NativeRenderer {
             }
         }
 
-        if !self.interactive_motion {
+        if !self.interactive_motion || self.reduced_motion {
             return overrides;
         }
         let mut host_nodes: HashMap<&str, &Node> = HashMap::new();
@@ -539,14 +545,20 @@ impl NativeRenderer {
         self.sync_motion(&tree);
         let layout = self.compute_layout(viewport);
         let overrides = self.build_style_overrides(&tree);
+        let overlay_offsets = if self.interactive_motion && !self.reduced_motion {
+            self.motion.slide_offsets()
+        } else {
+            HashMap::new()
+        };
         let scene_options = SceneOptions {
             allow_local_images: self.allow_local_images,
             asset_root: self.asset_root.clone(),
-            animation_time: if self.interactive_motion {
+            animation_time: if self.interactive_motion && !self.reduced_motion {
                 self.animation_time
             } else {
                 0.0
             },
+            overlay_offsets,
         };
         let override_ref = (!overrides.is_empty()).then_some(&overrides);
         let mut scene = SceneBuilder::build_with_options(
@@ -1782,6 +1794,109 @@ mod tests {
             "focus state paints a ring"
         );
         assert!(!renderer.motion_active());
+    }
+
+    #[test]
+    fn bottom_sheet_entrance_slides_up_and_fades_descendants() {
+        let tree_without = root(vec![CoreNode::new("content", Role::Text, "Hi")]);
+        let tree_with = root(vec![CoreNode::new("sheet", Role::BottomSheet, "Filters")
+            .style(
+                trel_core::NodeStyle::new()
+                    .with_width(Dimension::px(180.0))
+                    .with_height(Dimension::px(60.0))
+                    .background(ColorRef::hex("#0000ff")),
+            )
+            .child(CoreNode::new("body", Role::Text, "Sheet body"))]);
+        let mut renderer = renderer(tree_without);
+        renderer.set_interactive_motion(true);
+        renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+        renderer.set_tree(tree_with);
+
+        let (layout, start_scene) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+        let target = layout.boxes.get("sheet").unwrap().rect;
+        assert!(start_scene.commands.iter().all(|command| match command {
+            SceneCommand::Rect(command) => {
+                command.fill != Some(Color::new(0.0, 0.0, 1.0, 1.0))
+            }
+            _ => true,
+        }));
+        assert!(!start_scene.commands.iter().any(
+            |command| matches!(command, SceneCommand::Text(text) if text.text == "Sheet body")
+        ));
+        assert!(renderer.motion_active());
+
+        renderer.advance_motion(0.1);
+        let (_, mid_scene) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+        let mid_rect = mid_scene
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                SceneCommand::Rect(command)
+                    if command.fill == Some(Color::new(0.0, 0.0, 1.0, 1.0)) =>
+                {
+                    Some(command)
+                }
+                _ => None,
+            })
+            .expect("mid sheet surface");
+        assert!(mid_rect.rect.y > target.y && mid_rect.rect.y < target.y + 12.0);
+        assert!(mid_rect.opacity > 0.0 && mid_rect.opacity < 1.0);
+        let mid_text = mid_scene
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                SceneCommand::Text(text) if text.text == "Sheet body" => Some(text),
+                _ => None,
+            })
+            .expect("sheet child text fades with overlay");
+        assert!((mid_text.opacity - mid_rect.opacity).abs() < 1e-3);
+
+        renderer.advance_motion(0.2);
+        let (_, final_scene) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+        let final_rect = final_scene
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                SceneCommand::Rect(command)
+                    if command.fill == Some(Color::new(0.0, 0.0, 1.0, 1.0)) =>
+                {
+                    Some(command)
+                }
+                _ => None,
+            })
+            .expect("final sheet surface");
+        assert!((final_rect.rect.y - target.y).abs() < 1e-3);
+        assert!((final_rect.opacity - 1.0).abs() < 1e-4);
+        assert!(!renderer.motion_active());
+    }
+
+    #[test]
+    fn reduced_motion_snaps_overlays_and_stops_motion() {
+        let tree_without = root(vec![CoreNode::new("content", Role::Text, "Hi")]);
+        let tree_with = root(vec![CoreNode::new("dialog", Role::Dialog, "Dialog").style(
+            trel_core::NodeStyle::new()
+                .with_width(Dimension::px(160.0))
+                .with_height(Dimension::px(80.0))
+                .background(ColorRef::hex("#ff0000")),
+        )]);
+        let mut renderer = renderer(tree_without);
+        renderer.set_interactive_motion(true);
+        renderer.set_reduced_motion(true);
+        renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+        renderer.set_tree(tree_with);
+        let (layout, scene) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+        let rect = layout.boxes.get("dialog").unwrap().rect;
+        let command = scene
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                SceneCommand::Rect(command) if command.rect == rect => Some(command),
+                _ => None,
+            })
+            .expect("reduced-motion dialog is final-state");
+        assert!((command.opacity - 1.0).abs() < 1e-4);
+        assert!(!renderer.motion_active());
+        assert!(!renderer.advance_motion(0.05));
     }
 
     #[test]

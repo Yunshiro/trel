@@ -151,6 +151,9 @@ pub struct SceneOptions {
     /// Continuous animation clock in seconds (spinner rotation, skeleton
     /// shimmer and indeterminate indicators). Static snapshots pass `0.0`.
     pub animation_time: f32,
+    /// Renderer-supplied overlay entrance slide offsets in logical pixels
+    /// (positive values shift the overlay and its descendants downward).
+    pub overlay_offsets: HashMap<String, f32>,
 }
 
 /// Builds a [`Scene`] from a semantic tree, its layout, theme and text engine.
@@ -213,6 +216,25 @@ impl SceneBuilder {
                 parents.insert(child.id.as_str(), node.id.as_str());
             }
         }
+        let mut slide_by_node: HashMap<&str, f32> = HashMap::new();
+        fn collect_slide<'a>(
+            node: &'a Node,
+            inherited: f32,
+            offsets: &HashMap<String, f32>,
+            out: &mut HashMap<&'a str, f32>,
+        ) {
+            let offset = offsets.get(&node.id).copied().unwrap_or(inherited);
+            out.insert(node.id.as_str(), offset);
+            for child in &node.children {
+                collect_slide(child, offset, offsets, out);
+            }
+        }
+        collect_slide(
+            &tree.root,
+            0.0,
+            &options.overlay_offsets,
+            &mut slide_by_node,
+        );
         let suppressed = carousel_suppressed_ids(tree);
         let collapsed_hidden = crate::layout::collapsed_expansion_descendants(tree);
         let mut z_by_node: HashMap<String, u16> = HashMap::new();
@@ -525,7 +547,8 @@ impl SceneBuilder {
                 crate::overlay::effective_z_with_style(node, None, style.z_index)
             }));
             let scroll = ancestor_scroll_translation(id, node.role, &nodes, &parents, layout);
-            let rect = layout_box.rect.translate(scroll.0, scroll.1);
+            let slide_y = slide_by_node.get(id.as_str()).copied().unwrap_or(0.0);
+            let rect = layout_box.rect.translate(scroll.0, scroll.1 + slide_y);
             let node_clip = effective_clip(layout_box, &style, rect);
             if let Some(clip) = node_clip {
                 if clip.is_empty() {
@@ -586,7 +609,9 @@ impl SceneBuilder {
             let raw_content = if layout_box.content_rect.is_empty() {
                 rect
             } else {
-                layout_box.content_rect.translate(scroll.0, scroll.1)
+                layout_box
+                    .content_rect
+                    .translate(scroll.0, scroll.1 + slide_y)
             };
             let content_rect = raw_content.intersect(rect).unwrap_or(rect);
             let text_base_rect = if node.role == Role::ExpansionTile {
@@ -7905,6 +7930,7 @@ mod tests {
             allow_local_images: true,
             asset_root: Some(assets.clone()),
             animation_time: 0.0,
+            overlay_offsets: Default::default(),
         };
         let (layout, scene) = build_scene_with_options(&tree, &options);
         let rect = layout.boxes["img"].rect;

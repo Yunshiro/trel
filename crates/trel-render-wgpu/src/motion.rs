@@ -84,6 +84,41 @@ struct NodeMotion {
 #[derive(Clone, Copy, Debug, Default)]
 struct OverlayMotion {
     progress: f32,
+    duration: f32,
+    slide: f32,
+}
+
+/// Role-specific HTML overlay entrance timing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayEntranceSpec {
+    pub duration: f32,
+    pub slide: f32,
+}
+
+/// Maps overlay roles to their HTML animation timing:
+/// dialog/confirm/popover/command fade in over 160ms, bottom sheet slides up
+/// 12px over 200ms, toast slides up 12px over 180ms. Drawer, menus and
+/// tooltips have no overlay entrance animation in the HTML baseline.
+pub fn overlay_entrance_spec(role: Role) -> Option<OverlayEntranceSpec> {
+    match role {
+        Role::Dialog
+        | Role::ConfirmDialog
+        | Role::Popover
+        | Role::HoverCard
+        | Role::CommandPalette => Some(OverlayEntranceSpec {
+            duration: 0.16,
+            slide: 0.0,
+        }),
+        Role::BottomSheet => Some(OverlayEntranceSpec {
+            duration: 0.20,
+            slide: 12.0,
+        }),
+        Role::Toast => Some(OverlayEntranceSpec {
+            duration: 0.18,
+            slide: 12.0,
+        }),
+        _ => None,
+    }
 }
 
 /// Deterministic motion state for renderer-local interaction states and
@@ -130,6 +165,24 @@ impl MotionController {
         overlay_nodes: &[String],
         snap: bool,
     ) {
+        let specs: Vec<(String, f32, f32)> = overlay_nodes
+            .iter()
+            .map(|id| (id.clone(), OVERLAY_ENTRANCE_DURATION, 0.0))
+            .collect();
+        self.sync_targets_with_overlays(hovered, pressed, focused, live_nodes, &specs, snap);
+    }
+
+    /// Role-aware overlay synchronization: each entry carries
+    /// `(node id, duration seconds, slide-up distance)`.
+    pub fn sync_targets_with_overlays(
+        &mut self,
+        hovered: Option<&str>,
+        pressed: Option<&str>,
+        focused: Option<&str>,
+        live_nodes: &[String],
+        overlay_nodes: &[(String, f32, f32)],
+        snap: bool,
+    ) {
         let first = !self.initialized;
         self.initialized = true;
         let snap_now = snap || first;
@@ -161,13 +214,29 @@ impl MotionController {
             }
         }
 
-        let overlay_live: HashSet<&str> = overlay_nodes.iter().map(String::as_str).collect();
+        let overlay_live: HashSet<&str> =
+            overlay_nodes.iter().map(|(id, _, _)| id.as_str()).collect();
         self.overlays
             .retain(|id, _| overlay_live.contains(id.as_str()));
-        for id in overlay_nodes {
-            if !self.overlays.contains_key(id) {
+        for (id, duration, slide) in overlay_nodes {
+            let duration = if duration.is_finite() && *duration > 0.0 {
+                *duration
+            } else {
+                OVERLAY_ENTRANCE_DURATION
+            };
+            if let Some(existing) = self.overlays.get_mut(id) {
+                existing.duration = duration;
+                existing.slide = *slide;
+            } else {
                 let progress = if snap_now { 1.0 } else { 0.0 };
-                self.overlays.insert(id.clone(), OverlayMotion { progress });
+                self.overlays.insert(
+                    id.clone(),
+                    OverlayMotion {
+                        progress,
+                        duration,
+                        slide: *slide,
+                    },
+                );
             }
         }
         if snap_now {
@@ -211,8 +280,13 @@ impl MotionController {
                 node.press = approach(node.press, node.target_press, step);
                 node.focus = approach(node.focus, node.target_focus, step);
             }
-            let overlay_step = dt / OVERLAY_ENTRANCE_DURATION;
             for overlay in self.overlays.values_mut() {
+                let duration = if overlay.duration > 0.0 {
+                    overlay.duration
+                } else {
+                    OVERLAY_ENTRANCE_DURATION
+                };
+                let overlay_step = dt / duration;
                 overlay.progress = approach(overlay.progress, 1.0, overlay_step);
             }
         }
@@ -266,6 +340,28 @@ impl MotionController {
             .get(node_id)
             .map(|overlay| ease_out_cubic(overlay.progress))
             .unwrap_or(1.0)
+    }
+
+    /// Slide-up offset in logical pixels (positive = shifted down) for an
+    /// entering overlay. Static/finished overlays report `0.0`.
+    pub fn overlay_slide_offset(&self, node_id: &str) -> f32 {
+        match self.overlays.get(node_id) {
+            Some(overlay) if overlay.progress < 1.0 - EPSILON => {
+                (1.0 - ease_out_cubic(overlay.progress)) * overlay.slide
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// All currently non-zero slide offsets keyed by overlay node id.
+    pub fn slide_offsets(&self) -> HashMap<String, f32> {
+        self.overlays
+            .keys()
+            .filter_map(|id| {
+                let offset = self.overlay_slide_offset(id);
+                (offset.abs() > EPSILON).then(|| (id.clone(), offset))
+            })
+            .collect()
     }
 }
 
@@ -794,6 +890,59 @@ mod tests {
         );
         assert!(motion.is_entering("dialog"));
         assert_eq!(motion.entrance_progress("dialog"), 0.0);
+    }
+
+    #[test]
+    fn role_specific_overlay_timing_and_slide_offsets() {
+        let dialog = overlay_entrance_spec(Role::Dialog).unwrap();
+        assert_eq!(dialog.duration, 0.16);
+        assert_eq!(dialog.slide, 0.0);
+        let sheet = overlay_entrance_spec(Role::BottomSheet).unwrap();
+        assert_eq!(sheet.duration, 0.20);
+        assert_eq!(sheet.slide, 12.0);
+        let toast = overlay_entrance_spec(Role::Toast).unwrap();
+        assert_eq!(toast.duration, 0.18);
+        assert_eq!(toast.slide, 12.0);
+        assert!(overlay_entrance_spec(Role::Drawer).is_none());
+        assert!(overlay_entrance_spec(Role::PopupMenu).is_none());
+        assert!(overlay_entrance_spec(Role::Tooltip).is_none());
+
+        let mut motion = MotionController::new();
+        motion.sync_targets(None, None, None, &ids(&["root"]), &[], false);
+        motion.sync_targets_with_overlays(
+            None,
+            None,
+            None,
+            &ids(&["root", "dialog", "sheet", "toast"]),
+            &[
+                ("dialog".to_string(), dialog.duration, dialog.slide),
+                ("sheet".to_string(), sheet.duration, sheet.slide),
+                ("toast".to_string(), toast.duration, toast.slide),
+            ],
+            false,
+        );
+        assert_eq!(motion.overlay_slide_offset("sheet"), 12.0);
+        assert_eq!(motion.overlay_slide_offset("toast"), 12.0);
+        assert_eq!(motion.overlay_slide_offset("dialog"), 0.0);
+
+        motion.advance(0.08);
+        let dialog_progress = motion.entrance_progress("dialog");
+        let toast_progress = motion.entrance_progress("toast");
+        let sheet_progress = motion.entrance_progress("sheet");
+        assert!(dialog_progress > toast_progress && toast_progress > sheet_progress);
+        assert!((motion.overlay_slide_offset("dialog")).abs() < 1e-6);
+        assert!(motion.overlay_slide_offset("sheet") > 0.0);
+        assert!(motion.overlay_slide_offset("sheet") < 12.0);
+
+        motion.advance(0.08);
+        assert!(!motion.is_entering("dialog"));
+        assert!(motion.is_entering("sheet"));
+        assert!(motion.is_entering("toast"));
+        motion.advance(0.04);
+        assert!(!motion.is_entering("sheet"));
+        assert!(!motion.is_entering("toast"));
+        assert_eq!(motion.overlay_slide_offset("sheet"), 0.0);
+        assert!(!motion.is_active());
     }
 
     #[test]

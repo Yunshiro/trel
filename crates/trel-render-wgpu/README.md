@@ -227,10 +227,9 @@ The first-round adversarial review findings are addressed in code/tests:
   first editable control (ConfirmDialog prefers its primary button;
   CommandPalette focuses its input) and restore the previous trigger focus
   when a host update closes the modal. Remaining visual differences are mostly
-  CSS-only effects, component-specific rich recipes, reduced-motion/preference
-  hooks, per-day/nav/menu keyboard roving focus, modal background
-  inert/aria-hidden and scroll-lock, and exact per-role focus-ring/inset-shadow
-  parity.
+  CSS-only effects (backdrop blur), component-specific rich recipes,
+  per-day/nav/menu keyboard roving focus, modal background inert/aria-hidden
+  and scroll-lock, and exact per-role focus-ring/inset-shadow parity.
 - **Media limits**: `Image` loads only local relative raster images when
   `SceneOptions.allow_local_images` + `asset_root` are explicitly configured;
   remote URLs, `data:` sources and traversal/unsafe paths fall back to the
@@ -240,9 +239,16 @@ The first-round adversarial review findings are addressed in code/tests:
   autoplay or network. `Chart` supports line/area/bar/pie/donut from CSV values.
 - **Text**: cosmic-text shaping/CJK, alignment, underline, transform,
   ellipsis/clamp truncation; single-line controls are vertically centered.
-- **Motion**: hover/press/focus colors/borders/opacity ease over 180ms; overlay
-  roles fade in over 180ms. Headless snapshots stay static/immediate; the winit
-  window runs 60fps redraw only while a transition is active.
+- **Motion**: hover/press/focus colors/borders/opacity ease over 180ms;
+  overlay entrances follow HTML role timings: Dialog/ConfirmDialog/Popover/
+  HoverCard/CommandPalette fade in over 160ms, BottomSheet slides up 12px over
+  200ms and Toast slides up 12px over 180ms (children fade with their surface);
+  Drawer/menus/tooltips have no entrance animation. `reduced_motion`
+  (`NativeRenderer::set_reduced_motion` / `RenderOptions.reduced_motion`)
+  snaps all transitions and stops continuous spinner/skeleton animation,
+  matching `prefers-reduced-motion: reduce`. Headless snapshots stay
+  static/immediate; the winit window runs 60fps redraw only while a transition
+  is active.
 - **Editing**: renderer-local drafts/preedit are shown in layout/scene/a11y without
   mutating the host tree; hosts receive `SetText` events. Focused editors paint
   caret/selection/IME composition-underline overlays; copy/cut/paste/select-all
@@ -347,8 +353,8 @@ including GPU→CPU readback):
 - End-to-end desktop file-drop QA (winit `DroppedFile` → `InputEvent::FileDropped`
   → Upload action path exists); Upload network transport is intentionally out of
   scope.
-- More animation types (role-specific dialog 160ms/sheet 200ms/toast 180ms slide-up
-  timing, stagger/list enter) and reduced-motion detection.
+- More animation types (Tooltip 150ms opacity/transform transition, stagger/list
+  enter) and OS media-query wiring beyond the explicit `reduced_motion` option.
 - Real-device screen-reader/IME QA and Linux/Windows role golden
   generation/commit (checked-in goldens are macOS; other platforms verify real
   GPU ink and compare goldens when present).
