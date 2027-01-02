@@ -37,6 +37,33 @@ Trel 是一个语义驱动的 Rust UI 组件库与确定性无头运行时。同
 - **为 Agent 而设计。** 对人和 Agent 都友好的 CLI、结构化 JSON 协议、可隔离
   的测试驱动（`TestApp`、`#[trel::test]`）以及仓库内置 skill。
 
+## 截图
+
+<table>
+  <tr>
+    <td width="50%">
+      <a href="examples/erp/"><img src="docs/assets/screenshots/erp-overview.png" alt="Trel ERP Lite 总览"></a><br>
+      <sub><b>ERP Lite</b> · 总览</sub>
+    </td>
+    <td width="50%">
+      <a href="examples/erp/"><img src="docs/assets/screenshots/erp-purchasing.png" alt="Trel ERP Lite 采购"></a><br>
+      <sub><b>ERP Lite</b> · 采购</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <a href="examples/dashboard/"><img src="docs/assets/screenshots/dashboard-overview.png" alt="Trel 原生 Dashboard 总览"></a><br>
+      <sub><b>原生 Dashboard</b> · 总览</sub>
+    </td>
+    <td width="50%">
+      <a href="examples/dashboard/"><img src="docs/assets/screenshots/dashboard-analytics.png" alt="Trel 原生 Dashboard 分析"></a><br>
+      <sub><b>原生 Dashboard</b> · 分析</sub>
+    </td>
+  </tr>
+</table>
+
+以上截图均由示例应用通过 `--snapshot` 真实原生 wgpu 渲染生成（不是 HTML 或假 UI）。
+
 ## 快速开始
 
 在终端中运行以下命令：

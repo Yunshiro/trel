@@ -38,6 +38,34 @@ accessibility, tests, CLI automation and agent interaction.
 - **Built for agents.** A natural-language CLI, structured JSON protocol,
   scoped test harness (`TestApp`, `#[trel::test]`) and a repository skill.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%">
+      <a href="examples/erp/"><img src="docs/assets/screenshots/erp-overview.png" alt="Trel ERP Lite overview"></a><br>
+      <sub><b>ERP Lite</b> · Overview</sub>
+    </td>
+    <td width="50%">
+      <a href="examples/erp/"><img src="docs/assets/screenshots/erp-purchasing.png" alt="Trel ERP Lite purchasing"></a><br>
+      <sub><b>ERP Lite</b> · Purchasing</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <a href="examples/dashboard/"><img src="docs/assets/screenshots/dashboard-overview.png" alt="Trel native dashboard overview"></a><br>
+      <sub><b>Native Dashboard</b> · Overview</sub>
+    </td>
+    <td width="50%">
+      <a href="examples/dashboard/"><img src="docs/assets/screenshots/dashboard-analytics.png" alt="Trel native dashboard analytics"></a><br>
+      <sub><b>Native Dashboard</b> · Analytics</sub>
+    </td>
+  </tr>
+</table>
+
+All screenshots are real native wgpu renders generated from the examples with
+`--snapshot` (no HTML/mock UI).
+
 ## Get started
 
 Run these commands in a terminal:
