@@ -87,10 +87,29 @@ impl From<accesskit_winit::Event> for UserEvent {
 #[derive(Clone)]
 pub struct HostEventSender {
     proxy: EventLoopProxy<UserEvent>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl HostEventSender {
+    fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+        Self {
+            proxy,
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Cancels pending and future request waits (used while shutting down the
+    /// window so the server worker cannot deadlock the main thread).
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn request_line(&self, line: &str) -> Option<(String, bool)> {
+        use std::sync::atomic::Ordering;
+        if self.cancelled.load(Ordering::SeqCst) {
+            return None;
+        }
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         self.proxy
             .send_event(UserEvent::Control {
@@ -98,7 +117,22 @@ impl HostEventSender {
                 reply: reply_tx,
             })
             .ok()?;
-        reply_rx.recv_timeout(Duration::from_secs(30)).ok()
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if self.cancelled.load(Ordering::SeqCst) {
+                return None;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let wait = (deadline - now).min(Duration::from_millis(50));
+            match reply_rx.recv_timeout(wait) {
+                Ok(reply) => return Some(reply),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
     }
 }
 
@@ -579,9 +613,7 @@ impl ApplicationHandler<UserEvent> for Application {
         state.sync_ime();
         state.refresh_a11y_tree();
         if let Some(controller) = self.controller.as_deref_mut() {
-            let sender = HostEventSender {
-                proxy: self.proxy.clone(),
-            };
+            let sender = HostEventSender::new(self.proxy.clone());
             let size = state.logical_size();
             let scale = state.scale_factor;
             let host = ControlHost::new(

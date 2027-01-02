@@ -343,15 +343,15 @@ impl Choreographer {
                 match task {
                     UiTask::Theme { scheme } => {
                         events.push(UiEvent::Theme(scheme));
-                        continue;
+                        break;
                     }
                     UiTask::Act { node, action, arg } => {
                         events.push(UiEvent::Act { node, action, arg });
-                        continue;
+                        break;
                     }
                     UiTask::Invoke { intent, input } => {
                         events.push(UiEvent::Invoke { intent, input });
-                        continue;
+                        break;
                     }
                     UiTask::Wait { ms } => {
                         if ms == 0 {
@@ -422,10 +422,16 @@ impl Choreographer {
             let Some(active) = self.active.as_mut() else {
                 continue;
             };
+            let before_events = events.len();
             let (consumed, done) = advance_active(active, remaining, &mut events, cursor, resolve);
             remaining = (remaining - consumed).max(0.0);
             if done {
                 self.active = None;
+                // State-changing events must be applied before resolving the
+                // next task's target against the updated layout.
+                if events.len() > before_events {
+                    break;
+                }
             }
             if remaining <= 0.0001 {
                 break;
@@ -664,12 +670,11 @@ impl ControlServerConfig {
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join(descriptor_path)
         };
-        let parent = descriptor_path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let name = format!("native-{}.sock", std::process::id());
-        let socket_path = parent.join(name);
+        // Keep the Unix socket path short (SUN_LEN limit) in the temp dir;
+        // the descriptor recorded in the project still references it.
+        let suffix = &random_token()[..8];
+        let name = format!("trel-native-{}-{suffix}.sock", std::process::id());
+        let socket_path = std::env::temp_dir().join(name);
         let token = random_token();
         Self {
             descriptor_path,
@@ -679,7 +684,10 @@ impl ControlServerConfig {
     }
 
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
-        self.token = token.into();
+        let token = token.into();
+        if !token.trim().is_empty() {
+            self.token = token;
+        }
         self
     }
 
@@ -697,15 +705,28 @@ fn random_token() -> String {
         ok = file.read_exact(&mut bytes).is_ok();
     }
     if !ok {
+        // Fallback for platforms without /dev/urandom: mix OS-seeded
+        // RandomState keys with time and pid, matching the CLI token generator.
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let pid = std::process::id() as u128;
-        let seed = now ^ (pid << 32) ^ (pid.rotate_left(17));
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = (seed.rotate_left((index * 7) as u32) & 0xff) as u8;
+        let mut out = Vec::with_capacity(32);
+        let mut counter = 0u64;
+        while out.len() < bytes.len() {
+            let state = RandomState::new();
+            let mut hasher = state.build_hasher();
+            hasher.write_u64(counter);
+            hasher.write_u128(now);
+            hasher.write_u128(pid);
+            out.extend_from_slice(&hasher.finish().to_le_bytes());
+            counter = counter.wrapping_add(1);
         }
+        let len = bytes.len();
+        bytes.copy_from_slice(&out[..len]);
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -727,7 +748,8 @@ pub struct SessionHost<A: App> {
     protocol: ProtocolContext,
     control: Option<ControlServerConfig>,
     server: Option<LineServer>,
-    descriptor_written: Option<PathBuf>,
+    descriptor_written: Option<(PathBuf, String)>,
+    control_sender: Option<HostEventSender>,
     cursor: VirtualCursor,
     choreographer: Choreographer,
     live_recording: Option<LiveRecording>,
@@ -735,6 +757,12 @@ pub struct SessionHost<A: App> {
 
 impl<A: App> SessionHost<A> {
     pub fn new(session: Session<A>, control: Option<ControlServerConfig>) -> Self {
+        let control = control.map(|mut config| {
+            if config.token.trim().is_empty() {
+                config.token = random_token();
+            }
+            config
+        });
         let token = control
             .as_ref()
             .map(|config| config.token.clone())
@@ -745,6 +773,7 @@ impl<A: App> SessionHost<A> {
             control,
             server: None,
             descriptor_written: None,
+            control_sender: None,
             cursor: VirtualCursor::new(),
             choreographer: Choreographer::new(),
             live_recording: None,
@@ -821,7 +850,6 @@ impl<A: App> SessionHost<A> {
                 UiEvent::PointerUp(point) => {
                     self.cursor.position = point;
                     self.cursor.pressed = false;
-                    self.cursor.start_ripple(point);
                     let actions = host.dispatch_input(InputEvent::PointerUp {
                         position: point,
                         button: PointerButton::Primary,
@@ -978,12 +1006,25 @@ impl<A: App> NativeController for SessionHost<A> {
         let Some(config) = self.control.clone() else {
             return;
         };
+        if descriptor_is_active_session(&config.descriptor_path) {
+            eprintln!(
+                "trel native control: refusing to overwrite active session descriptor {}",
+                config.descriptor_path.display()
+            );
+            return;
+        }
         if let Some(parent) = config.descriptor_path.parent() {
             if !parent.as_os_str().is_empty() {
                 let _ = fs::create_dir_all(parent);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
             }
         }
         let socket = config.socket_path.to_string_lossy().to_string();
+        self.control_sender = Some(sender.clone());
         let sender_for_server = sender;
         match LineServer::spawn(&socket, move |line| {
             sender_for_server.request_line(line).unwrap_or_else(|| {
@@ -998,6 +1039,7 @@ impl<A: App> NativeController for SessionHost<A> {
                 self.write_descriptor(&config);
             }
             Err(error) => {
+                self.control_sender = None;
                 eprintln!("trel native control: cannot start control server: {error}");
             }
         }
@@ -1007,10 +1049,11 @@ impl<A: App> NativeController for SessionHost<A> {
         if let Some(recording) = self.live_recording.take() {
             let _ = recording.recorder.finish();
         }
-        self.server.take();
-        if let Some(path) = self.descriptor_written.take() {
-            let _ = fs::remove_file(path);
+        if let Some(sender) = self.control_sender.take() {
+            sender.cancel();
         }
+        self.server.take();
+        self.remove_owned_descriptor();
     }
 }
 
@@ -1019,15 +1062,25 @@ impl<A: App> Drop for SessionHost<A> {
         if let Some(recording) = self.live_recording.take() {
             let _ = recording.recorder.finish();
         }
-        self.server.take();
-        if let Some(path) = self.descriptor_written.take() {
-            let _ = fs::remove_file(path);
+        if let Some(sender) = self.control_sender.take() {
+            sender.cancel();
         }
+        self.server.take();
+        self.remove_owned_descriptor();
     }
 }
 
 impl<A: App> SessionHost<A> {
     fn write_descriptor(&mut self, config: &ControlServerConfig) {
+        if let Ok(metadata) = fs::symlink_metadata(&config.descriptor_path) {
+            if metadata.file_type().is_symlink() {
+                eprintln!(
+                    "trel native control: descriptor path is a symlink: {}",
+                    config.descriptor_path.display()
+                );
+                return;
+            }
+        }
         let socket_value = if cfg!(unix) {
             config.socket_path.to_string_lossy().to_string()
         } else {
@@ -1036,25 +1089,84 @@ impl<A: App> SessionHost<A> {
                 .trim()
                 .to_string()
         };
-        let descriptor = json!({
+        let mut descriptor = json!({
             "pid": std::process::id(),
             "socket": socket_value,
             "token": config.token,
             "kind": "native",
         });
-        if let Err(error) = fs::write(&config.descriptor_path, descriptor.to_string()) {
+        if !cfg!(unix) {
+            descriptor["socket_file"] = json!(config.socket_path.to_string_lossy());
+        }
+        let text = descriptor.to_string();
+        let write_result = {
+            use std::io::Write as _;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .open(&config.descriptor_path)
+                .and_then(|mut file| file.write_all(text.as_bytes()))
+        };
+        if let Err(error) = write_result {
             eprintln!(
                 "trel native control: cannot write descriptor {}: {error}",
                 config.descriptor_path.display()
             );
             return;
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&config.descriptor_path, fs::Permissions::from_mode(0o600));
+        self.descriptor_written = Some((config.descriptor_path.clone(), config.token.clone()));
+    }
+
+    fn remove_owned_descriptor(&mut self) {
+        let Some((path, token)) = self.descriptor_written.take() else {
+            return;
+        };
+        let owned = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| {
+                value
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .is_some_and(|current| current == token);
+        if owned {
+            let _ = fs::remove_file(path);
         }
-        self.descriptor_written = Some(config.descriptor_path.clone());
+    }
+}
+
+fn descriptor_is_active_session(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let Some(socket) = value.get("socket").and_then(Value::as_str) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        std::os::unix::net::UnixStream::connect(socket).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        use std::net::{SocketAddr, TcpStream};
+        use std::time::Duration;
+        let Ok(addr) = socket.parse::<SocketAddr>() else {
+            return false;
+        };
+        if !addr.ip().is_loopback() {
+            return false;
+        }
+        TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
     }
 }
 
@@ -1106,10 +1218,11 @@ fn handle_visual_command(
                     UserError::invalid_input("missing `target`").with_field("target")
                 ));
             };
-            let duration_ms = params
-                .get("duration_ms")
-                .and_then(Value::as_u64)
-                .unwrap_or(300) as u32;
+            let duration_ms =
+                match duration_param(params, &["duration_ms"], 300, MAX_UI_DURATION_MS) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
             cursor.visible = true;
             choreographer.push(UiTask::Move {
                 target: target.to_string(),
@@ -1125,12 +1238,19 @@ fn handle_visual_command(
                     UserError::invalid_input("missing `target`").with_field("target")
                 ));
             };
-            let move_ms = params
-                .get("move_ms")
-                .or_else(|| params.get("duration_ms"))
-                .and_then(Value::as_u64)
-                .unwrap_or(300) as u32;
-            let hold_ms = params.get("hold_ms").and_then(Value::as_u64).unwrap_or(80) as u32;
+            let move_ms = match duration_param(
+                params,
+                &["move_ms", "duration_ms"],
+                300,
+                MAX_UI_DURATION_MS,
+            ) {
+                Ok(value) => value,
+                Err(error) => return Some(Err(error)),
+            };
+            let hold_ms = match duration_param(params, &["hold_ms"], 80, MAX_HOLD_MS) {
+                Ok(value) => value,
+                Err(error) => return Some(Err(error)),
+            };
             cursor.visible = true;
             choreographer.push(UiTask::Click {
                 target: target.to_string(),
@@ -1151,7 +1271,7 @@ fn handle_visual_command(
                 .get("cps")
                 .and_then(Value::as_f64)
                 .map(|value| value as f32)
-                .filter(|value| *value > 0.0)
+                .filter(|value| value.is_finite() && *value > 0.0 && *value <= 1000.0)
                 .unwrap_or(20.0);
             cursor.visible = true;
             if let Some(target) = params.get("target").and_then(Value::as_str) {
@@ -1185,10 +1305,17 @@ fn handle_visual_command(
                 }
                 Err(error) => return Some(Err(error)),
             };
-            let duration_ms = params
-                .get("duration_ms")
-                .and_then(Value::as_u64)
-                .unwrap_or(400) as u32;
+            let duration_ms =
+                match duration_param(params, &["duration_ms"], 400, MAX_UI_DURATION_MS) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+            if dy.abs() > 1_000_000.0 {
+                return Some(Err(UserError::invalid_input(
+                    "`dy` must be within +/-1,000,000",
+                )
+                .with_field("dy")));
+            }
             let target = params
                 .get("target")
                 .and_then(Value::as_str)
@@ -1251,13 +1378,21 @@ fn start_live_recording(
     let size = params.get("size").and_then(Value::as_array);
     let (width, height) = match size {
         Some(values) if values.len() == 2 => {
-            let Some(width) = values[0].as_u64().filter(|value| *value > 0) else {
-                return Err(UserError::invalid_input("invalid `size` width").with_field("size"));
-            };
-            let Some(height) = values[1].as_u64().filter(|value| *value > 0) else {
-                return Err(UserError::invalid_input("invalid `size` height").with_field("size"));
-            };
-            (width as u32, height as u32)
+            let width = values[0]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| *value > 0 && *value <= 8192)
+                .ok_or_else(|| {
+                    UserError::invalid_input("invalid `size` width (1..=8192)").with_field("size")
+                })?;
+            let height = values[1]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| *value > 0 && *value <= 8192)
+                .ok_or_else(|| {
+                    UserError::invalid_input("invalid `size` height (1..=8192)").with_field("size")
+                })?;
+            (width, height)
         }
         Some(_) => {
             return Err(
@@ -1356,6 +1491,32 @@ fn locate_command(params: &Value, host: &ControlHost<'_>) -> Result<Value, UserE
 // ---------------------------------------------------------------------------
 // Demo scripts + deterministic offscreen recording
 // ---------------------------------------------------------------------------
+
+const MAX_UI_DURATION_MS: u32 = 120_000;
+const MAX_HOLD_MS: u32 = 5_000;
+
+fn duration_param(params: &Value, keys: &[&str], default: u32, max: u32) -> Result<u32, UserError> {
+    let Some(value) = keys.iter().find_map(|key| params.get(*key)) else {
+        return Ok(default);
+    };
+    let raw = value.as_u64().ok_or_else(|| {
+        UserError::invalid_input(format!("`{}` must be an integer", keys[0])).with_field(keys[0])
+    })?;
+    if raw > u64::from(max) {
+        return Err(
+            UserError::invalid_input(format!("`{}` must be at most {max}", keys[0]))
+                .with_field(keys[0]),
+        );
+    }
+    Ok(raw as u32)
+}
+
+fn validated_duration(ms: u32, max: u32, field: &str) -> Result<u32, String> {
+    if ms > max {
+        return Err(format!("`{field}` must be at most {max}"));
+    }
+    Ok(ms)
+}
 
 fn default_move_ms() -> u32 {
     300
@@ -1467,13 +1628,19 @@ impl DemoScript {
         let mut tasks = Vec::new();
         for step in &self.steps {
             match step {
-                DemoStep::Wait { ms } => tasks.push(UiTask::Wait { ms: *ms }),
+                DemoStep::Wait { ms } => tasks.push(UiTask::Wait {
+                    ms: validated_duration(*ms, MAX_UI_DURATION_MS, "ms")?,
+                }),
                 DemoStep::Move {
                     target,
                     duration_ms,
                 } => tasks.push(UiTask::Move {
                     target: target.clone(),
-                    duration_ms: *duration_ms,
+                    duration_ms: validated_duration(
+                        *duration_ms,
+                        MAX_UI_DURATION_MS,
+                        "duration_ms",
+                    )?,
                 }),
                 DemoStep::Click {
                     target,
@@ -1481,10 +1648,13 @@ impl DemoScript {
                     hold_ms,
                 } => tasks.push(UiTask::Click {
                     target: target.clone(),
-                    move_ms: *move_ms,
-                    hold_ms: *hold_ms,
+                    move_ms: validated_duration(*move_ms, MAX_UI_DURATION_MS, "move_ms")?,
+                    hold_ms: validated_duration(*hold_ms, MAX_HOLD_MS, "hold_ms")?,
                 }),
                 DemoStep::Type { target, text, cps } => {
+                    if !cps.is_finite() || *cps <= 0.0 || *cps > 1000.0 {
+                        return Err("`cps` must be between 0 and 1000".to_string());
+                    }
                     if let Some(target) = target {
                         tasks.push(UiTask::Click {
                             target: target.clone(),
@@ -1501,11 +1671,20 @@ impl DemoScript {
                     target,
                     dy,
                     duration_ms,
-                } => tasks.push(UiTask::Scroll {
-                    target: target.clone(),
-                    dy: *dy,
-                    duration_ms: *duration_ms,
-                }),
+                } => {
+                    if !dy.is_finite() || dy.abs() > 1_000_000.0 {
+                        return Err("`dy` must be finite and within +/-1,000,000".to_string());
+                    }
+                    tasks.push(UiTask::Scroll {
+                        target: target.clone(),
+                        dy: *dy,
+                        duration_ms: validated_duration(
+                            *duration_ms,
+                            MAX_UI_DURATION_MS,
+                            "duration_ms",
+                        )?,
+                    });
+                }
                 DemoStep::Theme { scheme } => {
                     let scheme = match scheme.to_ascii_lowercase().as_str() {
                         "dark" => ColorScheme::Dark,
@@ -1556,10 +1735,16 @@ pub fn run_demo_script<A: App>(
         .unwrap_or_else(|| PathBuf::from("target/demo.mp4"));
     let output = validate_record_path(&output)?;
     let tasks = script.into_tasks()?;
-    let scheme = if script.theme.is_some() {
-        script.initial_scheme()
-    } else {
-        initial_scheme
+    let scheme = match script
+        .theme
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("dark") => ColorScheme::Dark,
+        Some("light") => ColorScheme::Light,
+        None => initial_scheme,
+        Some(other) => return Err(format!("unknown demo theme `{other}`")),
     };
     let viewport = Size::new(width as f32, height as f32);
     let mut renderer =
@@ -1598,6 +1783,7 @@ pub fn run_demo_script<A: App>(
         recorder.write_frame(&image)?;
         frames += 1;
         if frames >= max_frames {
+            let _ = recorder.finish();
             return Err("demo recording exceeded 120 seconds".to_string());
         }
         if host.is_idle() && !renderer.motion_active() {

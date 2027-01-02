@@ -8,6 +8,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 
 use crate::paint::RgbaImage;
 
+const MAX_FRAME_DIMENSION: u32 = 8192;
+const MAX_FRAME_PIXELS: u64 = 33_554_432;
+
 /// Options for one frame recording.
 #[derive(Clone, Debug)]
 pub struct RecordOptions {
@@ -30,7 +33,9 @@ pub struct RecordOutput {
     pub png_sequence: bool,
 }
 
-/// Validates an output path against path traversal and empty segments.
+/// Validates an output path against traversal, symlink escapes and writes
+/// outside the working directory, temp directory or explicit
+/// `TREL_RECORD_ROOTS` entries.
 pub fn validate_record_path(path: &Path) -> Result<PathBuf, String> {
     if path.as_os_str().is_empty() {
         return Err("recording output path is empty".to_string());
@@ -43,16 +48,19 @@ pub fn validate_record_path(path: &Path) -> Result<PathBuf, String> {
                     path.display()
                 ))
             }
-            Component::CurDir => {}
-            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {}
+            Component::CurDir
+            | Component::RootDir
+            | Component::Prefix(_)
+            | Component::Normal(_) => {}
         }
     }
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("cannot resolve current directory: {error}"))?;
+    let cwd_canonical = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir()
-            .map_err(|error| format!("cannot resolve current directory: {error}"))?
-            .join(path)
+        cwd.join(path)
     };
     if let Ok(metadata) = fs::symlink_metadata(&absolute) {
         if metadata.file_type().is_symlink() {
@@ -62,22 +70,58 @@ pub fn validate_record_path(path: &Path) -> Result<PathBuf, String> {
             ));
         }
     }
-    // For relative outputs, reject symlinked parent directories escaping cwd.
-    if !path.is_absolute() {
-        if let Ok(cwd) = std::env::current_dir() {
-            if let Some(parent) = absolute.parent() {
-                if let Ok(canonical_parent) = fs::canonicalize(parent) {
-                    if let Ok(canonical_cwd) = fs::canonicalize(&cwd) {
-                        if !canonical_parent.starts_with(&canonical_cwd) {
-                            return Err(format!(
-                                "recording output escapes the working directory: {}",
-                                path.display()
-                            ));
-                        }
-                    }
+    let mut roots = vec![cwd_canonical];
+    if let Ok(temp) = fs::canonicalize(std::env::temp_dir()) {
+        if !roots.iter().any(|root| root == &temp) {
+            roots.push(temp);
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(temp) = fs::canonicalize("/tmp") {
+        if !roots.iter().any(|root| root == &temp) {
+            roots.push(temp);
+        }
+    }
+    if let Some(raw) = std::env::var_os("TREL_RECORD_ROOTS") {
+        for root in std::env::split_paths(&raw) {
+            let root = if root.is_absolute() {
+                root
+            } else {
+                cwd.join(root)
+            };
+            if let Ok(canonical) = fs::canonicalize(&root) {
+                if !roots.iter().any(|existing| existing == &canonical) {
+                    roots.push(canonical);
                 }
             }
         }
+    }
+    // Resolve the deepest existing ancestor so symlinked parents cannot
+    // redirect writes outside the allowed roots, even for missing leaves.
+    let mut ancestor = absolute.as_path();
+    loop {
+        if fs::symlink_metadata(ancestor).is_ok() {
+            let canonical = fs::canonicalize(ancestor).map_err(|error| {
+                format!(
+                    "cannot resolve recording path ancestor {}: {error}",
+                    ancestor.display()
+                )
+            })?;
+            if !roots.iter().any(|root| canonical.starts_with(root)) {
+                return Err(format!(
+                    "recording output escapes allowed output directories: {}",
+                    path.display()
+                ));
+            }
+            break;
+        }
+        let Some(parent) = ancestor.parent() else {
+            break;
+        };
+        if parent == ancestor {
+            break;
+        }
+        ancestor = parent;
     }
     Ok(absolute)
 }
@@ -101,12 +145,25 @@ pub struct FrameRecorder {
     fps: u32,
     frames: usize,
     sink: RecorderSink,
+    finished: bool,
 }
 
 impl FrameRecorder {
     pub fn new(options: &RecordOptions) -> Result<Self, String> {
         if options.width == 0 || options.height == 0 {
             return Err("recording dimensions must be non-zero".to_string());
+        }
+        if options.width > MAX_FRAME_DIMENSION || options.height > MAX_FRAME_DIMENSION {
+            return Err(format!(
+                "recording dimensions {}x{} exceed the {}px limit",
+                options.width, options.height, MAX_FRAME_DIMENSION
+            ));
+        }
+        if u64::from(options.width) * u64::from(options.height) > MAX_FRAME_PIXELS {
+            return Err(format!(
+                "recording frame {}x{} exceeds the pixel limit",
+                options.width, options.height
+            ));
         }
         if options.fps == 0 || options.fps > 240 {
             return Err(format!("unsupported recording fps {}", options.fps));
@@ -141,6 +198,7 @@ impl FrameRecorder {
                             stdin: Some(stdin),
                             output,
                         },
+                        finished: false,
                     });
                 }
                 Err(error) => {
@@ -151,6 +209,7 @@ impl FrameRecorder {
             }
         }
         let dir = png_sequence_dir(&output, options.prefer_png || video_ext);
+        let dir = validate_record_path(&dir)?;
         if dir.exists() && !dir.is_dir() {
             return Err(format!(
                 "PNG sequence output is not a directory: {}",
@@ -163,12 +222,24 @@ impl FrameRecorder {
                 dir.display()
             )
         })?;
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if name.starts_with("frame_") && name.ends_with(".png") {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
         Ok(Self {
             width: options.width,
             height: options.height,
             fps: options.fps,
             frames: 0,
             sink: RecorderSink::PngSequence { dir, next_index: 0 },
+            finished: false,
         })
     }
 
@@ -183,7 +254,10 @@ impl FrameRecorder {
                 image.width, image.height, self.width, self.height
             ));
         }
-        let expected = self.width as usize * self.height as usize * 4;
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| "frame dimensions overflow".to_string())?;
         if image.pixels.len() < expected {
             return Err("frame pixel buffer is too small".to_string());
         }
@@ -206,6 +280,7 @@ impl FrameRecorder {
     }
 
     pub fn finish(mut self) -> Result<RecordOutput, String> {
+        self.finished = true;
         let frames = self.frames;
         match &mut self.sink {
             RecorderSink::Ffmpeg {
@@ -240,6 +315,19 @@ impl FrameRecorder {
                 fps: self.fps,
                 png_sequence: true,
             }),
+        }
+    }
+}
+
+impl Drop for FrameRecorder {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        if let RecorderSink::Ffmpeg { child, stdin, .. } = &mut self.sink {
+            drop(stdin.take());
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -282,7 +370,7 @@ fn spawn_ffmpeg(output: &Path, options: &RecordOptions) -> Result<(Child, ChildS
         .arg(output)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::inherit());
     let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start ffmpeg: {error}"))?;
@@ -317,9 +405,50 @@ mod tests {
     }
 
     #[test]
-    fn png_sequence_recorder_writes_numbered_frames() {
+    fn record_path_sandboxes_absolute_paths() {
+        let outside = if cfg!(windows) {
+            "C:\\Windows\\trel-escape.mp4"
+        } else {
+            "/etc/trel-escape.mp4"
+        };
+        assert!(validate_record_path(Path::new(outside)).is_err());
+        let inside = unique_temp("allowed").with_extension("mp4");
+        assert!(validate_record_path(&inside).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn record_path_rejects_symlinked_output() {
+        use std::os::unix::fs::symlink;
+        let root = unique_temp("symlink-root");
+        fs::create_dir_all(&root).expect("root");
+        let target = root.join("target.bin");
+        fs::write(&target, b"keep").expect("target");
+        let link = root.join("link.mp4");
+        symlink(&target, &link).expect("symlink");
+        assert!(validate_record_path(&link).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn record_path_rejects_symlinked_parent_escape() {
+        use std::os::unix::fs::symlink;
+        let root = unique_temp("parent-link");
+        fs::create_dir_all(&root).expect("root");
+        let link = root.join("link");
+        symlink("/etc", &link).expect("symlink");
+        let escaped = link.join("nested").join("escape.mp4");
+        assert!(validate_record_path(&escaped).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn png_sequence_recorder_writes_numbered_frames_and_clears_stale() {
         let dir = unique_temp("png");
-        let recorder = FrameRecorder::new(&RecordOptions {
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(dir.join("frame_000099.png"), b"stale").expect("stale");
+        let mut recorder = FrameRecorder::new(&RecordOptions {
             output: dir.clone(),
             width: 2,
             height: 2,
@@ -327,7 +456,6 @@ mod tests {
             prefer_png: true,
         })
         .expect("recorder");
-        let mut recorder = recorder;
         let image = RgbaImage::new(2, 2, vec![255; 2 * 2 * 4]);
         recorder.write_frame(&image).expect("frame 1");
         recorder.write_frame(&image).expect("frame 2");
@@ -336,6 +464,7 @@ mod tests {
         assert!(output.png_sequence);
         assert!(output.output.join("frame_000000.png").is_file());
         assert!(output.output.join("frame_000001.png").is_file());
+        assert!(!output.output.join("frame_000099.png").exists());
         let _ = fs::remove_dir_all(dir);
     }
 

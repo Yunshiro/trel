@@ -80,7 +80,9 @@ impl<'a> ControlHost<'a> {
     }
 
     pub fn locate_center(&self, node_id: &str) -> Option<Point> {
-        self.locate(node_id).map(|bounds| bounds.center)
+        self.locate(node_id)
+            .filter(|bounds| bounds.visible && !bounds.occluded)
+            .map(|bounds| bounds.center)
     }
 
     pub fn set_scheme(&mut self, scheme: ColorScheme) {
