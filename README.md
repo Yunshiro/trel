@@ -38,6 +38,21 @@ accessibility, tests, CLI automation and agent interaction.
 - **Built for agents.** A natural-language CLI, structured JSON protocol,
   scoped test harness (`TestApp`, `#[trel::test]`) and a repository skill.
 
+## Demo video
+
+<p align="center">
+  <video controls width="100%" src="docs/assets/trel-launch-1080p60.mp4"></video>
+</p>
+
+<p align="center">
+  <a href="docs/assets/trel-launch-1080p60.mp4">▶ Download / open <code>trel-launch-1080p60.mp4</code> (1920×1080, 60 fps)</a>
+</p>
+
+An offscreen deterministic launch demo recorded by Trel's built-in recorder:
+AI-style virtual cursor motion, hover/press feedback, typing, scrolling, theme
+switching and real semantic actions, exported directly from the native example
+apps without desktop capture.
+
 ## Screenshots
 
 <table>
