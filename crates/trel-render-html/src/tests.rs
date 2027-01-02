@@ -2075,9 +2075,6 @@ fn interactive_client_covers_new_widget_keyboard_state_and_robustness_hooks() {
             ..RenderOptions::default()
         },
     );
-    // Behavioral coverage for these hooks (queue coalescing, upload child controls,
-    // stale-response ownership, rating roving and CommandPalette Escape) executes the
-    // extracted script in tests/js_harness.js through tests/interactive_js.rs.
     // Queue coalescing, stale-response ownership and deduped live errors.
     assert!(live.contains("function enqueueAction(node, action, arg)"));
     assert!(live.contains("queued.coalesceKey === key"));
