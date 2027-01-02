@@ -54,6 +54,14 @@ pub fn validate_record_path(path: &Path) -> Result<PathBuf, String> {
             .map_err(|error| format!("cannot resolve current directory: {error}"))?
             .join(path)
     };
+    if let Ok(metadata) = fs::symlink_metadata(&absolute) {
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "recording output must not be a symbolic link: {}",
+                path.display()
+            ));
+        }
+    }
     // For relative outputs, reject symlinked parent directories escaping cwd.
     if !path.is_absolute() {
         if let Ok(cwd) = std::env::current_dir() {

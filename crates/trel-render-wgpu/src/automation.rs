@@ -657,6 +657,13 @@ impl ControlServerConfig {
     /// Creates a config with a private socket/descriptor path and random token.
     pub fn for_project(descriptor_path: impl Into<PathBuf>) -> Self {
         let descriptor_path = descriptor_path.into();
+        let descriptor_path = if descriptor_path.is_absolute() {
+            descriptor_path
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(descriptor_path)
+        };
         let parent = descriptor_path
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
