@@ -15,9 +15,9 @@
 
 https://github.com/user-attachments/assets/5cbe2afc-a3f7-4850-8dbe-18a3e8abe92b
 
-> [!WARNING]
-> Trel is `0.1.0` in active development and is **not yet published to crates.io**.
-> APIs may change before 1.0. For now, use path dependencies or the local CLI.
+> [!NOTE]
+> Trel `0.1.0` is now published on [crates.io](https://crates.io/crates/trel) (`trel`, `trel-cli`, `trel-render-wgpu`, and workspace crates).
+> It is still in active pre-1.0 development and APIs may change before 1.0.
 
 Trel is a semantic-driven Rust UI component library and deterministic headless
 runtime. One `SemanticTree` drives HTML previews, native GPU windows,
@@ -70,19 +70,25 @@ All screenshots are real native wgpu renders generated from the examples with
 
 ## Get started
 
-Run these commands in a terminal:
+Install the CLI from crates.io and scaffold your first app:
 
 ```sh
-git clone https://github.com/Yunshiro/trel && cd trel
-cargo build -p trel-cli --locked
-export PATH="$PWD/target/debug:$PATH"
-
-trel new hello --trel-path "$PWD/crates/trel" --dir hello && cd hello
+cargo install trel-cli
+trel new hello --dir hello && cd hello
 trel test
 trel run --headless --detach --seed 7
 trel preview --out preview.html --open
 trel stop
 ```
+
+Or add the library crates directly to an existing Rust project:
+
+```sh
+cargo add trel
+cargo add trel-render-wgpu   # optional native GPU renderer (Rust 1.89+)
+```
+
+Developing against a local clone of this repository? Pass `--trel-path "$PWD/crates/trel"` to `trel new`.
 
 Or paste this prompt into your coding agent:
 
@@ -371,7 +377,7 @@ cargo doc --workspace --no-deps --locked --open
   automatic OS media-query wiring remain follow-up work.
 - Platform crates return structured `ErrorKind::Unsupported` off their target
   OS; some desktop interactions require a real desktop session or manual QA.
-- Trel is `0.1.0` and not yet published to crates.io.
+- Trel is `0.1.0` (pre-1.0) on crates.io; public APIs may still evolve before 1.0.
 
 ## Development
 

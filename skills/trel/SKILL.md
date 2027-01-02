@@ -32,8 +32,9 @@ Determine whether the current workspace contains the Trel repository itself
   - If GitHub is unreachable, rely on this skill and inspect the local Trel
     checkout if the user has one; do not invent APIs.
 
-Trel is **not yet published to crates.io**. Use a path dependency to a Trel
-checkout (`trel = { path = ".../crates/trel" }`) or `trel new --trel-path ...`.
+Trel `0.1.0` is published on crates.io (`cargo install trel-cli`, `cargo add trel trel-render-wgpu`).
+When developing against a local Trel checkout, you can also use a path dependency
+(`trel = { path = ".../crates/trel" }`) or `trel new --trel-path ...`.
 
 ## Choose the right integration path
 
@@ -53,6 +54,12 @@ semantic trees.
 ## Workflow for generated apps
 
 1. Locate or create a Trel project:
+   ```sh
+   cargo install trel-cli
+   trel new my-app --dir my-app
+   cd my-app
+   ```
+   Or against a local Trel checkout:
    ```sh
    cargo build -p trel-cli --locked          # inside Trel repo
    TREL="$PWD/target/debug/trel"

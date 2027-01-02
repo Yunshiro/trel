@@ -47,17 +47,23 @@ ActionEvent {
 适合标准 CRUD：规格写在 `app.toml`，逻辑写在 `src/rules.rs`，其余由 `trel gen` 生成。
 
 ```sh
-# 在 Trel 仓库根目录
+# 方式一：从 crates.io 安装（推荐）
+cargo install trel-cli
+trel new my-app --dir my-app
+cd my-app
+
+trel gen
+trel check
+trel test
+```
+
+本地仓库开发时，也可以传入 `--trel-path` 指向本地 facade crate：
+
+```sh
+# 方式二：在 Trel 仓库根目录使用本地构建
 cargo build -p trel-cli --locked
 TREL="$PWD/target/debug/trel"
-
-# 项目尚未发布到 crates.io，需要 --trel-path 指向本地 facade crate
 "$TREL" new my-app --trel-path "$PWD/crates/trel" --dir /tmp/my-app
-cd /tmp/my-app
-
-"$TREL" gen
-"$TREL" check
-"$TREL" test
 ```
 
 `app.toml` 只声明事实。示例：
@@ -494,5 +500,5 @@ trel docs query <term>              # 查询内嵌文档
 - 生成器目前仅支持单个 `table` 页面 + 至多一个 `form` 对话框。
 - 原生窗口与运行时之间目前由宿主在 `run_dynamic` 中连接；没有一键生成原生应用壳。
 - `Map`/`WebView`/`Video`/`Canvas` 是占位或受限实现。
-- 项目尚未发布 crates.io；本地依赖用 path，脚手架用 `trel new --trel-path`。
+- Trel `0.1.0` 已发布到 crates.io，可直接 `cargo install trel-cli` / `cargo add trel`；本地仓库开发仍可使用 `--trel-path`。
 - 详细限制见 `crates/trel-render-wgpu/README.md`、`AGENTS.md` 和平台 crate README。

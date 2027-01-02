@@ -15,9 +15,9 @@
 
 https://github.com/user-attachments/assets/5cbe2afc-a3f7-4850-8dbe-18a3e8abe92b
 
-> [!WARNING]
-> Trel 目前处于 `0.1.0` 开发阶段，**尚未发布到 crates.io**。
-> 1.0 之前 API 可能变化。当前请使用路径依赖或本地 CLI。
+> [!NOTE]
+> Trel `0.1.0` 现已正式发布到 [crates.io](https://crates.io/crates/trel)（包含 `trel`、`trel-cli`、`trel-render-wgpu` 及全部核心子 crate）。
+> 目前仍处于 1.0 之前的活跃开发阶段，API 可能会有调整。
 
 Trel 是一个语义驱动的 Rust UI 组件库与确定性无头运行时。同一棵
 `SemanticTree` 同时驱动 HTML 预览、原生 GPU 窗口、无障碍、测试、CLI 自动化
@@ -68,19 +68,25 @@ Trel 是一个语义驱动的 Rust UI 组件库与确定性无头运行时。同
 
 ## 快速开始
 
-在终端中运行以下命令：
+从 crates.io 安装 CLI 并创建你的第一个应用：
 
 ```sh
-git clone https://github.com/Yunshiro/trel && cd trel
-cargo build -p trel-cli --locked
-export PATH="$PWD/target/debug:$PATH"
-
-trel new hello --trel-path "$PWD/crates/trel" --dir hello && cd hello
+cargo install trel-cli
+trel new hello --dir hello && cd hello
 trel test
 trel run --headless --detach --seed 7
 trel preview --out preview.html --open
 trel stop
 ```
+
+或者直接在现有 Rust 项目中添加依赖：
+
+```sh
+cargo add trel
+cargo add trel-render-wgpu   # 可选：原生 GPU 渲染器（需 Rust 1.89+）
+```
+
+如果你是基于本地仓库开发，可以在 `trel new` 时传入 `--trel-path "$PWD/crates/trel"`。
 
 或者把这段提示词粘贴给你的编码 Agent：
 
@@ -363,7 +369,7 @@ cargo doc --workspace --no-deps --locked --open
   仍在后续范围。
 - 平台 crate 在非目标系统上返回结构化 `ErrorKind::Unsupported`；部分桌面交互
   需要真实桌面会话或人工 QA。
-- Trel 目前是 `0.1.0`，尚未发布到 crates.io。
+- Trel 目前为 `0.1.0`（已发布到 crates.io），1.0 之前公开 API 仍可能演进。
 
 ## 开发
 

@@ -84,7 +84,7 @@ cargo run -p trel-bench --release -- --quick # 基准冒烟
 - 缺陷修复先写一个失败的回归测试。不做无关重构；新想法另开任务/Issue。
 - 同一评审意见重复出现时，将其固化到 `REVIEW.md`、lint 规则或测试中。
 - 单人维护仓库不要求 1 个 approval（GitHub 不允许自我 approve）；外部贡献者 PR 必须有人类评审，AI 评审不能替代人类批准。
-- 发布：按需升级 workspace 版本并刷新 `Cargo.lock`，打 tag 并通过 GitHub Release 发布说明（项目尚未发布到 crates.io）。高风险改动先预发布。
+- 发布：按需升级 workspace 版本并刷新 `Cargo.lock`，按依赖拓扑顺序发布到 crates.io，打 tag 并通过 GitHub Release 发布说明。高风险改动先预发布。
 
 ## Risk levels
 
