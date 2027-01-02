@@ -13,6 +13,10 @@
   <a href="README.zh.md">简体中文</a>
 </p>
 
+<p align="center">
+  <video controls width="100%" src="https://raw.githubusercontent.com/Yunshiro/trel/main/docs/assets/trel-launch-1080p60.mp4"></video>
+</p>
+
 > [!WARNING]
 > Trel is `0.1.0` in active development and is **not yet published to crates.io**.
 > APIs may change before 1.0. For now, use path dependencies or the local CLI.
@@ -37,21 +41,6 @@ accessibility, tests, CLI automation and agent interaction.
   overrides, custom CSS variables and component-level overrides.
 - **Built for agents.** A natural-language CLI, structured JSON protocol,
   scoped test harness (`TestApp`, `#[trel::test]`) and a repository skill.
-
-## Demo video
-
-<p align="center">
-  <video controls width="100%" src="https://raw.githubusercontent.com/Yunshiro/trel/main/docs/assets/trel-launch-1080p60.mp4"></video>
-</p>
-
-<p align="center">
-  <a href="docs/assets/trel-launch-1080p60.mp4">▶ Download / open <code>trel-launch-1080p60.mp4</code> (1920×1080, 60 fps)</a>
-</p>
-
-An offscreen deterministic launch demo recorded by Trel's built-in recorder:
-AI-style virtual cursor motion, hover/press feedback, typing, scrolling, theme
-switching and real semantic actions, exported directly from the native example
-apps without desktop capture.
 
 ## Screenshots
 

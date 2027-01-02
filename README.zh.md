@@ -13,6 +13,10 @@
   <a href="README.zh.md">简体中文</a>
 </p>
 
+<p align="center">
+  <video controls width="100%" src="https://raw.githubusercontent.com/Yunshiro/trel/main/docs/assets/trel-launch-1080p60.mp4"></video>
+</p>
+
 > [!WARNING]
 > Trel 目前处于 `0.1.0` 开发阶段，**尚未发布到 crates.io**。
 > 1.0 之前 API 可能变化。当前请使用路径依赖或本地 CLI。
@@ -36,19 +40,6 @@ Trel 是一个语义驱动的 Rust UI 组件库与确定性无头运行时。同
   自定义 CSS 变量和组件级覆盖。
 - **为 Agent 而设计。** 对人和 Agent 都友好的 CLI、结构化 JSON 协议、可隔离
   的测试驱动（`TestApp`、`#[trel::test]`）以及仓库内置 skill。
-
-## 演示视频
-
-<p align="center">
-  <video controls width="100%" src="https://raw.githubusercontent.com/Yunshiro/trel/main/docs/assets/trel-launch-1080p60.mp4"></video>
-</p>
-
-<p align="center">
-  <a href="docs/assets/trel-launch-1080p60.mp4">▶ 下载 / 打开 <code>trel-launch-1080p60.mp4</code>（1920×1080，60 fps）</a>
-</p>
-
-由 Trel 内置录制能力离屏确定性生成的发布演示：虚拟指针平滑移动、悬停/按压反馈、
-逐字输入、滚动、明暗主题切换与真实语义动作，直接从原生示例应用导出，不依赖桌面录屏。
 
 ## 截图
 
