@@ -187,6 +187,7 @@ pub struct LayoutEngine {
     last_theme_key: u64,
     last_viewport: Size,
     last_scrolls: HashMap<String, Point>,
+    last_clip_flags: HashMap<String, bool>,
     last_result: Option<LayoutResult>,
     virtual_viewports: HashMap<String, f32>,
 }
@@ -214,6 +215,7 @@ impl LayoutEngine {
             last_theme_key: 0,
             last_viewport: Size::ZERO,
             last_scrolls: HashMap::new(),
+            last_clip_flags: HashMap::new(),
             last_result: None,
             virtual_viewports: HashMap::new(),
         }
@@ -268,6 +270,7 @@ impl LayoutEngine {
                 cached.viewport = viewport;
                 cached.stats = stats;
                 attach_scroll_offsets(&mut cached, scroll_offsets);
+                refresh_scroll_clips(tree, &mut cached, &self.last_clip_flags, scroll_offsets);
                 self.last_result = Some(cached.clone());
                 self.layout_stats.cache_hits += 1;
                 return cached;
@@ -275,11 +278,13 @@ impl LayoutEngine {
         }
 
         self.layout_stats.layout_runs += 1;
-        let result = self.recompute(tree, theme, text, viewport, stats, scroll_offsets);
+        let (result, clip_flags) =
+            self.recompute(tree, theme, text, viewport, stats, scroll_offsets);
         self.last_fingerprint = Some(fingerprint);
         self.last_theme_key = theme_key;
         self.last_viewport = viewport;
         self.last_scrolls = scroll_key;
+        self.last_clip_flags = clip_flags;
         self.last_result = Some(result.clone());
         result
     }
@@ -300,7 +305,7 @@ impl LayoutEngine {
         viewport: Size,
         stats: TreeStats,
         scroll_offsets: &HashMap<String, Point>,
-    ) -> LayoutResult {
+    ) -> (LayoutResult, HashMap<String, bool>) {
         let snapshots = flatten_tree(tree);
         let collapsed_hidden = collapsed_expansion_descendants(tree);
         let table_plans = table_child_plans(&snapshots);
@@ -658,6 +663,12 @@ impl LayoutEngine {
             }
         }
 
+        let clip_flags_by_id: HashMap<String, bool> = snapshots
+            .iter()
+            .enumerate()
+            .map(|(index, snapshot)| (snapshot.node.id.clone(), clip_flags[index]))
+            .collect();
+
         let root_overlay_indices: Vec<usize> = snapshots
             .iter()
             .enumerate()
@@ -715,13 +726,16 @@ impl LayoutEngine {
         layout_stats.updated_taffy_nodes += updated_ids.len();
 
         let Some(root_id) = entries.get(&snapshots[0].key).map(|entry| entry.taffy_id) else {
-            return LayoutResult {
-                viewport,
-                boxes: HashMap::new(),
-                order: Vec::new(),
-                stats,
-                virtual_metrics: HashMap::new(),
-            };
+            return (
+                LayoutResult {
+                    viewport,
+                    boxes: HashMap::new(),
+                    order: Vec::new(),
+                    stats,
+                    virtual_metrics: HashMap::new(),
+                },
+                clip_flags_by_id,
+            );
         };
 
         let mut text_measurements = 0usize;
@@ -808,13 +822,16 @@ impl LayoutEngine {
             }
         }
 
-        LayoutResult {
-            viewport,
-            boxes,
-            order,
-            stats,
-            virtual_metrics: virtual_by_node_id,
-        }
+        (
+            LayoutResult {
+                viewport,
+                boxes,
+                order,
+                stats,
+                virtual_metrics: virtual_by_node_id,
+            },
+            clip_flags_by_id,
+        )
     }
 }
 
@@ -830,6 +847,84 @@ fn attach_scroll_offsets(layout: &mut LayoutResult, scroll_offsets: &HashMap<Str
             }
         }
     }
+}
+
+/// Recomputes screen-space clip rectangles when regular scroll offsets change
+/// without rerunning Taffy layout. `LayoutBox::clip` is stored in painted
+/// coordinates, so cached geometry alone is not enough: descendants of a
+/// clipping container inside a scroll viewport must move their clip with the
+/// scrolled container.
+fn refresh_scroll_clips(
+    tree: &SemanticTree,
+    layout: &mut LayoutResult,
+    clip_flags: &HashMap<String, bool>,
+    scroll_offsets: &HashMap<String, Point>,
+) {
+    fn walk(
+        node: &Node,
+        layout: &mut LayoutResult,
+        clip_flags: &HashMap<String, bool>,
+        scroll_offsets: &HashMap<String, Point>,
+        inherited_clip: Option<Rect>,
+        ancestor_scroll: Point,
+    ) {
+        let Some(layout_box) = layout.boxes.get(&node.id) else {
+            return;
+        };
+        let rect = layout_box.rect;
+        let virtual_scroll = layout
+            .virtual_metrics
+            .get(&node.id)
+            .map(|metrics| Point::new(0.0, metrics.offset_y));
+        let is_overlay = overlay::is_overlay_role(node.role);
+        let (inherited_clip, ancestor_scroll) = if is_overlay {
+            (None, Point::ZERO)
+        } else {
+            (inherited_clip, ancestor_scroll)
+        };
+        let own_scroll = virtual_scroll
+            .or_else(|| scroll_offsets.get(&node.id).copied())
+            .filter(|point| point.x.is_finite() && point.y.is_finite())
+            .unwrap_or(Point::ZERO);
+        if let Some(layout_box) = layout.boxes.get_mut(&node.id) {
+            layout_box.clip = inherited_clip;
+            layout_box.scroll_offset = own_scroll;
+        }
+        let painted_rect = rect.translate(-ancestor_scroll.x, -ancestor_scroll.y);
+        let child_clip = if clip_flags.get(&node.id).copied().unwrap_or(false) {
+            Some(match inherited_clip {
+                Some(clip) => intersect_rect(clip, painted_rect),
+                None => painted_rect,
+            })
+        } else {
+            inherited_clip
+        };
+        let child_ancestor_scroll = Point::new(
+            ancestor_scroll.x + own_scroll.x,
+            ancestor_scroll.y + own_scroll.y,
+        );
+        for child in &node.children {
+            if layout.boxes.contains_key(&child.id) {
+                walk(
+                    child,
+                    layout,
+                    clip_flags,
+                    scroll_offsets,
+                    child_clip,
+                    child_ancestor_scroll,
+                );
+            }
+        }
+    }
+
+    walk(
+        &tree.root,
+        layout,
+        clip_flags,
+        scroll_offsets,
+        None,
+        Point::ZERO,
+    );
 }
 
 struct BoxCollector<'a> {
@@ -4520,6 +4615,56 @@ mod tests {
             Point::new(0.0, 120.0)
         );
         assert_eq!(scrolled.boxes["item"].rect, initial.boxes["item"].rect);
+    }
+
+    #[test]
+    fn cached_scroll_refreshes_descendant_clips() {
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let list = Node::new("list", Role::List, "Rows")
+            .style(
+                NodeStyle::new()
+                    .with_width(CoreDimension::percent(100.0))
+                    .with_height(CoreDimension::px(100.0))
+                    .margin(trel_core::Edges {
+                        top: Some(CoreDimension::px(150.0)),
+                        ..trel_core::Edges::default()
+                    }),
+            )
+            .child(fixed_text("item", 100.0, 40.0));
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App").child(
+                Node::new("scroll", Role::Scroll, "Content")
+                    .style(
+                        NodeStyle::new()
+                            .with_width(CoreDimension::percent(100.0))
+                            .with_height(CoreDimension::px(200.0)),
+                    )
+                    .child(list),
+            ),
+        );
+        let mut engine = LayoutEngine::new();
+        let initial = engine.layout_with_scroll(
+            &tree,
+            &theme,
+            &mut text,
+            Size::new(300.0, 200.0),
+            &HashMap::new(),
+        );
+        let initial_clip = initial.boxes["item"].clip.expect("item clip");
+        approx(initial_clip.y, 150.0);
+        approx(initial_clip.bottom(), 200.0);
+        let baseline_runs = engine.layout_stats().layout_runs;
+
+        let mut offsets = HashMap::new();
+        offsets.insert("scroll".to_string(), Point::new(0.0, 50.0));
+        let scrolled =
+            engine.layout_with_scroll(&tree, &theme, &mut text, Size::new(300.0, 200.0), &offsets);
+        assert_eq!(engine.layout_stats().layout_runs, baseline_runs);
+        let scrolled_clip = scrolled.boxes["item"].clip.expect("item clip");
+        approx(scrolled_clip.y, 100.0);
+        approx(scrolled_clip.bottom(), 200.0);
+        approx(scrolled.boxes["item"].rect.y, 150.0);
     }
 
     #[test]

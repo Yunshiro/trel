@@ -130,9 +130,6 @@ fn is_ime_editable_node(node: &trel_core::Node) -> bool {
     node.state.enabled && !node.state.read_only && is_ime_editable_role(node.role)
 }
 
-/// Frame interval used while motion transitions are active (~60 fps).
-const MOTION_FRAME_INTERVAL: Duration = Duration::from_millis(16);
-
 /// Clamps a frame delta in seconds to the renderer's motion step bound.
 fn clamped_frame_delta(seconds: f64) -> f32 {
     if !seconds.is_finite() {
@@ -214,9 +211,27 @@ struct WindowState {
     last_frame: Instant,
     last_caret_activity: Instant,
     last_caret_visible: bool,
+    /// A redraw callback has already been requested.
+    redraw_requested: bool,
+    /// Log per-frame stage timings to stderr (`TREL_FRAME_TRACE=1`).
+    frame_trace: bool,
 }
 
 impl WindowState {
+    fn mark_dirty(&mut self) {
+        self.request_redraw();
+    }
+
+    /// Requests one redraw; the present path (FIFO/vsync) paces frames while
+    /// continuous scroll or animation updates keep requesting the next one.
+    fn request_redraw(&mut self) {
+        if self.redraw_requested {
+            return;
+        }
+        self.redraw_requested = true;
+        self.window.request_redraw();
+    }
+
     fn logical_size(&self) -> Size {
         let physical = self.window.inner_size();
         let scale = normalized_scale(self.scale_factor);
@@ -259,12 +274,20 @@ impl WindowState {
     }
 
     fn refresh_a11y_tree(&mut self) {
-        let tree = self.renderer.accessibility_tree(&self.layout);
-        let update = tree.update.clone();
-        self.a11y_tree = Some(tree);
-        if let Some(adapter) = self.a11y_adapter.as_mut() {
-            adapter.update_if_active(|| update);
-        }
+        let Some(adapter) = self.a11y_adapter.as_mut() else {
+            return;
+        };
+        let renderer = &self.renderer;
+        let layout = &self.layout;
+        let a11y_tree = &mut self.a11y_tree;
+        // Build the AccessKit update lazily: when accessibility is inactive
+        // this avoids cloning the tree and recomputing bounds every frame.
+        adapter.update_if_active(|| {
+            let tree = renderer.accessibility_tree(layout);
+            let update = tree.update.clone();
+            *a11y_tree = Some(tree);
+            update
+        });
     }
 
     fn focused_editable(&self) -> bool {
@@ -325,7 +348,6 @@ impl Application {
                                 action,
                                 arg,
                             };
-                            state.window.request_redraw();
                             if let Some(updater_fn) = updater.as_mut() {
                                 if let Some(callback) = callback {
                                     callback(event.clone());
@@ -338,6 +360,7 @@ impl Application {
                             } else if let Some(callback) = callback {
                                 callback(event);
                             }
+                            state.mark_dirty();
                         }
                     }
                 }
@@ -350,6 +373,7 @@ impl Application {
         let Some(state) = self.state.as_mut() else {
             return;
         };
+        state.redraw_requested = false;
         let now = Instant::now();
         let dt = clamped_frame_delta(
             now.saturating_duration_since(state.last_frame)
@@ -363,11 +387,14 @@ impl Application {
         state.renderer.set_caret_visible(caret_visible);
         state.last_caret_visible = caret_visible;
         state.renderer.advance_motion(dt);
+        let trace = state.frame_trace;
+        let trace_start = trace.then(Instant::now);
         let size = state.logical_size();
         let scale = normalized_scale(state.scale_factor);
         let (layout, scene) = state.renderer.build_scene(size, scale);
         state.layout = layout;
         state.sync_ime();
+        let scene_done = trace.then(Instant::now);
         if let Err(error) =
             state
                 .painter
@@ -379,9 +406,34 @@ impl Application {
             if std::env::var_os("TREL_RENDER_DEBUG").is_some() {
                 eprintln!("trel-render-wgpu: surface render error: {error}");
             }
+            if let Some(start) = trace_start {
+                eprintln!(
+                    "trel-render-wgpu frame: scene={:.2}ms present=error total={:.2}ms",
+                    scene_done
+                        .map(|done| done.duration_since(start).as_secs_f64() * 1000.0)
+                        .unwrap_or(0.0),
+                    start.elapsed().as_secs_f64() * 1000.0
+                );
+            }
             return;
         }
+        let present_done = trace.then(Instant::now);
         state.refresh_a11y_tree();
+        if let Some(start) = trace_start {
+            let done = Instant::now();
+            let scene_end = scene_done.unwrap_or(start);
+            let present_end = present_done.unwrap_or(scene_end);
+            let ms = |from: Instant, to: Instant| {
+                to.saturating_duration_since(from).as_secs_f64() * 1000.0
+            };
+            eprintln!(
+                "trel-render-wgpu frame: scene={:.2}ms present={:.2}ms a11y={:.2}ms total={:.2}ms",
+                ms(start, scene_end),
+                ms(scene_end, present_end),
+                ms(present_end, done),
+                ms(start, done)
+            );
+        }
     }
 }
 
@@ -449,6 +501,7 @@ impl ApplicationHandler<UserEvent> for Application {
         renderer.set_allow_local_images(self.options.allow_local_images);
         renderer.set_asset_root(self.options.asset_root.clone());
         let now = Instant::now();
+        let frame_trace = std::env::var_os("TREL_FRAME_TRACE").is_some();
         let mut state = WindowState {
             window,
             renderer,
@@ -463,11 +516,13 @@ impl ApplicationHandler<UserEvent> for Application {
             last_frame: now,
             last_caret_activity: now,
             last_caret_visible: true,
+            redraw_requested: false,
+            frame_trace,
         };
         state.rebuild_layout();
         state.sync_ime();
         state.refresh_a11y_tree();
-        state.window.request_redraw();
+        state.mark_dirty();
         self.state = Some(state);
     }
 
@@ -595,6 +650,10 @@ impl ApplicationHandler<UserEvent> for Application {
         if !events.is_empty() {
             let only_pointer_move =
                 events.len() == 1 && matches!(events.first(), Some(InputEvent::PointerMove { .. }));
+            let only_scroll = events
+                .iter()
+                .all(|event| matches!(event, InputEvent::Scroll { .. }));
+            let scroll_before = only_scroll.then(|| state.renderer.input.scroll_offsets.clone());
             let before_move = only_pointer_move.then(|| {
                 (
                     state.renderer.input.hovered.clone(),
@@ -646,7 +705,8 @@ impl ApplicationHandler<UserEvent> for Application {
                     || *motion != state.renderer.motion_active();
                 redraw = changed || !dispatched.is_empty();
             }
-            if !dispatched.is_empty() {
+            let had_dispatched = !dispatched.is_empty();
+            if had_dispatched {
                 if let Some(updater_fn) = updater.as_mut() {
                     for event in &dispatched {
                         if let Some(callback) = action_callback.clone() {
@@ -664,15 +724,19 @@ impl ApplicationHandler<UserEvent> for Application {
                 state.sync_ime();
                 state.refresh_a11y_tree();
             }
-            state.sync_ime();
+            if !only_scroll || had_dispatched {
+                state.sync_ime();
+            }
             if !only_pointer_move {
-                redraw = true;
+                let scroll_changed = scroll_before
+                    .is_some_and(|before| before != state.renderer.input.scroll_offsets);
+                redraw = !only_scroll || scroll_changed || had_dispatched;
             }
         }
         if render_now {
             self.redraw();
         } else if redraw {
-            state.window.request_redraw();
+            state.mark_dirty();
         }
     }
 
@@ -683,9 +747,11 @@ impl ApplicationHandler<UserEvent> for Application {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // On-demand rendering: idle windows wait for events. While a motion
-        // transition is in flight schedule animation frames, and while an
-        // editable node is focused wake at the next caret blink boundary.
+        // On-demand, frame-paced rendering: high-frequency wheel events only
+        // mark the window dirty; at most one frame is requested per display
+        // interval. Idle windows wait for events. While a motion transition is
+        // in flight schedule animation frames, and while an editable node is
+        // focused wake at the next caret blink boundary.
         let Some(state) = self.state.as_mut() else {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
@@ -693,8 +759,7 @@ impl ApplicationHandler<UserEvent> for Application {
         let now = Instant::now();
         let mut deadline: Option<Instant> = None;
         if state.renderer.motion_active() {
-            deadline = Some(now + MOTION_FRAME_INTERVAL);
-            state.window.request_redraw();
+            state.request_redraw();
         }
         if state.focused_editable() {
             let elapsed = now
@@ -702,7 +767,7 @@ impl ApplicationHandler<UserEvent> for Application {
                 .as_secs_f32();
             let visible = motion::caret_visible_at(elapsed, true);
             if visible != state.last_caret_visible {
-                state.window.request_redraw();
+                state.request_redraw();
             }
             if let Some(delay) = motion::next_caret_flip(elapsed, true) {
                 let blink_at = now + Duration::from_secs_f32(delay);

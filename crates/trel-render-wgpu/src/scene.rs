@@ -256,8 +256,25 @@ impl SceneBuilder {
         );
         let suppressed = carousel_suppressed_ids(tree);
         let collapsed_hidden = crate::layout::collapsed_expansion_descendants(tree);
+        // Resolve each node's effective style once per frame. Style resolution
+        // is relatively expensive, and opacity/stacking passes reuse the same
+        // styles for ancestors repeatedly.
+        let mut resolved_styles: HashMap<&str, CompiledStyle> = HashMap::with_capacity(nodes.len());
+        for (&id, &node) in &nodes {
+            let focus_visible = node.state.focused
+                && (options.focus_visible || crate::input::focus_visible_role(node.role));
+            let style = if node.state.focused && !focus_visible {
+                let mut unfocused = node.clone();
+                unfocused.state.focused = false;
+                resolve_style_for(id, &unfocused, theme, style_overrides)
+            } else {
+                resolve_style_for(id, node, theme, style_overrides)
+            };
+            resolved_styles.insert(id, style);
+        }
+
         let mut z_by_node: HashMap<String, u16> = HashMap::new();
-        collect_scene_z(&tree.root, None, theme, style_overrides, &mut z_by_node);
+        collect_scene_z(&tree.root, None, &resolved_styles, &mut z_by_node);
 
         let mut commands: Vec<SceneCommand> = Vec::new();
         for id in &layout.order {
@@ -273,13 +290,10 @@ impl SceneBuilder {
             };
             let focus_visible = node.state.focused
                 && (options.focus_visible || crate::input::focus_visible_role(node.role));
-            let mut style = if node.state.focused && !focus_visible {
-                let mut unfocused = node.clone();
-                unfocused.state.focused = false;
-                resolve_style_for(id, &unfocused, theme, style_overrides)
-            } else {
-                resolve_style_for(id, node, theme, style_overrides)
-            };
+            let mut style = resolved_styles
+                .get(id.as_str())
+                .cloned()
+                .unwrap_or_else(|| resolve_style_for(id, node, theme, style_overrides));
             let parent_role = parents
                 .get(id.as_str())
                 .and_then(|parent_id| nodes.get(parent_id))
@@ -558,8 +572,7 @@ impl SceneBuilder {
                 style.radius = None;
                 style.padding = None;
             }
-            let mut opacity =
-                effective_opacity(id, &nodes, &parents, theme, style.opacity, style_overrides);
+            let mut opacity = effective_opacity(id, &parents, &resolved_styles, style.opacity);
             // Roles without a declared Disabled style still get a consistent
             // dimmed disabled treatment rather than looking enabled.
             if !node.state.enabled && !style.states.contains_key(&trel_core::StyleState::Disabled) {
@@ -1390,12 +1403,11 @@ impl SceneBuilder {
 fn collect_scene_z(
     node: &Node,
     ancestor_overlay_z: Option<u16>,
-    theme: &WgpuTheme,
-    style_overrides: Option<&HashMap<String, CompiledStyle>>,
+    styles: &HashMap<&str, CompiledStyle>,
     out: &mut HashMap<String, u16>,
 ) {
-    let style = resolve_style_for(&node.id, node, theme, style_overrides);
-    let z = crate::overlay::effective_z_with_style(node, ancestor_overlay_z, style.z_index);
+    let z_index = styles.get(node.id.as_str()).and_then(|style| style.z_index);
+    let z = crate::overlay::effective_z_with_style(node, ancestor_overlay_z, z_index);
     out.insert(node.id.clone(), z);
     let next = if crate::overlay::is_overlay_role(node.role) {
         Some(z)
@@ -1403,7 +1415,7 @@ fn collect_scene_z(
         ancestor_overlay_z
     };
     for child in &node.children {
-        collect_scene_z(child, next, theme, style_overrides, out);
+        collect_scene_z(child, next, styles, out);
     }
 }
 
@@ -1852,11 +1864,9 @@ fn emit_background(
 /// Multiplies a node's opacity by all ancestor opacities (group opacity).
 fn effective_opacity(
     id: &str,
-    nodes: &HashMap<&str, &Node>,
     parents: &HashMap<&str, &str>,
-    theme: &WgpuTheme,
+    styles: &HashMap<&str, CompiledStyle>,
     own: Option<f32>,
-    style_overrides: Option<&HashMap<String, CompiledStyle>>,
 ) -> f32 {
     let mut opacity = own.unwrap_or(1.0).clamp(0.0, 1.0);
     if opacity <= 0.0 {
@@ -1865,8 +1875,7 @@ fn effective_opacity(
     let mut current = parents.get(id).copied();
     let mut guard = 0;
     while let Some(parent_id) = current {
-        if let Some(parent) = nodes.get(parent_id) {
-            let parent_style = resolve_style_for(parent_id, parent, theme, style_overrides);
+        if let Some(parent_style) = styles.get(parent_id) {
             let parent_opacity = parent_style.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
             opacity *= parent_opacity;
             if opacity <= 0.0 {

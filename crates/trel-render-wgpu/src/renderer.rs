@@ -338,28 +338,40 @@ impl NativeRenderer {
         let pressed = self.input.pressed.as_deref();
         let focused = self.input.focused.as_deref();
 
-        let mut nodes: HashMap<&str, &Node> = HashMap::new();
-        let mut parents: HashMap<&str, &str> = HashMap::new();
-        for (node, _) in effective.flatten() {
-            nodes.insert(node.id.as_str(), node);
-            for child in &node.children {
-                parents.insert(child.id.as_str(), node.id.as_str());
-            }
-        }
-
         // Tooltips are overlay hints: only paint them while their trigger
         // (the tooltip itself or any ancestor) is hovered or focused. Hidden
         // tooltips get an explicit zero-opacity style override so static
         // rendering (no motion) hides them as well.
         let mut hidden_tooltips: HashSet<&str> = HashSet::new();
-        for (node, _) in effective.flatten() {
-            if node.role == Role::Tooltip
-                && !tooltip_is_visible(node, &effective.root.id, &nodes, &parents, hovered, focused)
-            {
-                hidden_tooltips.insert(node.id.as_str());
-                let mut style = self.theme.resolve_style(node);
-                style.opacity = Some(0.0);
-                overrides.insert(node.id.clone(), style);
+        let has_tooltip = effective
+            .flatten()
+            .into_iter()
+            .any(|(node, _)| node.role == Role::Tooltip);
+        if has_tooltip {
+            let mut nodes: HashMap<&str, &Node> = HashMap::new();
+            let mut parents: HashMap<&str, &str> = HashMap::new();
+            for (node, _) in effective.flatten() {
+                nodes.insert(node.id.as_str(), node);
+                for child in &node.children {
+                    parents.insert(child.id.as_str(), node.id.as_str());
+                }
+            }
+            for (node, _) in effective.flatten() {
+                if node.role == Role::Tooltip
+                    && !tooltip_is_visible(
+                        node,
+                        &effective.root.id,
+                        &nodes,
+                        &parents,
+                        hovered,
+                        focused,
+                    )
+                {
+                    hidden_tooltips.insert(node.id.as_str());
+                    let mut style = self.theme.resolve_style(node);
+                    style.opacity = Some(0.0);
+                    overrides.insert(node.id.clone(), style);
+                }
             }
         }
 

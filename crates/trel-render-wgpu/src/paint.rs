@@ -1109,7 +1109,7 @@ impl WgpuRenderer {
                 .copied()
                 .find(|mode| *mode == wgpu::PresentMode::Fifo)
                 .unwrap_or(caps.present_modes[0]),
-            desired_maximum_frame_latency: 1,
+            desired_maximum_frame_latency: 2,
             alpha_mode: caps
                 .alpha_modes
                 .first()

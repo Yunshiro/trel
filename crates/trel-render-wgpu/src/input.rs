@@ -1055,7 +1055,17 @@ impl InputState {
                     delta_x,
                     delta_y,
                     modal_id.as_deref(),
-                ) {
+                )
+                .or_else(|| {
+                    scroll_fallback_target(
+                        &index,
+                        layout,
+                        &self.scroll_offsets,
+                        delta_x,
+                        delta_y,
+                        modal_id.as_deref(),
+                    )
+                }) {
                     let (max_x, max_y) = scroll_extents(&index, layout, &target);
                     let offset = self.scroll_offsets.entry(target).or_insert(Point::ZERO);
                     offset.x = (offset.x + delta_x).clamp(0.0, max_x);
@@ -3222,16 +3232,32 @@ fn painted_box_hit(
 }
 
 fn can_scroll_axis(offset: f32, max: f32, delta: f32) -> bool {
-    if delta == 0.0 {
-        return true;
-    }
-    if max <= 0.0 {
+    if delta == 0.0 || max <= 0.0 {
         return false;
     }
     if delta > 0.0 {
         offset < max
     } else {
         offset > 0.0
+    }
+}
+
+/// Returns whether a container with `(offset, max_x, max_y)` can consume a
+/// wheel/trackpad gesture `(delta_x, delta_y)`. Trackpad swipes almost always
+/// carry small non-zero jitter on the cross axis, so a vertical-only container
+/// must still match when `delta_x` is non-zero (and vice versa), while a
+/// clearly dominant gesture avoids being hijacked by a cross-axis container.
+fn can_scroll_target(offset: Point, max_x: f32, max_y: f32, delta_x: f32, delta_y: f32) -> bool {
+    let x_can = can_scroll_axis(offset.x, max_x, delta_x);
+    let y_can = can_scroll_axis(offset.y, max_y, delta_y);
+    let abs_x = delta_x.abs();
+    let abs_y = delta_y.abs();
+    if abs_y > abs_x * 2.0 {
+        y_can
+    } else if abs_x > abs_y * 2.0 {
+        x_can
+    } else {
+        x_can || y_can
     }
 }
 
@@ -3259,7 +3285,38 @@ fn scroll_target(
         }
         let (max_x, max_y) = scroll_extents(index, layout, id);
         let offset = offsets.get(id.as_str()).copied().unwrap_or(Point::ZERO);
-        if can_scroll_axis(offset.x, max_x, delta_x) && can_scroll_axis(offset.y, max_y, delta_y) {
+        if can_scroll_target(offset, max_x, max_y, delta_x, delta_y) {
+            return Some(id.as_str().to_string());
+        }
+    }
+    None
+}
+
+/// Falls back to the outermost scrollable container that can move in the
+/// requested direction when the pointer is not directly over one (for example
+/// over a sibling sidebar or header). This keeps trackpad scrolling the main
+/// page responsive regardless of where the pointer rests.
+fn scroll_fallback_target(
+    index: &NodeIndex<'_>,
+    layout: &LayoutResult,
+    offsets: &HashMap<String, Point>,
+    delta_x: f32,
+    delta_y: f32,
+    modal_id: Option<&str>,
+) -> Option<String> {
+    for id in &layout.order {
+        if modal_id.is_some_and(|modal| !is_in_subtree(index, id, modal)) {
+            continue;
+        }
+        let Some(node) = index.node(id) else {
+            continue;
+        };
+        if node.role != Role::Scroll {
+            continue;
+        }
+        let (max_x, max_y) = scroll_extents(index, layout, id);
+        let offset = offsets.get(id.as_str()).copied().unwrap_or(Point::ZERO);
+        if can_scroll_target(offset, max_x, max_y, delta_x, delta_y) {
             return Some(id.as_str().to_string());
         }
     }
@@ -4082,6 +4139,79 @@ mod tests {
             &mut text,
         );
         assert_eq!(state.scroll_offset("scroll"), Point::ZERO);
+    }
+
+    #[test]
+    fn scroll_falls_back_to_scroll_container_when_pointer_is_outside() {
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "Demo").children(vec![
+            Node::new("sidebar", Role::Stack, "Sidebar"),
+            Node::new("scroll", Role::Scroll, "Content").child(Node::new(
+                "body",
+                Role::Stack,
+                "Body",
+            )),
+        ]));
+        let mut layout = make_layout(
+            Size::new(300.0, 200.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 300.0, 200.0)),
+                ("sidebar", layout_box(0.0, 0.0, 100.0, 200.0)),
+                ("scroll", layout_box(100.0, 0.0, 200.0, 200.0)),
+                ("body", layout_box(100.0, 0.0, 200.0, 500.0)),
+            ],
+        );
+        layout.boxes.get_mut("scroll").expect("scroll box").clip = None;
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+        let events = state.handle_event(
+            InputEvent::Scroll {
+                position: Point::new(50.0, 50.0),
+                delta_x: 0.0,
+                delta_y: 80.0,
+            },
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert!(events.is_empty());
+        assert_eq!(state.scroll_offset("scroll"), Point::new(0.0, 80.0));
+    }
+
+    #[test]
+    fn vertical_scroll_container_accepts_trackpad_cross_axis_jitter() {
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "Demo").child(
+            Node::new("scroll", Role::Scroll, "Content").child(Node::new(
+                "body",
+                Role::Stack,
+                "Body",
+            )),
+        ));
+        let mut layout = make_layout(
+            Size::new(200.0, 200.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 200.0, 200.0)),
+                ("scroll", layout_box(0.0, 0.0, 200.0, 200.0)),
+                ("body", layout_box(0.0, 0.0, 200.0, 500.0)),
+            ],
+        );
+        layout.boxes.get_mut("scroll").expect("scroll box").clip = None;
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+        state.handle_event(
+            InputEvent::Scroll {
+                position: Point::new(100.0, 100.0),
+                delta_x: -1.5,
+                delta_y: 60.0,
+            },
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(state.scroll_offset("scroll"), Point::new(0.0, 60.0));
     }
 
     #[test]
