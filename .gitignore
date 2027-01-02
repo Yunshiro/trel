@@ -3,3 +3,6 @@
 **/.trel
 *.sock
 .DS_Store
+
+# Local OpenCode workspace (docs, recordings, video projects)
+/.opencode/
