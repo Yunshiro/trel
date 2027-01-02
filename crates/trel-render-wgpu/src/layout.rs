@@ -250,7 +250,14 @@ impl LayoutEngine {
         let fingerprint = self.reconciler.fingerprint();
         let theme_key = theme_fingerprint(theme);
         let viewport = sanitize_viewport(viewport);
-        let scroll_key = scroll_offsets.clone();
+        // Only virtualized lists depend on scroll offsets for geometry. Regular
+        // scroll containers translate painted content in the scene/input layers,
+        // so their offsets must not invalidate the (expensive) layout result.
+        let scroll_key: HashMap<String, Point> = scroll_offsets
+            .iter()
+            .filter(|(id, _)| tree.find(id).is_some_and(scroll_offset_affects_layout))
+            .map(|(id, offset)| (id.clone(), *offset))
+            .collect();
 
         if self.last_fingerprint == Some(fingerprint)
             && self.last_theme_key == theme_key
@@ -260,6 +267,7 @@ impl LayoutEngine {
             if let Some(mut cached) = self.last_result.clone() {
                 cached.viewport = viewport;
                 cached.stats = stats;
+                attach_scroll_offsets(&mut cached, scroll_offsets);
                 self.last_result = Some(cached.clone());
                 self.layout_stats.cache_hits += 1;
                 return cached;
@@ -267,7 +275,7 @@ impl LayoutEngine {
         }
 
         self.layout_stats.layout_runs += 1;
-        let result = self.recompute(tree, theme, text, viewport, stats, &scroll_key);
+        let result = self.recompute(tree, theme, text, viewport, stats, scroll_offsets);
         self.last_fingerprint = Some(fingerprint);
         self.last_theme_key = theme_key;
         self.last_viewport = viewport;
@@ -810,6 +818,20 @@ impl LayoutEngine {
     }
 }
 
+/// Applies non-virtual scroll offsets to layout boxes for scene/input layers.
+fn attach_scroll_offsets(layout: &mut LayoutResult, scroll_offsets: &HashMap<String, Point>) {
+    for (id, offset) in scroll_offsets {
+        if layout.virtual_metrics.contains_key(id) {
+            continue;
+        }
+        if let Some(layout_box) = layout.boxes.get_mut(id) {
+            if offset.x.is_finite() && offset.y.is_finite() {
+                layout_box.scroll_offset = *offset;
+            }
+        }
+    }
+}
+
 struct BoxCollector<'a> {
     snapshots: &'a [TreeSnapshot<'a>],
     entries: &'a HashMap<String, TaffyEntry>,
@@ -1293,6 +1315,16 @@ pub(crate) fn collapsed_expansion_descendants(tree: &SemanticTree) -> HashSet<St
     let mut out = HashSet::new();
     walk(&tree.root, false, &mut out);
     out
+}
+
+/// Whether changing this node's scroll offset must run layout again.
+///
+/// Virtualized row lists reposition their visible child window and code/rich
+/// text containers recompute internal scroll metrics. Ordinary `Scroll`
+/// containers only translate painted content and clip it at scene time, so
+/// their offsets can reuse the cached layout geometry.
+fn scroll_offset_affects_layout(node: &Node) -> bool {
+    matches!(node.role, Role::CodeViewer | Role::RichText) || is_virtual_node(node)
 }
 
 fn is_virtual_node(node: &Node) -> bool {
@@ -4461,6 +4493,33 @@ mod tests {
         let bar = result.boxes["bar"].rect;
         approx(bar.width, 400.0);
         approx(bar.height, 8.0);
+    }
+
+    #[test]
+    fn regular_scroll_offsets_reuse_layout_without_recomputing() {
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(
+            Node::new("scroll", Role::Scroll, "Content").child(fixed_text("item", 100.0, 1000.0)),
+        ));
+        let mut engine = LayoutEngine::new();
+        let initial =
+            engine.layout_with_scroll(&tree, &theme, &mut text, Size::new(300.0, 200.0), &{
+                let mut offsets = HashMap::new();
+                offsets.insert("scroll".to_string(), Point::ZERO);
+                offsets
+            });
+        let baseline_runs = engine.layout_stats().layout_runs;
+        let mut offsets = HashMap::new();
+        offsets.insert("scroll".to_string(), Point::new(0.0, 120.0));
+        let scrolled =
+            engine.layout_with_scroll(&tree, &theme, &mut text, Size::new(300.0, 200.0), &offsets);
+        assert_eq!(engine.layout_stats().layout_runs, baseline_runs);
+        assert_eq!(
+            scrolled.boxes["scroll"].scroll_offset,
+            Point::new(0.0, 120.0)
+        );
+        assert_eq!(scrolled.boxes["item"].rect, initial.boxes["item"].rect);
     }
 
     #[test]

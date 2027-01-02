@@ -475,6 +475,7 @@ struct SurfaceState {
 }
 
 const TEXTURE_ATLAS_SIZE: u32 = 1536;
+const TEXTURE_ATLAS_MAX_PAGES: usize = 4;
 const TEXTURE_ATLAS_MAX_ENTRIES: usize = 4096;
 const PATH_RASTER_CACHE_MAX_ENTRIES: usize = 128;
 const PATH_RASTER_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -501,26 +502,54 @@ impl AtlasSlot {
 }
 
 struct AtlasEntry {
+    page: usize,
     slot: AtlasSlot,
     last_frame: u64,
 }
 
+struct AtlasPage {
+    texture: wgpu::Texture,
+    _view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    cursor_x: u32,
+    cursor_y: u32,
+    row_height: u32,
+    entry_count: usize,
+    last_frame: u64,
+}
+
+impl AtlasPage {
+    /// Whether a `width` x `height` entry can still be shelf-packed on this
+    /// page, wrapping to a new row when the current row is full.
+    fn fits(&self, width: u32, height: u32, size: u32) -> bool {
+        if width > size || height > size {
+            return false;
+        }
+        let (x, y) = if self.cursor_x.saturating_add(width) > size {
+            (0, self.cursor_y.saturating_add(self.row_height + 1))
+        } else {
+            (self.cursor_x, self.cursor_y)
+        };
+        x.saturating_add(width) <= size && y.saturating_add(height) <= size
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TextureRef {
-    Atlas(AtlasSlot),
+    Atlas { page: usize, slot: AtlasSlot },
     Standalone(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TextureBinding {
-    Atlas,
+    Atlas(usize),
     Standalone(usize),
 }
 
 impl TextureRef {
     fn binding(self) -> TextureBinding {
         match self {
-            TextureRef::Atlas(_) => TextureBinding::Atlas,
+            TextureRef::Atlas { page, .. } => TextureBinding::Atlas(page),
             TextureRef::Standalone(index) => TextureBinding::Standalone(index),
         }
     }
@@ -537,24 +566,21 @@ struct StandaloneTexture {
 const STANDALONE_MAX_ENTRIES: usize = 256;
 const STANDALONE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Persistent single-texture atlas for text/images/path rasters plus a
-/// bounded standalone texture cache for ``textures larger than the atlas.
+/// Multi-page persistent texture atlas for text/images/path rasters plus a
+/// bounded standalone texture cache for textures larger than one atlas page.
 ///
-/// Small textured quads share one bind group and one GPU vertex buffer per
-/// frame, allowing consecutive text/icon draws to be merged into a single draw
-/// call. Oversized images fall back to individually cached textures without
-/// dropping them from the frame.
+/// Small textured quads share an atlas page bind group and one GPU vertex
+/// buffer per frame, allowing consecutive text/icon draws on the same page to
+/// be merged into a single draw call. Pages are filled lazily and recycled in
+/// least-recently-used order once the page budget is reached, so a Retina-scale
+/// working set does not repeatedly clear and re-rasterize every cached label.
+/// Oversized images fall back to individually cached textures without dropping
+/// them from the frame.
 struct TextureCache {
     size: u32,
-    _texture: wgpu::Texture,
-    _view: wgpu::TextureView,
-    bind_group: wgpu::BindGroup,
+    pages: Vec<AtlasPage>,
     entries: HashMap<u64, AtlasEntry>,
-    cursor_x: u32,
-    cursor_y: u32,
-    row_height: u32,
     frame: u64,
-    needs_reset: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     sampler: wgpu::Sampler,
@@ -573,11 +599,32 @@ impl TextureCache {
         sampler: &wgpu::Sampler,
         layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let mut cache = Self {
+            size: TEXTURE_ATLAS_SIZE,
+            pages: Vec::new(),
+            entries: HashMap::new(),
+            frame: 0,
+            device: device.clone(),
+            queue: queue.clone(),
+            sampler: sampler.clone(),
+            text_layout: layout.clone(),
+            standalone: Vec::new(),
+            standalone_free: Vec::new(),
+            standalone_map: HashMap::new(),
+            standalone_order: VecDeque::new(),
+            standalone_bytes: 0,
+        };
+        let page = cache.create_atlas_page();
+        cache.pages.push(page);
+        cache
+    }
+
+    fn create_atlas_page(&self) -> AtlasPage {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("trel-texture-atlas"),
             size: wgpu::Extent3d {
-                width: TEXTURE_ATLAS_SIZE,
-                height: TEXTURE_ATLAS_SIZE,
+                width: self.size,
+                height: self.size,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -589,9 +636,9 @@ impl TextureCache {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&texture_view_descriptor());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("trel-texture-atlas-bind-group"),
-            layout,
+            layout: &self.text_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -599,55 +646,59 @@ impl TextureCache {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
         });
-        Self {
-            size: TEXTURE_ATLAS_SIZE,
-            _texture: texture,
+        AtlasPage {
+            texture,
             _view: view,
             bind_group,
-            entries: HashMap::new(),
             cursor_x: 0,
             cursor_y: 0,
             row_height: 0,
-            frame: 0,
-            needs_reset: false,
-            device: device.clone(),
-            queue: queue.clone(),
-            sampler: sampler.clone(),
-            text_layout: layout.clone(),
-            standalone: Vec::new(),
-            standalone_free: Vec::new(),
-            standalone_map: HashMap::new(),
-            standalone_order: VecDeque::new(),
-            standalone_bytes: 0,
+            entry_count: 0,
+            last_frame: self.frame,
         }
     }
 
     fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
-        if self.needs_reset
-            || self.entries.len() >= TEXTURE_ATLAS_MAX_ENTRIES
-            || self.cursor_y > self.size.saturating_mul(7) / 8
-        {
-            self.reset();
+        while self.entries.len() >= TEXTURE_ATLAS_MAX_ENTRIES {
+            let victim = self
+                .pages
+                .iter()
+                .enumerate()
+                .filter(|(_, page)| page.entry_count > 0)
+                .min_by_key(|(index, page)| (page.last_frame, *index))
+                .map(|(index, _)| index);
+            let Some(victim) = victim else {
+                break;
+            };
+            self.reset_page(victim);
         }
     }
 
-    fn reset(&mut self) {
-        self.entries.clear();
-        self.cursor_x = 0;
-        self.cursor_y = 0;
-        self.row_height = 0;
-        self.needs_reset = false;
+    fn reset_page(&mut self, page_index: usize) {
+        if let Some(page) = self.pages.get_mut(page_index) {
+            page.cursor_x = 0;
+            page.cursor_y = 0;
+            page.row_height = 0;
+            page.entry_count = 0;
+            page.last_frame = self.frame;
+        }
+        self.entries.retain(|_, entry| entry.page != page_index);
     }
 
     fn lookup(&mut self, key: u64) -> Option<TextureRef> {
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.last_frame = self.frame;
-            return Some(TextureRef::Atlas(entry.slot));
+            let page = entry.page;
+            let slot = entry.slot;
+            if let Some(atlas_page) = self.pages.get_mut(page) {
+                atlas_page.last_frame = self.frame;
+            }
+            return Some(TextureRef::Atlas { page, slot });
         }
         let slot = *self.standalone_map.get(&key)?;
         let entry = self.standalone.get_mut(slot)?.as_mut()?;
@@ -673,8 +724,8 @@ impl TextureCache {
         if pixels.len() < expected {
             return None;
         }
-        if let Some(slot) = self.insert_atlas(key, width, height, &pixels[..expected]) {
-            return Some(TextureRef::Atlas(slot));
+        if let Some((page, slot)) = self.insert_atlas(key, width, height, &pixels[..expected]) {
+            return Some(TextureRef::Atlas { page, slot });
         }
         self.insert_standalone(key, width, height, &pixels[..expected])
             .map(TextureRef::Standalone)
@@ -686,28 +737,55 @@ impl TextureCache {
         width: u32,
         height: u32,
         pixels: &[u8],
-    ) -> Option<AtlasSlot> {
+    ) -> Option<(usize, AtlasSlot)> {
         if width > self.size || height > self.size {
             return None;
         }
-        if self.cursor_x.saturating_add(width) > self.size {
-            self.cursor_x = 0;
-            self.cursor_y = self.cursor_y.saturating_add(self.row_height + 1);
-            self.row_height = 0;
+        let mut page_index = self
+            .pages
+            .iter()
+            .position(|page| page.fits(width, height, self.size));
+        if page_index.is_none() && self.pages.len() < TEXTURE_ATLAS_MAX_PAGES {
+            let page = self.create_atlas_page();
+            self.pages.push(page);
+            page_index = Some(self.pages.len() - 1);
         }
-        if self.cursor_y.saturating_add(height) > self.size {
-            self.needs_reset = true;
+        let page_index = match page_index {
+            Some(index) => index,
+            None => {
+                // Never recycle a page already referenced earlier in this
+                // frame: later writes could overwrite pixels needed by an
+                // earlier draw in the same command buffer. Fall back to a
+                // standalone texture when every page is live this frame.
+                let victim = self
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, page)| page.last_frame < self.frame)
+                    .min_by_key(|(index, page)| (page.last_frame, *index))
+                    .map(|(index, _)| index)?;
+                self.reset_page(victim);
+                victim
+            }
+        };
+        let page = self.pages.get_mut(page_index)?;
+        if page.cursor_x.saturating_add(width) > self.size {
+            page.cursor_x = 0;
+            page.cursor_y = page.cursor_y.saturating_add(page.row_height + 1);
+            page.row_height = 0;
+        }
+        if page.cursor_y.saturating_add(height) > self.size {
             return None;
         }
         let slot = AtlasSlot {
-            x: self.cursor_x,
-            y: self.cursor_y,
+            x: page.cursor_x,
+            y: page.cursor_y,
             width,
             height,
         };
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &self._texture,
+                texture: &page.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: slot.x,
@@ -728,16 +806,19 @@ impl TextureCache {
                 depth_or_array_layers: 1,
             },
         );
-        self.cursor_x = self.cursor_x.saturating_add(width + 1);
-        self.row_height = self.row_height.max(height);
+        page.cursor_x = page.cursor_x.saturating_add(width + 1);
+        page.row_height = page.row_height.max(height);
+        page.entry_count += 1;
+        page.last_frame = self.frame;
         self.entries.insert(
             key,
             AtlasEntry {
+                page: page_index,
                 slot,
                 last_frame: self.frame,
             },
         );
-        Some(slot)
+        Some((page_index, slot))
     }
 
     fn insert_standalone(
@@ -855,8 +936,8 @@ impl TextureCache {
         self.device.limits().max_texture_dimension_2d
     }
 
-    fn atlas_bind_group(&self) -> &wgpu::BindGroup {
-        &self.bind_group
+    fn atlas_bind_group(&self, page: usize) -> Option<&wgpu::BindGroup> {
+        self.pages.get(page).map(|page| &page.bind_group)
     }
 
     fn standalone_bind_group(&self, index: usize) -> Option<&wgpu::BindGroup> {
@@ -868,7 +949,7 @@ impl TextureCache {
 
     fn uv(&self, texture: TextureRef) -> [f32; 4] {
         match texture {
-            TextureRef::Atlas(slot) => slot.uv(self.size),
+            TextureRef::Atlas { slot, .. } => slot.uv(self.size),
             TextureRef::Standalone(_) => [0.0, 0.0, 1.0, 1.0],
         }
     }
@@ -1751,7 +1832,12 @@ fn render_scene_into(
                         continue;
                     };
                     let bind_group = match binding {
-                        TextureBinding::Atlas => cache.atlas_bind_group(),
+                        TextureBinding::Atlas(page) => {
+                            let Some(bind_group) = cache.atlas_bind_group(*page) else {
+                                continue;
+                            };
+                            bind_group
+                        }
                         TextureBinding::Standalone(index) => {
                             let Some(bind_group) = cache.standalone_bind_group(*index) else {
                                 continue;
@@ -3562,6 +3648,79 @@ mod tests {
             center[0] > 160 && center[1] < 10 && center[2] < 10,
             "gpu straight alpha red {center:?}"
         );
+    }
+
+    #[test]
+    fn atlas_pages_keep_retina_working_set_cached_across_frames() {
+        let Some(mut renderer) = headless() else {
+            return;
+        };
+        let cache = &mut renderer.texture_cache;
+        let width = 600;
+        let height = 40;
+        let pixels = vec![255u8; (width * height * 4) as usize];
+        let keys = 0..140u64;
+        for frame in 0..2 {
+            cache.begin_frame();
+            for key in keys.clone() {
+                let lookup = cache.lookup(key);
+                if frame == 1 {
+                    assert!(
+                        lookup.is_some(),
+                        "cached atlas entry {key} should survive the next frame"
+                    );
+                } else if lookup.is_none() {
+                    assert!(
+                        cache.insert(key, width, height, &pixels).is_some(),
+                        "insert atlas entry {key}"
+                    );
+                }
+            }
+            if frame == 0 {
+                assert!(
+                    cache.pages.len() >= 2,
+                    "Retina-scale working set should span multiple atlas pages"
+                );
+                assert_eq!(cache.entries.len(), 140);
+            }
+        }
+        assert_eq!(cache.entries.len(), 140);
+    }
+
+    #[test]
+    fn atlas_pages_defer_recycling_until_the_next_frame() {
+        let Some(mut renderer) = headless() else {
+            return;
+        };
+        let cache = &mut renderer.texture_cache;
+        let width = 800;
+        let height = 1500;
+        let pixels = vec![255u8; (width * height * 4) as usize];
+        cache.begin_frame();
+        for key in 0..4u64 {
+            assert!(matches!(
+                cache.insert(key, width, height, &pixels),
+                Some(TextureRef::Atlas { .. })
+            ));
+        }
+        assert_eq!(cache.pages.len(), TEXTURE_ATLAS_MAX_PAGES);
+        // All atlas pages are live in this frame, so the fifth entry must not
+        // recycle one mid-frame and overwrite pixels used by earlier draws.
+        assert!(matches!(
+            cache.insert(4, width, height, &pixels),
+            Some(TextureRef::Standalone(_))
+        ));
+        assert_eq!(cache.entries.len(), 4);
+
+        cache.begin_frame();
+        assert!(matches!(
+            cache.insert(5, width, height, &pixels),
+            Some(TextureRef::Atlas { page: 0, .. })
+        ));
+        assert_eq!(cache.entries.len(), 4);
+        assert!(cache.lookup(0).is_none());
+        assert!(cache.lookup(1).is_some());
+        assert!(cache.lookup(5).is_some());
     }
 
     #[test]
