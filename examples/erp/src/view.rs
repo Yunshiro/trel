@@ -398,6 +398,22 @@ impl ErpApp {
             Section::Settings => self.settings_page(),
         };
 
+        let content_scroll = Node::new(
+            format!("erp/scroll/{}", self.section.key()),
+            Role::Scroll,
+            "Page content",
+        )
+        .style(
+            plain_box()
+                .gap(px(0.0))
+                .padding(Edges::all(px(0.0)))
+                .flex_1(true)
+                .min_width(px(0.0))
+                .min_height(px(0.0))
+                .with_width(Dimension::Percent(100.0)),
+        )
+        .child(content);
+
         Node::new("erp/main", Role::Stack, "")
             .description("stretch")
             .style(
@@ -410,7 +426,7 @@ impl ErpApp {
                     .min_height(px(0.0))
                     .with_height(Dimension::Percent(100.0)),
             )
-            .children(vec![self.page_header(), content])
+            .children(vec![self.page_header(), content_scroll])
     }
 
     fn page_header(&self) -> Node {
@@ -728,9 +744,7 @@ impl ErpApp {
             .style(
                 plain_box()
                     .gap(px(14.0))
-                    .flex_1(true)
                     .min_width(px(0.0))
-                    .min_height(px(0.0))
                     .with_width(Dimension::Percent(100.0)),
             )
             .children(vec![kpis, charts, bottom])
@@ -819,9 +833,7 @@ impl ErpApp {
             .style(
                 plain_box()
                     .gap(px(14.0))
-                    .flex_1(true)
                     .min_width(px(0.0))
-                    .min_height(px(0.0))
                     .with_width(Dimension::Percent(100.0)),
             )
             .children(vec![toolbar, split])
@@ -1099,9 +1111,7 @@ impl ErpApp {
             .style(
                 plain_box()
                     .gap(px(14.0))
-                    .flex_1(true)
                     .min_width(px(0.0))
-                    .min_height(px(0.0))
                     .with_width(Dimension::Percent(100.0)),
             )
             .children(vec![toolbar, split])
@@ -1325,9 +1335,7 @@ impl ErpApp {
             .style(
                 plain_box()
                     .gap(px(14.0))
-                    .flex_1(true)
                     .min_width(px(0.0))
-                    .min_height(px(0.0))
                     .with_width(Dimension::Percent(100.0)),
             )
             .children(vec![toolbar, split])
@@ -1580,9 +1588,7 @@ impl ErpApp {
             .style(
                 plain_box()
                     .gap(px(14.0))
-                    .flex_1(true)
                     .min_width(px(0.0))
-                    .min_height(px(0.0))
                     .with_width(Dimension::Percent(100.0)),
             )
             .child(card)

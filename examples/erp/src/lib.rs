@@ -1773,6 +1773,43 @@ mod tests {
     }
 
     #[test]
+    fn overview_page_scrolls_when_viewport_is_short() {
+        use trel_render_wgpu::{
+            InputEvent, InputState, LayoutEngine, Point, Size, TextEngine, WgpuTheme,
+        };
+
+        let tree = ErpApp::seeded().view();
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut engine = LayoutEngine::new();
+        let viewport = Size::new(1100.0, 620.0);
+        let layout = engine.layout(&tree, &theme, &mut text, viewport);
+        let rect = layout
+            .boxes
+            .get("erp/scroll/overview")
+            .expect("overview scroll container")
+            .rect;
+        let mut input = InputState::new();
+        let events = input.handle_event(
+            InputEvent::Scroll {
+                position: Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0),
+                delta_x: 0.0,
+                delta_y: 160.0,
+            },
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert!(events.is_empty());
+        let offset = input.scroll_offset("erp/scroll/overview");
+        assert!(
+            offset.y > 0.0,
+            "overview should scroll when content exceeds viewport: offset={offset:?}, rect={rect:?}"
+        );
+    }
+
+    #[test]
     fn checkpoint_restores_erp_state() {
         let mut app = TestApp::new::<ErpApp>(7);
         let checkpoint = app.session().export_checkpoint();
