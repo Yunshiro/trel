@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "SQLite persistence backend for Trel (rusqlite with bundled SQLite)."
 keywords = ["ui", "storage", "sqlite", "persistence", "store"]
 categories = ["gui", "development-tools"]

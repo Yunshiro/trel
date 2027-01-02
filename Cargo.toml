@@ -8,7 +8,6 @@ edition = "2021"
 license = "MIT"
 rust-version = "1.85"
 repository = "https://github.com/Yunshiro/trel"
-homepage = "https://github.com/Yunshiro/trel"
 
 [workspace.lints.clippy]
 # `UserError` is 144 bytes by design; boxing it would change every generated hook signature.
@@ -58,7 +57,6 @@ trel-proto = { version = "0.1.0", path = "crates/trel-proto" }
 trel-macros = { version = "0.1.0", path = "crates/trel-macros" }
 trel-render-wgpu = { version = "0.1.0", path = "crates/trel-render-wgpu" }
 trel-platform-windows = { version = "0.1.0", path = "crates/trel-platform-windows" }
-trel-platform-macos = { version = "0.1.0", path = "crates/trel-platform-macos" }
 trel-store = { version = "0.1.0", path = "crates/trel-store" }
 trel-store-sqlite = { version = "0.1.0", path = "crates/trel-store-sqlite" }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
