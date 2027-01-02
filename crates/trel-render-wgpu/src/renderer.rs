@@ -144,6 +144,9 @@ impl NativeRenderer {
             layout_dirty: true,
         };
         renderer.focus_initial_command_palette();
+        if renderer.input.focused.is_some() {
+            renderer.input.focus_visible = true;
+        }
         renderer
     }
 
@@ -176,6 +179,7 @@ impl NativeRenderer {
                 self.input.previous_focus = None;
             }
             self.input.focused = Some(target.id.clone());
+            self.input.focus_visible = crate::input::focus_visible_role(target.role);
             self.input.preedit = None;
         }
         if target.role == Role::CommandPalette {
@@ -282,7 +286,12 @@ impl NativeRenderer {
         }
         let hovered = self.input.hovered.clone();
         let pressed = self.input.pressed.clone();
-        let focused = self.input.focused.clone();
+        let focused = self.input.focused.clone().filter(|id| {
+            self.input.focus_visible
+                || tree
+                    .find(id)
+                    .is_some_and(|node| crate::input::focus_visible_role(node.role))
+        });
         let snap = !self.interactive_motion || self.reduced_motion;
         self.continuous_animation = tree_has_continuous_motion(tree);
         self.motion.sync_targets_with_overlays(
@@ -338,13 +347,20 @@ impl NativeRenderer {
             if hidden_tooltips.contains(id) {
                 continue;
             }
+            let focus_is_visible =
+                self.input.focus_visible || crate::input::focus_visible_role(node.role);
             let progress = self.motion.progress(id);
             let entering = self.motion.is_entering(id);
             let entrance = self.motion.entrance_progress(id);
+            let focus_progress = if focus_is_visible {
+                progress.focus
+            } else {
+                0.0
+            };
             let local_active = hovered == Some(id) || pressed == Some(id) || focused == Some(id);
             let animating = progress.hover > 0.0
                 || progress.press > 0.0
-                || progress.focus > 0.0
+                || focus_progress > 0.0
                 || (entering && entrance < 1.0);
             if !local_active && !animating {
                 continue;
@@ -381,8 +397,8 @@ impl NativeRenderer {
             if progress.press > 0.0 {
                 style = blend_compiled_style(&style, &press_style, progress.press);
             }
-            if progress.focus > 0.0 {
-                style = blend_compiled_style(&style, &focus_style, progress.focus);
+            if focus_progress > 0.0 {
+                style = blend_compiled_style(&style, &focus_style, focus_progress);
             }
             if entering && entrance < 1.0 {
                 let opacity =
@@ -559,6 +575,7 @@ impl NativeRenderer {
                 0.0
             },
             overlay_offsets,
+            focus_visible: self.input.focus_visible,
         };
         let override_ref = (!overrides.is_empty()).then_some(&overrides);
         let mut scene = SceneBuilder::build_with_options(
@@ -1463,6 +1480,68 @@ mod tests {
         assert!(!renderer.input.edits.contains_key("name"));
         assert_eq!(renderer.input.focused, None);
         assert_eq!(renderer.input.preedit, None);
+    }
+
+    #[test]
+    fn pointer_focus_skips_focus_ring_until_keyboard_focus() {
+        let tree = root(vec![CoreNode::new("go", Role::Button, "Go")
+            .action(Action::Click)
+            .style(
+                trel_core::NodeStyle::new()
+                    .with_width(Dimension::px(120.0))
+                    .with_height(Dimension::px(40.0))
+                    .background(ColorRef::token("surface.canvas")),
+            )]);
+        let mut renderer = renderer(tree);
+        let layout = renderer.layout(Size::new(400.0, 300.0));
+        let rect = layout.boxes.get("go").unwrap().rect;
+        renderer.handle_event(
+            InputEvent::PointerDown {
+                position: rect.center(),
+                button: crate::input::PointerButton::Primary,
+            },
+            &layout,
+        );
+        renderer.handle_event(
+            InputEvent::PointerUp {
+                position: rect.center(),
+                button: crate::input::PointerButton::Primary,
+            },
+            &layout,
+        );
+        assert_eq!(renderer.input.focused.as_deref(), Some("go"));
+        assert!(!renderer.input.focus_visible);
+        let (_, pointer_scene) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+        assert!(
+            !pointer_scene.commands.iter().any(|command| matches!(
+                command,
+                SceneCommand::Rect(command) if command.rect == rect && command.shadow.is_some()
+            )),
+            "pointer focus must not paint focus halo/ring"
+        );
+
+        // Keyboard interaction switches focus-visible styling on.
+        renderer.handle_event(
+            InputEvent::KeyPress {
+                key: Key::Character('x'),
+                modifiers: Modifiers::NONE,
+                text: Some("x".to_string()),
+            },
+            &layout,
+        );
+        assert!(renderer.input.focus_visible);
+        let (_, keyboard_scene) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+        assert!(
+            keyboard_scene.commands.iter().any(|command| matches!(
+                command,
+                SceneCommand::Rect(command) if command.rect == rect && command.shadow.is_some()
+            )) || keyboard_scene.commands.iter().any(|command| matches!(
+                command,
+                SceneCommand::Rect(command)
+                    if command.rect.width > rect.width && command.border.is_some()
+            )),
+            "keyboard focus paints the focus ring"
+        );
     }
 
     #[test]

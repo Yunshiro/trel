@@ -246,7 +246,10 @@ The first-round adversarial review findings are addressed in code/tests:
   Drawer/menus/tooltips have no entrance animation. `reduced_motion`
   (`NativeRenderer::set_reduced_motion` / `RenderOptions.reduced_motion`)
   snaps all transitions and stops continuous spinner/skeleton animation,
-  matching `prefers-reduced-motion: reduce`. Headless snapshots stay
+  matching `prefers-reduced-motion: reduce`. `:focus-visible` semantics are
+  tracked: pointer focus on buttons/rows/list items suppresses focus borders,
+  halos and rings, while keyboard focus enables them (text-entry controls keep
+  their focus border on pointer click). Headless snapshots stay
   static/immediate; the winit window runs 60fps redraw only while a transition
   is active.
 - **Editing**: renderer-local drafts/preedit are shown in layout/scene/a11y without

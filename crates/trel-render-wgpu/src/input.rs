@@ -653,6 +653,9 @@ pub struct InputState {
     pub hovered: Option<String>,
     pub pressed: Option<String>,
     pub focused: Option<String>,
+    /// Whether focus should paint focus-visible styling (true after keyboard
+    /// navigation, false for pointer focus on non-text controls).
+    pub focus_visible: bool,
     pub edits: HashMap<String, EditState>,
     pub scroll_offsets: HashMap<String, Point>,
     pub preedit: Option<String>,
@@ -865,6 +868,7 @@ impl InputState {
                         return events;
                     };
                     if target_node.state.enabled && is_focusable_node(target_node) {
+                        self.focus_visible = focus_visible_role(target_node.role);
                         self.focus_target(Some(target_node), &mut events);
                         if is_editable_node(target_node) {
                             let value = self
@@ -910,6 +914,7 @@ impl InputState {
                         }
                     } else {
                         self.selecting = None;
+                        self.focus_visible = false;
                         self.clear_focus();
                     }
                 } else {
@@ -1075,9 +1080,11 @@ impl InputState {
                 }
             }
             InputEvent::FocusNext => {
+                self.focus_visible = true;
                 self.focus_step(tree, &index, layout, true, &mut events);
             }
             InputEvent::FocusPrev => {
+                self.focus_visible = true;
                 self.focus_step(tree, &index, layout, false, &mut events);
             }
             InputEvent::ImePreedit { text } => {
@@ -1130,6 +1137,7 @@ impl InputState {
                 modifiers,
                 text,
             } => {
+                self.focus_visible = true;
                 if key == Key::Tab {
                     self.focus_step(tree, &index, layout, !modifiers.shift, &mut events);
                 } else {
@@ -3137,6 +3145,23 @@ fn is_editable_role(role: Role) -> bool {
             | Role::MaskedInput
             | Role::OtpInput
             | Role::TagInput
+            | Role::CommandPalette
+    )
+}
+
+/// Text-entry controls whose browser focus border/ring is shown on pointer
+/// click as well as keyboard focus (`:focus`, not only `:focus-visible`).
+pub(crate) fn focus_visible_role(role: Role) -> bool {
+    matches!(
+        role,
+        Role::TextInput
+            | Role::Textarea
+            | Role::Search
+            | Role::NumberInput
+            | Role::MaskedInput
+            | Role::OtpInput
+            | Role::TagInput
+            | Role::TimePicker
             | Role::CommandPalette
     )
 }

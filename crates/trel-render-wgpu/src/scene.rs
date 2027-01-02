@@ -142,7 +142,7 @@ impl Default for Scene {
 }
 
 /// Options controlling scene construction.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneOptions {
     /// Allow loading local image files referenced through relative paths.
     pub allow_local_images: bool,
@@ -154,6 +154,22 @@ pub struct SceneOptions {
     /// Renderer-supplied overlay entrance slide offsets in logical pixels
     /// (positive values shift the overlay and its descendants downward).
     pub overlay_offsets: HashMap<String, f32>,
+    /// Whether focus styling/rings should be painted for non-text controls.
+    /// Renderer input sets this from keyboard-vs-pointer focus modality;
+    /// static snapshots default to `true`.
+    pub focus_visible: bool,
+}
+
+impl Default for SceneOptions {
+    fn default() -> Self {
+        Self {
+            allow_local_images: false,
+            asset_root: None,
+            animation_time: 0.0,
+            overlay_offsets: HashMap::new(),
+            focus_visible: true,
+        }
+    }
 }
 
 /// Builds a [`Scene`] from a semantic tree, its layout, theme and text engine.
@@ -252,7 +268,15 @@ impl SceneBuilder {
             let Some(layout_box) = layout.boxes.get(id) else {
                 continue;
             };
-            let mut style = resolve_style_for(id, node, theme, style_overrides);
+            let focus_visible = node.state.focused
+                && (options.focus_visible || crate::input::focus_visible_role(node.role));
+            let mut style = if node.state.focused && !focus_visible {
+                let mut unfocused = node.clone();
+                unfocused.state.focused = false;
+                resolve_style_for(id, &unfocused, theme, style_overrides)
+            } else {
+                resolve_style_for(id, node, theme, style_overrides)
+            };
             let parent_role = parents
                 .get(id.as_str())
                 .and_then(|parent_id| nodes.get(parent_id))
@@ -640,7 +664,7 @@ impl SceneBuilder {
 
             // Focus ring is centered outside the node box for any enabled
             // focused role (overlay surfaces rely on their own focus styling).
-            if node.state.focused
+            if focus_visible
                 && node.state.enabled
                 && !choice_role
                 && !slider_role
@@ -818,6 +842,7 @@ impl SceneBuilder {
                     menu_item: menu_item_child,
                     parent_role,
                     table_last_row,
+                    focus_visible,
                 };
                 draw.draw()
             };
@@ -2187,6 +2212,7 @@ struct RoleDraw<'a> {
     menu_item: bool,
     parent_role: Option<Role>,
     table_last_row: bool,
+    focus_visible: bool,
 }
 
 impl<'a> RoleDraw<'a> {
@@ -3035,7 +3061,7 @@ impl<'a> RoleDraw<'a> {
         let canvas = self
             .theme
             .token_color_or("--surface-canvas", self.theme.background());
-        let border = if self.node.state.focused {
+        let border = if self.focus_visible {
             self.theme.token_color_or(
                 "--border-focus",
                 self.theme
@@ -3087,7 +3113,7 @@ impl<'a> RoleDraw<'a> {
         if !text_rect.is_empty() {
             let r = center_text_rect(self.text, &text, &style, text_rect);
             self.push_text(r, &text, style.clone(), 0);
-            if self.node.state.focused && !query.is_empty() && r.x <= input.right() - 12.0 {
+            if self.focus_visible && !query.is_empty() && r.x <= input.right() - 12.0 {
                 let width = self
                     .text
                     .measure(query, &style, None)
@@ -3370,7 +3396,7 @@ impl<'a> RoleDraw<'a> {
         if rect.is_empty() {
             return;
         }
-        let focused = self.node.state.focused;
+        let focused = self.focus_visible;
         let has_remove = self.node.actions.contains(&Action::SetText);
         let raw = self.node.value.as_deref().unwrap_or("");
         let layout = crate::geometry::tag_input_geometry(raw, focused, has_remove, rect);
@@ -3533,7 +3559,7 @@ impl<'a> RoleDraw<'a> {
                 "--accent-dot",
                 self.theme.token_color_or("--accent-default", self.accent()),
             )
-        } else if self.node.state.focused {
+        } else if self.focus_visible {
             self.ink_primary()
         } else {
             self.border_color()
@@ -3763,7 +3789,7 @@ impl<'a> RoleDraw<'a> {
                     color: Color::new(0.0, 0.0, 0.0, 0.05),
                 }),
             );
-            if node.state.focused && node.state.enabled {
+            if self.focus_visible && node.state.enabled {
                 self.push_rect(
                     track.inset(-3.0),
                     Radii::uniform(track_h / 2.0 + 3.0),
@@ -3821,7 +3847,7 @@ impl<'a> RoleDraw<'a> {
                     );
                 }
             }
-            if node.state.focused && node.state.enabled {
+            if self.focus_visible && node.state.enabled {
                 self.push_rect(
                     control_rect.inset(-3.0),
                     Radii::uniform(6.0 + 3.0),
@@ -7931,6 +7957,7 @@ mod tests {
             asset_root: Some(assets.clone()),
             animation_time: 0.0,
             overlay_offsets: Default::default(),
+            focus_visible: true,
         };
         let (layout, scene) = build_scene_with_options(&tree, &options);
         let rect = layout.boxes["img"].rect;
