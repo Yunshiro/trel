@@ -229,6 +229,25 @@ cargo run -p dashboard-app --locked
 TREL_COLOR_SCHEME=dark cargo run -p dashboard-app --locked
 cargo run -p dashboard-app --locked -- --snapshot target/dashboard.png
 cargo run -p dashboard-app --locked -- --section analytics --snapshot target/analytics.png
+cargo run -p dashboard-app --locked -- --control --descriptor .trel/session.json
+```
+
+### Agent 控制与确定性演示录制
+
+原生示例可开启带 token 鉴权的本地控制服务，兼容现有 `trel` CLI（`tree`、`act`、
+`locate` 等），也可以通过离屏固定步长、虚拟指针与编排脚本确定性录制 60fps 演示视频：
+
+```sh
+# 终端 1：启动带控制服务的原生窗口（描述符 .trel/session.json）
+cargo run -p erp-app --locked -- --control
+
+# 终端 2：实时查询并驱动窗口
+cargo run -p trel-cli --locked -- locate erp/nav/purchasing
+cargo run -p trel-cli --locked -- act erp/nav/purchasing click
+
+# 确定性离屏录制（优先 ffmpeg 输出 MP4；不可用时降级 PNG 帧序列）
+cargo run -p trel-cli --locked -- demo play examples/erp/scripts/purchasing-demo.json
+cargo run -p trel-cli --locked -- demo play examples/dashboard/scripts/product-tour.json
 ```
 
 ### 原生 ERP Lite 示例

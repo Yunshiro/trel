@@ -9,10 +9,14 @@ mod view;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::path::Path;
 use trel::prelude::*;
 use trel::theme::Theme;
+
+use trel_render_wgpu::automation::run_demo_script as record_demo_script;
 use trel_render_wgpu::{
-    run_dynamic, ColorScheme, NativeRenderer, PaintError, PlatformError, RenderOptions, RgbaImage,
+    run_controller, ColorScheme, ControlServerConfig, DemoRecordOptions, DemoScript,
+    NativeRenderer, PaintError, PlatformError, RecordOutput, RenderOptions, RgbaImage, SessionHost,
     Size,
 };
 
@@ -1574,27 +1578,47 @@ pub fn render_snapshot(
     renderer.render_to_image(WINDOW_SIZE, scale)
 }
 
-/// Launches the interactive native ERP window with a session-backed tree.
-pub fn run_native(initial: ErpApp, scheme: ColorScheme) -> Result<(), PlatformError> {
+/// Launches the interactive native ERP window with an optional local control
+/// server.
+pub fn run_native_with_control(
+    initial: ErpApp,
+    scheme: ColorScheme,
+    control: Option<ControlServerConfig>,
+) -> Result<(), PlatformError> {
     let section = initial.section;
-    let mut session = Session::launch(7, move |_cx| {
-        let mut app = initial.clone();
+    let session = Session::launch(7, move |_cx| {
+        let mut app = initial;
         app.section = section;
         app
     });
-    let tree = session.tree().clone();
+    let host = SessionHost::new(session, control);
     let options = RenderOptions {
         title: "Atlas ERP — Trel Native ERP Lite".to_string(),
         size: WINDOW_SIZE,
         theme: Theme::zinc(),
         scheme,
-        interactive_motion: !cfg!(debug_assertions),
+        interactive_motion: true,
         ..RenderOptions::default()
     };
-    run_dynamic(tree, options, move |tree, event| {
-        let _ = session.act(&event.node_id, event.action, event.arg.as_deref());
-        *tree = session.tree().clone();
-    })
+    run_controller(Box::new(host), options)
+}
+
+/// Launches the interactive native ERP window.
+pub fn run_native(initial: ErpApp, scheme: ColorScheme) -> Result<(), PlatformError> {
+    run_native_with_control(initial, scheme, None)
+}
+
+/// Plays the deterministic demo script offscreen and records its frames.
+pub fn run_demo(
+    initial: ErpApp,
+    scheme: ColorScheme,
+    script_path: &Path,
+    options: &DemoRecordOptions,
+) -> Result<RecordOutput, String> {
+    let script = DemoScript::from_file(script_path)?;
+    let session = Session::launch(7, move |_cx| initial);
+    let host = SessionHost::new(session, None);
+    record_demo_script(host, &script, scheme, options)
 }
 
 #[cfg(test)]

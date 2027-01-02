@@ -19,6 +19,7 @@ use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::a11y;
+use crate::controller::{ControlHost, NativeController};
 use crate::input::{ActionEvent, InputEvent, Key as TrelKey, Modifiers, PointerButton};
 use crate::motion;
 use crate::paint::WgpuRenderer;
@@ -69,11 +70,35 @@ impl From<crate::paint::PaintError> for PlatformError {
 
 enum UserEvent {
     Access(accesskit_winit::Event),
+    Control {
+        line: String,
+        reply: std::sync::mpsc::Sender<(String, bool)>,
+    },
 }
 
 impl From<accesskit_winit::Event> for UserEvent {
     fn from(event: accesskit_winit::Event) -> Self {
         Self::Access(event)
+    }
+}
+
+/// Thread-safe sender used by background control servers to marshal protocol
+/// request lines onto the winit main thread.
+#[derive(Clone)]
+pub struct HostEventSender {
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+impl HostEventSender {
+    pub fn request_line(&self, line: &str) -> Option<(String, bool)> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.proxy
+            .send_event(UserEvent::Control {
+                line: line.to_string(),
+                reply: reply_tx,
+            })
+            .ok()?;
+        reply_rx.recv_timeout(Duration::from_secs(30)).ok()
     }
 }
 
@@ -314,6 +339,7 @@ struct Application {
     state: Option<WindowState>,
     startup_error: Option<PlatformError>,
     updater: Option<TreeUpdater>,
+    controller: Option<Box<dyn NativeController>>,
 }
 
 impl Application {
@@ -348,7 +374,23 @@ impl Application {
                                 action,
                                 arg,
                             };
-                            if let Some(updater_fn) = updater.as_mut() {
+                            if let Some(controller) = self.controller.as_deref_mut() {
+                                if let Some(callback) = callback {
+                                    callback(event.clone());
+                                }
+                                let size = state.logical_size();
+                                let scale = normalized_scale(state.scale_factor);
+                                let mut host = ControlHost::new(
+                                    &mut state.renderer,
+                                    &mut state.layout,
+                                    Some(state.window.clone()),
+                                    size,
+                                    scale,
+                                );
+                                controller.on_action(&event, &mut host);
+                                state.sync_ime();
+                                state.refresh_a11y_tree();
+                            } else if let Some(updater_fn) = updater.as_mut() {
                                 if let Some(callback) = callback {
                                     callback(event.clone());
                                 }
@@ -386,13 +428,27 @@ impl Application {
         let caret_visible = motion::caret_visible_at(caret_elapsed, state.focused_editable());
         state.renderer.set_caret_visible(caret_visible);
         state.last_caret_visible = caret_visible;
-        state.renderer.advance_motion(dt);
         let trace = state.frame_trace;
         let trace_start = trace.then(Instant::now);
         let size = state.logical_size();
         let scale = normalized_scale(state.scale_factor);
-        let (layout, scene) = state.renderer.build_scene(size, scale);
+        if let Some(controller) = self.controller.as_deref_mut() {
+            let mut host = ControlHost::new(
+                &mut state.renderer,
+                &mut state.layout,
+                Some(state.window.clone()),
+                size,
+                scale,
+            );
+            controller.tick(dt, &mut host);
+        }
+        state.renderer.advance_motion(dt);
+        let (layout, mut scene) = state.renderer.build_scene(size, scale);
         state.layout = layout;
+        if let Some(controller) = self.controller.as_deref_mut() {
+            controller.decorate(&mut scene, &state.layout, &state.renderer.theme);
+            controller.on_frame(&scene, &mut state.renderer, scale);
+        }
         state.sync_ime();
         let scene_done = trace.then(Instant::now);
         if let Err(error) =
@@ -522,6 +578,21 @@ impl ApplicationHandler<UserEvent> for Application {
         state.rebuild_layout();
         state.sync_ime();
         state.refresh_a11y_tree();
+        if let Some(controller) = self.controller.as_deref_mut() {
+            let sender = HostEventSender {
+                proxy: self.proxy.clone(),
+            };
+            let size = state.logical_size();
+            let scale = state.scale_factor;
+            let host = ControlHost::new(
+                &mut state.renderer,
+                &mut state.layout,
+                Some(state.window.clone()),
+                size,
+                scale,
+            );
+            controller.on_ready(sender, &host);
+        }
         state.mark_dirty();
         self.state = Some(state);
     }
@@ -549,6 +620,9 @@ impl ApplicationHandler<UserEvent> for Application {
         let mut events = Vec::new();
         match event {
             WindowEvent::CloseRequested => {
+                if let Some(controller) = self.controller.as_deref_mut() {
+                    controller.on_shutdown();
+                }
                 event_loop.exit();
                 return;
             }
@@ -707,7 +781,23 @@ impl ApplicationHandler<UserEvent> for Application {
             }
             let had_dispatched = !dispatched.is_empty();
             if had_dispatched {
-                if let Some(updater_fn) = updater.as_mut() {
+                if let Some(controller) = self.controller.as_deref_mut() {
+                    let size = state.logical_size();
+                    let scale = normalized_scale(state.scale_factor);
+                    for event in &dispatched {
+                        if let Some(callback) = action_callback.clone() {
+                            callback(event.clone());
+                        }
+                        let mut host = ControlHost::new(
+                            &mut state.renderer,
+                            &mut state.layout,
+                            Some(state.window.clone()),
+                            size,
+                            scale,
+                        );
+                        controller.on_action(event, &mut host);
+                    }
+                } else if let Some(updater_fn) = updater.as_mut() {
                     for event in &dispatched {
                         if let Some(callback) = action_callback.clone() {
                             callback(event.clone());
@@ -740,9 +830,48 @@ impl ApplicationHandler<UserEvent> for Application {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Access(event) => self.handle_access_event(event),
+            UserEvent::Control { line, reply } => {
+                let Some(state) = self.state.as_mut() else {
+                    let _ = reply.send((
+                        "{\"ok\":false,\"error\":{\"code\":\"protocol/unavailable\",\"message\":\"native window is not ready\"}}".to_string(),
+                        false,
+                    ));
+                    return;
+                };
+                let Some(controller) = self.controller.as_deref_mut() else {
+                    let _ = reply.send((
+                        "{\"ok\":false,\"error\":{\"code\":\"protocol/unavailable\",\"message\":\"native control is not available\"}}".to_string(),
+                        false,
+                    ));
+                    return;
+                };
+                let size = state.logical_size();
+                let scale = normalized_scale(state.scale_factor);
+                let (response, shutdown) = {
+                    let mut host = ControlHost::new(
+                        &mut state.renderer,
+                        &mut state.layout,
+                        Some(state.window.clone()),
+                        size,
+                        scale,
+                    );
+                    controller.on_control(&line, &mut host)
+                };
+                state.rebuild_layout();
+                state.sync_ime();
+                state.refresh_a11y_tree();
+                if !shutdown {
+                    state.mark_dirty();
+                }
+                let _ = reply.send((response, shutdown));
+                if shutdown {
+                    controller.on_shutdown();
+                    event_loop.exit();
+                }
+            }
         }
     }
 
@@ -758,7 +887,12 @@ impl ApplicationHandler<UserEvent> for Application {
         };
         let now = Instant::now();
         let mut deadline: Option<Instant> = None;
-        if state.renderer.motion_active() {
+        if state.renderer.motion_active()
+            || self
+                .controller
+                .as_ref()
+                .is_some_and(|controller| controller.wants_animation())
+        {
             state.request_redraw();
         }
         if state.focused_editable() {
@@ -831,7 +965,7 @@ fn map_key(key: &WinitKey) -> Option<(TrelKey, Option<String>)> {
 /// host that needs live updates drives [`NativeRenderer`] through its own
 /// window event loop or runtime integration.
 pub fn run(tree: SemanticTree, options: RenderOptions) -> Result<(), PlatformError> {
-    run_application(tree, options, None)
+    run_application(tree, options, None, None)
 }
 
 /// Runs a native window whose semantic tree can be rebuilt in response to
@@ -850,13 +984,24 @@ pub fn run_dynamic<F>(
 where
     F: FnMut(&mut SemanticTree, &ActionEvent) + 'static,
 {
-    run_application(tree, options, Some(Box::new(updater)))
+    run_application(tree, options, Some(Box::new(updater)), None)
+}
+
+/// Runs a native window driven by a [`NativeController`] (live control
+/// bridge, virtual cursor choreography and deterministic recording hosts).
+pub fn run_controller(
+    controller: Box<dyn NativeController>,
+    options: RenderOptions,
+) -> Result<(), PlatformError> {
+    let tree = controller.initial_tree();
+    run_application(tree, options, None, Some(controller))
 }
 
 fn run_application(
     tree: SemanticTree,
     options: RenderOptions,
     updater: Option<TreeUpdater>,
+    controller: Option<Box<dyn NativeController>>,
 ) -> Result<(), PlatformError> {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
@@ -870,6 +1015,7 @@ fn run_application(
         state: None,
         startup_error: None,
         updater,
+        controller,
     };
     event_loop.run_app(&mut app).map_err(PlatformError::from)?;
     if let Some(error) = app.startup_error {

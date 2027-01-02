@@ -382,6 +382,37 @@ cargo run -p erp-app --locked -- --section inventory
 cargo run -p erp-app --locked -- --snapshot target/erp.png
 ```
 
+### 3.4 原生窗口控制、虚拟指针与确定性录制
+
+原生示例（`erp-app` / `dashboard-app`）通过 `trel-render-wgpu` 的
+`SessionHost` 暴露带 token 鉴权的本地控制服务（默认关闭，传 `--control` 开启，
+描述符写入 `.trel/session.json`，Unix socket 权限 0600）：
+
+```sh
+# 终端 1：启动带控制服务的原生窗口
+cargo run -p erp-app --locked -- --control
+
+# 终端 2：复用现有 CLI 查询/驱动可见窗口
+cargo run -p trel-cli --locked -- locate erp/nav/purchasing
+cargo run -p trel-cli --locked -- act erp/nav/purchasing click
+cargo run -p trel-cli --locked -- stop
+```
+
+协议在现有会话协议基础上新增 `locate`、`ui_move`、`ui_click`、`ui_type`、
+`ui_scroll`、`ui_theme`、`record_start`、`record_stop`；无头会话收到这些视觉/录制
+命令会返回结构化的 `protocol/unsupported`。
+
+演示脚本使用离屏固定时间步长（默认 1920×1080 @ 60fps），由内置 `FrameRecorder`
+直接输出 MP4（通过 ffmpeg stdin 管道，无 ffmpeg 时自动降级为编号 PNG 序列），
+画面包含虚拟指针、平滑移动、悬停/按压/波纹和主题切换：
+
+```sh
+cargo run -p trel-cli --locked -- demo play examples/erp/scripts/purchasing-demo.json
+cargo run -p trel-cli --locked -- demo play examples/dashboard/scripts/product-tour.json
+# 直接调用示例二进制并强制 PNG 帧序列
+cargo run -p erp-app --locked -- --demo-play examples/erp/scripts/purchasing-demo.json --out target/erp-demo --png-frames
+```
+
 ## 4. 测试
 
 参考 `examples/tasks/tests/tasks.rs`：

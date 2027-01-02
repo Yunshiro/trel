@@ -5,11 +5,17 @@
 //! (active section, time period, project search/filter, settings) and rebuilds
 //! one `SemanticTree` after every emitted action.
 
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use trel::prelude::*;
 use trel::theme::Theme;
+use trel_render_wgpu::automation::run_demo_script as record_demo_script;
 use trel_render_wgpu::{
-    run_dynamic, ActionEvent, ColorScheme, NativeRenderer, PaintError, PlatformError,
-    RenderOptions, RgbaImage, Size,
+    run_controller, ActionEvent, ColorScheme, ControlServerConfig, DemoRecordOptions, DemoScript,
+    NativeRenderer, PaintError, PlatformError, RecordOutput, RenderOptions, RgbaImage, SessionHost,
+    Size,
 };
 
 /// Logical window size used for the native window and offscreen snapshots.
@@ -18,7 +24,7 @@ pub const WINDOW_SIZE: Size = Size {
     height: 920.0,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Section {
     Overview,
     Analytics,
@@ -66,7 +72,7 @@ impl Section {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Period {
     Week,
     Month,
@@ -150,7 +156,7 @@ impl Period {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectFilter {
     All,
     Active,
@@ -238,7 +244,7 @@ const PROJECTS: [Project; 5] = [
 ];
 
 /// View state for the native dashboard example.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DashboardState {
     pub section: Section,
     pub period: Period,
@@ -1303,21 +1309,127 @@ pub fn render_snapshot(
 
 /// Launches the interactive native dashboard window.
 pub fn run_native(initial: DashboardState, scheme: ColorScheme) -> Result<(), PlatformError> {
-    let mut state = initial;
-    let tree = state.tree();
+    run_native_with_control(initial, scheme, None)
+}
+
+impl App for DashboardState {
+    fn name(&self) -> &'static str {
+        "Trel Cloud"
+    }
+
+    fn view(&self) -> SemanticTree {
+        self.tree()
+    }
+
+    fn describe(&self) -> Value {
+        json!({
+            "screen": self.section.label(),
+            "section": self.section.key(),
+            "state": {
+                "period": self.period.key(),
+                "project_filter": self.project_filter.key(),
+                "search": self.search,
+                "live_updates": self.live_updates,
+                "weekly_digest": self.weekly_digest,
+                "refresh_minutes": self.refresh_minutes,
+            }
+        })
+    }
+
+    fn state(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+
+    fn snapshot(&self) -> Value {
+        self.state()
+    }
+
+    fn restore(&mut self, snapshot: Value) -> Result<(), UserError> {
+        *self = serde_json::from_value(snapshot)
+            .map_err(|error| UserError::internal(format!("restore failed: {error}")))?;
+        Ok(())
+    }
+
+    fn capabilities(&self) -> Vec<IntentSpec> {
+        Vec::new()
+    }
+
+    fn invoke(
+        &mut self,
+        intent: &str,
+        _input: Value,
+        _cx: &mut Ctx<'_>,
+    ) -> Result<TransitionOutcome, UserError> {
+        Err(UserError::unknown_intent(intent))
+    }
+
+    fn on_event(
+        &mut self,
+        _event: HostEvent,
+        _cx: &mut Ctx<'_>,
+    ) -> Result<TransitionOutcome, UserError> {
+        Ok(TransitionOutcome::unit())
+    }
+
+    fn transitions_are_atomic(&self) -> bool {
+        true
+    }
+
+    fn act(
+        &mut self,
+        node: &str,
+        action: Action,
+        arg: Option<&str>,
+        _cx: &mut Ctx<'_>,
+    ) -> Result<TransitionOutcome, UserError> {
+        let event = ActionEvent {
+            node_id: node.to_string(),
+            role: Role::Button,
+            action,
+            arg: arg.map(str::to_string),
+        };
+        let changed = self.apply_action(&event);
+        Ok(TransitionOutcome::ok(json!({ "changed": changed })).undoable(false))
+    }
+}
+
+impl AppInit for DashboardState {
+    fn init(_cx: &mut Ctx<'_>) -> Self {
+        Self::default()
+    }
+}
+
+/// Launches the interactive native dashboard window with an optional local
+/// control server.
+pub fn run_native_with_control(
+    initial: DashboardState,
+    scheme: ColorScheme,
+    control: Option<ControlServerConfig>,
+) -> Result<(), PlatformError> {
+    let session = Session::launch(7, move |_cx| initial);
+    let host = SessionHost::new(session, control);
     let options = RenderOptions {
         title: "Trel Cloud — Native Dashboard".to_string(),
         size: WINDOW_SIZE,
         theme: Theme::zinc(),
         scheme,
-        interactive_motion: !cfg!(debug_assertions),
+        interactive_motion: true,
         ..RenderOptions::default()
     };
-    run_dynamic(tree, options, move |tree, event| {
-        if state.apply_action(event) {
-            *tree = state.tree();
-        }
-    })
+    run_controller(Box::new(host), options)
+}
+
+/// Plays the deterministic demo script offscreen and records its frames.
+pub fn run_demo(
+    initial: DashboardState,
+    scheme: ColorScheme,
+    script_path: &Path,
+    options: &DemoRecordOptions,
+) -> Result<RecordOutput, String> {
+    let script = DemoScript::from_file(script_path)?;
+    let session = Session::launch(7, move |_cx| initial);
+    let host = SessionHost::new(session, None);
+    record_demo_script(host, &script, scheme, options)
 }
 
 #[cfg(test)]

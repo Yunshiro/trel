@@ -20,7 +20,29 @@ Options:
 - `--snapshot FILE` — render the initial screen to PNG instead of opening a window
 - `--scale N` — snapshot scale factor
 - `--dark` / `--light` — select the Trel Zinc color scheme
+- `--control` — expose the live native window over the local Trel control protocol
+- `--descriptor FILE` — control descriptor path (default `.trel/session.json`)
+- `--demo-play FILE` — play a demo script offscreen and record frames
+- `--out FILE` — recording output (`.mp4` via ffmpeg, or PNG frame directory)
+- `--width N` / `--height N` / `--fps N` / `--png-frames` — recording overrides
 - `--help`
+
+## Agent control and demo recording
+
+```sh
+# Terminal 1: launch with the local token-authenticated control server
+cargo run -p erp-app --locked -- --control
+# Terminal 2 (from the workspace root)
+cargo run -p trel-cli --locked -- tree --role button
+cargo run -p trel-cli --locked -- locate erp/nav/purchasing
+cargo run -p trel-cli --locked -- act erp/nav/purchasing click
+cargo run -p trel-cli --locked -- stop
+
+# Deterministic offscreen purchasing demo (1920x1080 @ 60fps)
+cargo run -p trel-cli --locked -- demo play examples/erp/scripts/purchasing-demo.json
+# Force a PNG frame sequence instead of MP4
+cargo run -p erp-app --locked -- --demo-play examples/erp/scripts/purchasing-demo.json --out target/erp-demo --png-frames
+```
 
 ## Modules
 

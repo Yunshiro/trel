@@ -38,6 +38,16 @@ stable yet).
 - Added the native ERP Lite example (`examples/erp`, `erp-app`): `App` + `Session`
   runtime with purchasing approvals/receiving, inventory adjustment/restock,
   invoices, suppliers, audit trail, settings, intents and undo/checkpoint tests.
+- Native agent control, virtual cursor choreography and deterministic recording:
+  - `trel-proto`: reusable `ProtocolContext` extension dispatch plus `LineServer`
+    local transport (Unix socket / Windows loopback TCP, token auth, bounds/timeouts).
+  - `trel-render-wgpu`: `NativeController`/`ControlHost` window hook, `locate`
+    bounds queries, `VirtualCursor`/`Choreographer` (`ui_move`, `ui_click`,
+    `ui_type`, `ui_scroll`, `ui_theme`), deterministic offscreen `DemoScript`
+    playback and `FrameRecorder` (ffmpeg MP4 with PNG sequence fallback).
+  - `erp-app` / `dashboard-app`: `--control` local control server, `--demo-play`
+    recording mode, and reproducible demo scripts.
+  - `trel-cli`: `locate` and `demo play <script.json>` commands.
 - Project documentation: `README.md`, `README.zh.md`, `docs/guide/usage.md`, `CONTRIBUTING.md`,
   `SECURITY.md` and this changelog.
 

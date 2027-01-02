@@ -232,6 +232,26 @@ cargo run -p dashboard-app --locked
 TREL_COLOR_SCHEME=dark cargo run -p dashboard-app --locked
 cargo run -p dashboard-app --locked -- --snapshot target/dashboard.png
 cargo run -p dashboard-app --locked -- --section analytics --snapshot target/analytics.png
+cargo run -p dashboard-app --locked -- --control --descriptor .trel/session.json
+```
+
+### Agent control and deterministic demo recording
+
+Native examples can expose a token-authenticated local control server compatible
+with the existing `trel` CLI (`tree`, `act`, `locate`, ...), and can record
+deterministic 60fps demo videos offscreen with a virtual cursor and choreography:
+
+```sh
+# Terminal 1: live native window with control server (.trel/session.json)
+cargo run -p erp-app --locked -- --control
+
+# Terminal 2: drive and inspect the live window
+cargo run -p trel-cli --locked -- locate erp/nav/purchasing
+cargo run -p trel-cli --locked -- act erp/nav/purchasing click
+
+# Deterministic offscreen recording (MP4 via ffmpeg, PNG frames if unavailable)
+cargo run -p trel-cli --locked -- demo play examples/erp/scripts/purchasing-demo.json
+cargo run -p trel-cli --locked -- demo play examples/dashboard/scripts/product-tour.json
 ```
 
 ### Native ERP Lite example

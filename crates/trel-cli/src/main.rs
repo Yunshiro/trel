@@ -168,6 +168,13 @@ enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
+    /// Locate a semantic node in a live native window and return its painted bounds
+    Locate { node: String },
+    /// Play a deterministic demo script and record frames
+    Demo {
+        #[command(subcommand)]
+        command: DemoCmd,
+    },
     /// Perform a semantic action on a node: click, select, set-text, set-value, hover, resize, scroll, close, window-event, compose-text, ...
     Act {
         node: String,
@@ -322,6 +329,33 @@ enum Command {
     Docs {
         #[command(subcommand)]
         command: DocsCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum DemoCmd {
+    /// Play a demo JSON script offscreen through the example app and record frames
+    Play {
+        /// Demo script JSON path
+        script: PathBuf,
+        /// Output video (.mp4 via ffmpeg) or PNG frame directory
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Recording width override
+        #[arg(long)]
+        width: Option<u32>,
+        /// Recording height override
+        #[arg(long)]
+        height: Option<u32>,
+        /// Recording fps override
+        #[arg(long)]
+        fps: Option<u32>,
+        /// Force PNG frame sequence output
+        #[arg(long)]
+        png_frames: bool,
+        /// Build/run the example app in release mode
+        #[arg(long)]
+        release: bool,
     },
 }
 
@@ -485,6 +519,39 @@ fn run(cli: Cli) -> i32 {
                 Err(code) => code,
             }
         }
+        Command::Locate { node } => {
+            let mut params = Map::new();
+            params.insert("id".into(), json!(node));
+            match session_call(&project, "locate", Value::Object(params), pretty) {
+                Ok(value) => {
+                    client::emit(&value, pretty);
+                    0
+                }
+                Err(code) => code,
+            }
+        }
+        Command::Demo { command } => match command {
+            DemoCmd::Play {
+                script,
+                out,
+                width,
+                height,
+                fps,
+                png_frames,
+                release,
+            } => cmd_demo_play(
+                &project,
+                DemoPlayOptions {
+                    script: &script,
+                    out: out.as_deref(),
+                    width,
+                    height,
+                    fps,
+                    png_frames,
+                    release,
+                },
+            ),
+        },
         Command::Act { node, action, arg } => {
             let mut params = Map::new();
             params.insert("node".into(), json!(node));
@@ -1638,6 +1705,123 @@ fn handle_preview_connection(
             "text/plain; charset=utf-8",
             b"not found",
         ),
+    }
+}
+
+struct DemoPlayOptions<'a> {
+    script: &'a Path,
+    out: Option<&'a Path>,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<u32>,
+    png_frames: bool,
+    release: bool,
+}
+
+fn cmd_demo_play(project: &Path, options: DemoPlayOptions<'_>) -> i32 {
+    let DemoPlayOptions {
+        script,
+        out,
+        width,
+        height,
+        fps,
+        png_frames,
+        release,
+    } = options;
+    let script = if script.is_absolute() {
+        script.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(script))
+            .unwrap_or_else(|_| script.to_path_buf())
+    };
+    let text = match std::fs::read_to_string(&script) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!(
+                "error: cannot read demo script {}: {error}",
+                script.display()
+            );
+            return 1;
+        }
+    };
+    let value: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("error: invalid demo script {}: {error}", script.display());
+            return 1;
+        }
+    };
+    let package = match value.get("package").and_then(Value::as_str) {
+        Some(package) => package.to_string(),
+        None => match value.get("app").and_then(Value::as_str) {
+            Some("erp") => "erp-app".to_string(),
+            Some("dashboard") => "dashboard-app".to_string(),
+            Some(other) => {
+                eprintln!(
+                    "error: unsupported demo app `{other}` (expected erp or dashboard, or set `package`)"
+                );
+                return 1;
+            }
+            None => {
+                eprintln!("error: demo script must declare `app` or `package`");
+                return 1;
+            }
+        },
+    };
+    let mut dir = if project.join("Cargo.toml").is_file() {
+        project.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd,
+            Err(error) => {
+                eprintln!("error: cannot resolve current directory: {error}");
+                return 1;
+            }
+        }
+    };
+    while !dir.join("Cargo.toml").is_file() {
+        let Some(parent) = dir.parent() else {
+            break;
+        };
+        dir = parent.to_path_buf();
+    }
+    let mut command = std::process::Command::new("cargo");
+    command.current_dir(&dir);
+    command.arg("run").arg("-p").arg(&package).arg("--locked");
+    if release {
+        command.arg("--release");
+    }
+    command.arg("--").arg("--demo-play").arg(&script);
+    if let Some(out) = out {
+        let out = if out.is_absolute() {
+            out.to_path_buf()
+        } else {
+            match std::env::current_dir() {
+                Ok(cwd) => cwd.join(out),
+                Err(_) => out.to_path_buf(),
+            }
+        };
+        command.arg("--out").arg(out);
+    }
+    if let Some(width) = width {
+        command.arg("--width").arg(width.to_string());
+    }
+    if let Some(height) = height {
+        command.arg("--height").arg(height.to_string());
+    }
+    if let Some(fps) = fps {
+        command.arg("--fps").arg(fps.to_string());
+    }
+    if png_frames {
+        command.arg("--png-frames");
+    }
+    match command.status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(error) => {
+            eprintln!("error: failed to run `cargo run -p {package}`: {error}");
+            1
+        }
     }
 }
 

@@ -28,3 +28,19 @@ render with the same role/theme APIs used by the wgpu gallery.
 
 `src/lib.rs` also exposes `DashboardState` and `render_snapshot()` so the
 dashboard can be rendered offscreen to RGBA/PNG or reused as a starting point.
+
+## Agent control and demo recording
+
+```sh
+# Live control server with token auth (.trel/session.json)
+cargo run -p dashboard-app --locked -- --control
+cargo run -p trel-cli --locked -- locate dashboard/nav/analytics
+cargo run -p trel-cli --locked -- act dashboard/nav/analytics click
+
+# Deterministic product tour recording (1920x1080 @ 60fps)
+cargo run -p trel-cli --locked -- demo play examples/dashboard/scripts/product-tour.json
+```
+
+The tour script switches periods, visits Analytics and Projects, types a project
+search query with the virtual cursor, and toggles to the dark theme. Use
+`--png-frames` to force PNG sequence output when `ffmpeg` is unavailable.

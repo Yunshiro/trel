@@ -91,6 +91,20 @@ impl Default for RenderOptions {
     }
 }
 
+/// Located bounds for one semantic node in window logical coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeBounds {
+    pub node_id: String,
+    pub rect: Rect,
+    pub visible_rect: Option<Rect>,
+    pub center: Point,
+    pub clip: Option<Rect>,
+    pub visible: bool,
+    pub occluded: bool,
+    pub viewport: Size,
+    pub scale_factor: f32,
+}
+
 /// Renderer state independent of the windowing backend.
 pub struct NativeRenderer {
     pub tree: SemanticTree,
@@ -967,6 +981,85 @@ impl NativeRenderer {
     pub fn scroll_offset(&self, node_id: &str) -> Point {
         self.input.scroll_offset(node_id)
     }
+
+    /// Switches the active color scheme while preserving the source theme.
+    pub fn set_scheme(&mut self, scheme: ColorScheme) {
+        if self.theme.scheme == scheme {
+            return;
+        }
+        let source = self.theme.source.clone();
+        self.theme = WgpuTheme::new(&source, scheme);
+        self.last_layout = None;
+        self.last_layout_viewport = None;
+        self.last_layout_inputs = None;
+        self.layout_dirty = true;
+    }
+
+    /// Resolves the painted bounds, visibility and modal occlusion of a node in
+    /// the last computed layout.
+    pub fn locate_node(&self, layout: &LayoutResult, node_id: &str) -> Option<NodeBounds> {
+        let layout_box = layout.boxes.get(node_id)?;
+        self.tree.find(node_id)?;
+        let mut parents: HashMap<&str, &str> = HashMap::new();
+        let mut roles: HashMap<&str, Role> = HashMap::new();
+        for (node, _) in self.tree.flatten() {
+            roles.insert(node.id.as_str(), node.role);
+            for child in &node.children {
+                parents.insert(child.id.as_str(), node.id.as_str());
+            }
+        }
+        let scroll = ancestor_scroll_translation(&parents, &roles, layout, node_id);
+        let painted = layout_box.rect.translate(scroll.x, scroll.y);
+        let viewport_rect = Rect::new(
+            0.0,
+            0.0,
+            layout.viewport.width.max(0.0),
+            layout.viewport.height.max(0.0),
+        );
+        let mut visible_rect = match layout_box.clip {
+            Some(clip) => painted.intersect(clip),
+            None => Some(painted),
+        };
+        if let Some(rect) = visible_rect {
+            visible_rect = rect.intersect(viewport_rect);
+        }
+        let visible = visible_rect.is_some_and(|rect| !rect.is_empty());
+        let center = visible_rect
+            .map(Rect::center)
+            .unwrap_or_else(|| painted.center());
+        let mut occluded = false;
+        let entries = overlay_entries(&self.tree);
+        if let Some(modal) = top_modal(&entries) {
+            if modal.node_id != node_id && !is_descendant_of(&parents, node_id, &modal.node_id) {
+                occluded = true;
+            }
+        }
+        Some(NodeBounds {
+            node_id: node_id.to_string(),
+            rect: painted,
+            visible_rect,
+            center,
+            clip: layout_box.clip,
+            visible,
+            occluded,
+            viewport: layout.viewport,
+            scale_factor: self.scale_factor,
+        })
+    }
+}
+
+fn is_descendant_of(parents: &HashMap<&str, &str>, node_id: &str, ancestor: &str) -> bool {
+    let mut current = node_id.to_string();
+    for _ in 0..256 {
+        let Some(parent) = parents.get(current.as_str()).copied() else {
+            return false;
+        };
+        if parent == ancestor {
+            return true;
+        }
+        current = parent.to_string();
+    }
+    false
 }
 
 /// Whether a tooltip should be visible given the local hover/focus state.

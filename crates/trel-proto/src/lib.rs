@@ -308,6 +308,59 @@ impl RestoreStaging {
     }
 }
 
+/// Per-session protocol state for non-blocking hosts (for example a native window loop).
+/// Owns the session token, restore staging area and restart-independent upload clock and
+/// exposes serialized line handling so a host can interleave protocol requests with its own
+/// rendering or window-control work.
+pub struct ProtocolContext {
+    token: String,
+    staging: RestoreStaging,
+    start: std::time::Instant,
+}
+
+impl ProtocolContext {
+    pub fn new(token: impl Into<String>) -> Self {
+        Self {
+            token: token.into(),
+            staging: RestoreStaging::new(),
+            start: std::time::Instant::now(),
+        }
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Handles one request line, returning the serialized JSON response and whether the
+    /// session should shut down. `extension` runs after parsing and token authentication but
+    /// before built-in dispatch; returning `Some(Ok(value))` or `Some(Err(error))` handles the
+    /// method inside the host and returning `None` falls through to the standard dispatch.
+    pub fn handle_line<A: App, F>(
+        &mut self,
+        session: &mut Session<A>,
+        line: &str,
+        extension: F,
+    ) -> (String, bool)
+    where
+        F: FnMut(&str, &Value) -> Option<Result<Value, UserError>>,
+    {
+        let now_ms = self.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        let (response, should_shutdown) = handle_line_inner(
+            session,
+            &self.token,
+            line,
+            &mut self.staging,
+            now_ms,
+            extension,
+        );
+        let text = serde_json::to_string(&response).unwrap_or_else(|_| {
+            "{\"ok\":false,\"error\":{\"code\":\"internal\",\"message\":\"failed to serialize response\"}}"
+                .into()
+        });
+        (text, should_shutdown)
+    }
+}
+
 struct SessionJob {
     line: String,
     reply: std::sync::mpsc::Sender<(String, bool)>,
@@ -636,6 +689,288 @@ fn serve_loopback_tcp<A: App>(mut session: Session<A>, endpoint_file: &str, toke
     let _ = std::fs::remove_file(endpoint_file);
 }
 
+/// Reusable local line-protocol transport server. Each accepted connection is handled on its
+/// own thread while requests are serialized through a single worker that owns `handler`.
+pub struct LineServer {
+    socket_path: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    accept_handle: Option<std::thread::JoinHandle<()>>,
+    worker_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LineServer {
+    /// Binds synchronously so bind/setup errors are returned to the caller, then serves
+    /// newline-delimited request lines until `handler` returns `shutdown = true` or
+    /// [`LineServer::shutdown`] is called.
+    #[cfg(unix)]
+    pub fn spawn<F>(socket_path: &str, handler: F) -> Result<Self, String>
+    where
+        F: FnMut(&str) -> (String, bool) + Send + 'static,
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let _ = std::fs::remove_file(socket_path);
+        let listener = UnixListener::bind(socket_path)
+            .map_err(|error| format!("cannot bind {socket_path}: {error}"))?;
+        if let Err(error) =
+            std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))
+        {
+            let _ = std::fs::remove_file(socket_path);
+            return Err(format!("cannot set permissions on {socket_path}: {error}"));
+        }
+        if let Err(error) = listener.set_nonblocking(true) {
+            let _ = std::fs::remove_file(socket_path);
+            return Err(format!("cannot configure listener: {error}"));
+        }
+
+        let (job_tx, job_rx) = mpsc::channel::<SessionJob>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker_handle = std::thread::spawn(move || {
+            let mut handler = handler;
+            loop {
+                if worker_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let job = match job_rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(job) => job,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                let (response, should_shutdown) = handler(&job.line);
+                let _ = job.reply.send((response, should_shutdown));
+                if should_shutdown {
+                    let _ = job.ack.recv_timeout(Duration::from_secs(5));
+                    worker_stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        });
+        let accept_stop = Arc::clone(&stop);
+        let cleanup_path = socket_path.to_string();
+        let accept_handle = std::thread::spawn(move || {
+            while !accept_stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ =
+                            stream.set_read_timeout(Some(Duration::from_secs(IDLE_TIMEOUT_SECS)));
+                        let _ =
+                            stream.set_write_timeout(Some(Duration::from_secs(IDLE_TIMEOUT_SECS)));
+                        let job_tx = job_tx.clone();
+                        std::thread::spawn(move || {
+                            let Ok(read_stream) = stream.try_clone() else {
+                                return;
+                            };
+                            handle_line_connection(BufReader::new(read_stream), stream, job_tx);
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(&cleanup_path);
+        });
+        Ok(Self {
+            socket_path: socket_path.to_string(),
+            stop,
+            accept_handle: Some(accept_handle),
+            worker_handle: Some(worker_handle),
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub fn spawn<F>(socket_path: &str, handler: F) -> Result<Self, String>
+    where
+        F: FnMut(&str) -> (String, bool) + Send + 'static,
+    {
+        use std::net::{Ipv4Addr, TcpListener};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .map_err(|error| format!("cannot bind loopback TCP listener: {error}"))?;
+        let endpoint = match listener.local_addr() {
+            Ok(addr) if addr.ip().is_loopback() && addr.port() != 0 => {
+                format!("127.0.0.1:{}", addr.port())
+            }
+            Ok(addr) => {
+                return Err(format!(
+                    "loopback listener returned non-loopback address {addr}"
+                ));
+            }
+            Err(error) => {
+                return Err(format!("cannot read loopback listener address: {error}"));
+            }
+        };
+        if let Err(error) = publish_loopback_endpoint(socket_path, &endpoint) {
+            return Err(format!("cannot publish endpoint {socket_path}: {error}"));
+        }
+        if let Err(error) = listener.set_nonblocking(true) {
+            let _ = std::fs::remove_file(socket_path);
+            return Err(format!("cannot configure listener: {error}"));
+        }
+
+        let (job_tx, job_rx) = mpsc::channel::<SessionJob>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker_handle = std::thread::spawn(move || {
+            let mut handler = handler;
+            loop {
+                if worker_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let job = match job_rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(job) => job,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                let (response, should_shutdown) = handler(&job.line);
+                let _ = job.reply.send((response, should_shutdown));
+                if should_shutdown {
+                    let _ = job.ack.recv_timeout(Duration::from_secs(5));
+                    worker_stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        });
+        let accept_stop = Arc::clone(&stop);
+        let cleanup_path = socket_path.to_string();
+        let accept_handle = std::thread::spawn(move || {
+            while !accept_stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ =
+                            stream.set_read_timeout(Some(Duration::from_secs(IDLE_TIMEOUT_SECS)));
+                        let _ =
+                            stream.set_write_timeout(Some(Duration::from_secs(IDLE_TIMEOUT_SECS)));
+                        let job_tx = job_tx.clone();
+                        std::thread::spawn(move || {
+                            let Ok(read_stream) = stream.try_clone() else {
+                                return;
+                            };
+                            handle_line_connection(BufReader::new(read_stream), stream, job_tx);
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(&cleanup_path);
+        });
+        Ok(Self {
+            socket_path: socket_path.to_string(),
+            stop,
+            accept_handle: Some(accept_handle),
+            worker_handle: Some(worker_handle),
+        })
+    }
+
+    pub fn socket_path(&self) -> &str {
+        &self.socket_path
+    }
+
+    /// Stops accepting, joins the background threads and removes the socket/endpoint file.
+    /// Safe to call multiple times; called automatically by `Drop`.
+    pub fn shutdown(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.accept_handle.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.worker_handle.take() {
+            let _ = handle.join();
+        }
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+}
+
+impl Drop for LineServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn handle_line_connection<R: BufRead, W: Write>(
+    mut reader: R,
+    mut stream: W,
+    job_tx: std::sync::mpsc::Sender<SessionJob>,
+) {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    loop {
+        match read_line_bounded(&mut reader, MAX_REQUEST_BYTES) {
+            Ok(Some(bytes)) => {
+                let line = String::from_utf8_lossy(&bytes).to_string();
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let (reply_tx, reply_rx) = mpsc::channel();
+                let (ack_tx, ack_rx) = mpsc::channel();
+                if job_tx
+                    .send(SessionJob {
+                        line,
+                        reply: reply_tx,
+                        ack: ack_rx,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                let Ok((text, should_shutdown)) =
+                    reply_rx.recv_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS))
+                else {
+                    break;
+                };
+                let written = writeln!(stream, "{text}")
+                    .and_then(|_| stream.flush())
+                    .is_ok();
+                let _ = ack_tx.send(());
+                if !written || should_shutdown {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) {
+                    break;
+                }
+                let response = error_response(
+                    Value::Null,
+                    UserError::new(
+                        "protocol/request-too-large",
+                        format!("request line rejected: {error}"),
+                    ),
+                );
+                let text = serde_json::to_string(&response).unwrap_or_else(|_| {
+                    "{\"ok\":false,\"error\":{\"code\":\"protocol/request-too-large\",\"message\":\"request line rejected\"}}"
+                        .into()
+                });
+                let _ = writeln!(stream, "{text}").and_then(|_| stream.flush());
+                break;
+            }
+        }
+    }
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -664,6 +999,20 @@ fn handle_line_with_staging<A: App>(
     staging: &mut RestoreStaging,
     now_ms: u64,
 ) -> (Value, bool) {
+    handle_line_inner(session, token, line, staging, now_ms, |_, _| None)
+}
+
+fn handle_line_inner<A: App, E>(
+    session: &mut Session<A>,
+    token: &str,
+    line: &str,
+    staging: &mut RestoreStaging,
+    now_ms: u64,
+    mut extension: E,
+) -> (Value, bool)
+where
+    E: FnMut(&str, &Value) -> Option<Result<Value, UserError>>,
+{
     let request: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(error) => {
@@ -690,6 +1039,18 @@ fn handle_line_with_staging<A: App>(
     staging.expire(now_ms);
     let method = request.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+    if let Some(result) = extension(method, &params) {
+        return match result {
+            Ok(result) => {
+                let mut map = Map::new();
+                map.insert("id".into(), id);
+                map.insert("ok".into(), Value::Bool(true));
+                map.insert("result".into(), result);
+                (Value::Object(map), false)
+            }
+            Err(error) => (error_response(id, error), false),
+        };
+    }
     match dispatch(session, method, &params, staging, now_ms) {
         Ok(DispatchOut::Reply(result)) => {
             let mut map = Map::new();
@@ -990,6 +1351,11 @@ fn dispatch<A: App>(
             })))
         }
         "shutdown" => Ok(DispatchOut::Shutdown(json!({ "bye": true }))),
+        "locate" | "ui_move" | "ui_click" | "ui_type" | "ui_scroll" | "ui_theme"
+        | "record_start" | "record_stop" | "capture" => Err(UserError::new(
+            "protocol/unsupported",
+            format!("method `{method}` requires a native window control session"),
+        )),
         other => Err(UserError::new(
             "protocol/unknown-method",
             format!("unknown method `{other}`"),
@@ -1000,9 +1366,9 @@ fn dispatch<A: App>(
 #[cfg(test)]
 mod tests {
     use super::{
-        handle_line, handle_line_with_staging, parse_profile, read_line_bounded, RestoreStaging,
-        SessionArgs, MAX_CHECKPOINT_BYTES, MAX_REQUEST_BYTES, MAX_RESTORE_CHUNK_BYTES,
-        RESTORE_UPLOAD_IDLE_MS,
+        handle_line, handle_line_with_staging, parse_profile, read_line_bounded, LineServer,
+        ProtocolContext, RestoreStaging, SessionArgs, MAX_CHECKPOINT_BYTES, MAX_REQUEST_BYTES,
+        MAX_RESTORE_CHUNK_BYTES, RESTORE_UPLOAD_IDLE_MS,
     };
     use serde_json::{json, Value};
     use std::io::Cursor;
@@ -2362,5 +2728,209 @@ mod tests {
         let mut cursor = Cursor::new(b"0123456789\n".to_vec());
         let error = read_line_bounded(&mut cursor, 8).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn protocol_context_extension_handles_methods_after_auth() {
+        let mut session = proto_session();
+        let mut context = ProtocolContext::new("secret");
+        assert_eq!(context.token(), "secret");
+
+        let mut seen = Vec::new();
+        let request = json!({
+            "id": 11,
+            "token": "secret",
+            "method": "locate",
+            "params": { "node": "button" }
+        });
+        let (text, shutdown) =
+            context.handle_line(&mut session, &request.to_string(), |method, params| {
+                seen.push((method.to_string(), params.clone()));
+                Some(Ok(json!({ "found": true })))
+            });
+        assert!(!shutdown);
+        let response: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["id"], 11);
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"], json!({ "found": true }));
+        assert_eq!(
+            seen,
+            vec![("locate".to_string(), json!({ "node": "button" }))]
+        );
+
+        let mut custom_seen = false;
+        let custom = json!({
+            "id": 12,
+            "token": "secret",
+            "method": "ui_custom",
+            "params": {}
+        });
+        let (text, _) = context.handle_line(&mut session, &custom.to_string(), |method, _| {
+            custom_seen = method == "ui_custom";
+            Some(Ok(json!({ "custom": true })))
+        });
+        assert!(custom_seen);
+        let response: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["result"], json!({ "custom": true }));
+
+        let mut extension_called = false;
+        let wrong = json!({
+            "id": 13,
+            "token": "wrong",
+            "method": "locate",
+            "params": {}
+        });
+        let (text, _) = context.handle_line(&mut session, &wrong.to_string(), |_, _| {
+            extension_called = true;
+            Some(Ok(json!({ "should_not_run": true })))
+        });
+        assert!(!extension_called);
+        let response: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "protocol/unauthorized");
+        assert_eq!(response["id"], 13);
+
+        // Extension errors use the normal error envelope and non-intercepting handlers fall
+        // through to built-in dispatch.
+        let failing = json!({
+            "id": 14,
+            "token": "secret",
+            "method": "capture",
+            "params": {}
+        });
+        let (text, _) = context.handle_line(&mut session, &failing.to_string(), |_, _| {
+            Some(Err(UserError::new("ui/unavailable", "no display")))
+        });
+        let response: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "ui/unavailable");
+
+        let fallback = json!({
+            "id": 15,
+            "token": "secret",
+            "method": "invoke",
+            "params": { "intent": "inc" }
+        });
+        let (text, _) = context.handle_line(&mut session, &fallback.to_string(), |_, _| None);
+        let response: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["result"]["count"], 1);
+    }
+
+    #[test]
+    fn headless_dispatch_rejects_visual_and_recording_methods() {
+        let mut session = proto_session();
+        for method in [
+            "locate",
+            "ui_move",
+            "ui_click",
+            "ui_type",
+            "ui_scroll",
+            "ui_theme",
+            "record_start",
+            "record_stop",
+            "capture",
+        ] {
+            let (response, shutdown) = call(&mut session, "secret", method, json!({}));
+            assert!(!shutdown, "{method}");
+            assert_eq!(response["ok"], false, "{method}");
+            assert_eq!(
+                response["error"]["code"], "protocol/unsupported",
+                "{method}"
+            );
+            assert_eq!(
+                response["error"]["message"],
+                format!("method `{method}` requires a native window control session"),
+                "{method}"
+            );
+        }
+        assert!(session.log().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn line_server_roundtrips_and_cleans_up_socket() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        let unique = |label: &str| {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            std::env::temp_dir().join(format!(
+                "trel-proto-{label}-{}-{nanos}.sock",
+                std::process::id()
+            ))
+        };
+
+        let path = unique("roundtrip");
+        let path_str = path.to_string_lossy().into_owned();
+        let mut session = proto_session();
+        let mut context = ProtocolContext::new("secret");
+        let mut server = LineServer::spawn(&path_str, move |line| {
+            context.handle_line(&mut session, line, |_, _| None)
+        })
+        .unwrap();
+        assert_eq!(server.socket_path(), path_str);
+
+        let mut stream = UnixStream::connect(&path_str).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut send_and_read = |request: Value| -> Value {
+            writeln!(stream, "{request}").unwrap();
+            stream.flush().unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(!line.is_empty(), "server closed connection");
+            serde_json::from_str(&line).unwrap()
+        };
+
+        let wrong = send_and_read(json!({
+            "id": 1,
+            "token": "wrong",
+            "method": "invoke",
+            "params": { "intent": "inc" }
+        }));
+        assert_eq!(wrong["ok"], false);
+        assert_eq!(wrong["error"]["code"], "protocol/unauthorized");
+
+        let ok = send_and_read(json!({
+            "id": 2,
+            "token": "secret",
+            "method": "invoke",
+            "params": { "intent": "inc" }
+        }));
+        assert_eq!(ok["ok"], true, "{ok}");
+        assert_eq!(ok["result"]["result"]["count"], 1);
+
+        let shutdown = send_and_read(json!({
+            "id": 3,
+            "token": "secret",
+            "method": "shutdown",
+            "params": {}
+        }));
+        assert_eq!(shutdown["ok"], true, "{shutdown}");
+        assert_eq!(shutdown["shutdown"], true);
+        drop(reader);
+        drop(stream);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while path.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!path.exists(), "socket should be cleaned up after shutdown");
+        server.shutdown();
+        server.shutdown();
+        assert!(!path.exists());
+
+        // Dropping a server also stops its threads and removes the socket file.
+        let drop_path = unique("drop");
+        let drop_path_str = drop_path.to_string_lossy().into_owned();
+        {
+            let _server = LineServer::spawn(&drop_path_str, |_| ("{}".to_string(), false)).unwrap();
+            assert!(drop_path.exists());
+        }
+        assert!(!drop_path.exists(), "socket should be cleaned up on drop");
     }
 }

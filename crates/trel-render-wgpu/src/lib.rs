@@ -1,7 +1,9 @@
 //! `trel-render-wgpu`: self-hosted native renderer for Trel semantic trees.
 
 pub mod a11y;
+pub mod automation;
 pub mod content;
+pub mod controller;
 pub mod gallery;
 pub mod geometry;
 pub mod icons;
@@ -11,6 +13,7 @@ pub mod motion;
 pub mod overlay;
 pub mod paint;
 pub mod platform;
+pub mod recorder;
 pub mod renderer;
 pub mod role_matrix;
 pub mod scene;
@@ -22,6 +25,11 @@ pub mod types;
 pub mod virtualize;
 
 pub use a11y::{node_id_for, AccessibilityTree};
+pub use automation::{
+    enqueue_demo_script, run_demo_script, Choreographer, ControlServerConfig, DemoRecordOptions,
+    DemoScript, DemoStep, SessionHost, UiEvent, UiTask, VirtualCursor,
+};
+pub use controller::{ControlHost, NativeController};
 pub use input::{ActionEvent, InputEvent, InputState, Key, Modifiers, PointerButton};
 pub use layout::{LayoutBox, LayoutEngine, LayoutResult, LayoutStats};
 pub use overlay::{
@@ -29,8 +37,9 @@ pub use overlay::{
     top_modal, z_order, OverlayEntry, OverlayPlacement, OverlaySide,
 };
 pub use paint::{render_scene_to_image, PaintError, PaintStats, RgbaImage, WgpuRenderer};
-pub use platform::{run, run_dynamic, PlatformError};
-pub use renderer::{ActionCallback, FilePickerCallback, NativeRenderer, RenderOptions};
+pub use platform::{run, run_controller, run_dynamic, HostEventSender, PlatformError};
+pub use recorder::{FrameRecorder, RecordOptions, RecordOutput};
+pub use renderer::{ActionCallback, FilePickerCallback, NativeRenderer, NodeBounds, RenderOptions};
 pub use role_matrix::{
     all_role_parity, role_matrix_complete, role_parity, RoleParity, RoleStatus, RoleWave,
 };

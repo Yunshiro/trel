@@ -1,0 +1,20 @@
+{
+  "app": "erp",
+  "width": 1920,
+  "height": 1080,
+  "fps": 60,
+  "out": "target/erp-purchasing-demo.mp4",
+  "steps": [
+    { "cmd": "wait", "ms": 500 },
+    { "cmd": "click", "target": "erp/nav/purchasing", "move_ms": 500, "hold_ms": 80 },
+    { "cmd": "wait", "ms": 600 },
+    { "cmd": "click", "target": "erp/orders/row/PO-1041", "move_ms": 450, "hold_ms": 80 },
+    { "cmd": "wait", "ms": 500 },
+    { "cmd": "click", "target": "erp/orders/approve/PO-1041", "move_ms": 350, "hold_ms": 80 },
+    { "cmd": "wait", "ms": 550 },
+    { "cmd": "click", "target": "erp/orders/receive/PO-1041", "move_ms": 350, "hold_ms": 80 },
+    { "cmd": "wait", "ms": 600 },
+    { "cmd": "theme", "scheme": "dark" },
+    { "cmd": "wait", "ms": 900 }
+  ]
+}
