@@ -1,9 +1,9 @@
 //! AccessKit projection for the wgpu renderer.
 //!
 //! The pure semantic-tree → AccessKit mapping lives in
-//! `trel-platform-windows::accessibility` and is shared with the GPUI
-//! renderer. This module adapts it to wgpu layout bounds and provides the
-//! stable node-id and action helpers used by the winit/AccessKit adapter.
+//! `trel-platform-windows::accessibility`. This module adapts it to wgpu
+//! layout bounds and provides the stable node-id and action helpers used by
+//! the winit/AccessKit adapter.
 
 use std::collections::HashMap;
 
@@ -18,8 +18,7 @@ pub use trel_platform_windows::accessibility::{map_action, map_role};
 ///
 /// The shared `trel-platform-windows` mapper assigns deterministic pre-order
 /// ids; we remap them to the FNV-1a ids from [`node_id_for`] so inserting a node
-/// earlier in the tree does not renumber unrelated nodes and both native
-/// renderers agree on accessibility identity.
+/// earlier in the tree does not renumber unrelated nodes.
 #[derive(Clone, Debug)]
 pub struct AccessibilityTree {
     pub update: TreeUpdate,
@@ -197,8 +196,8 @@ pub fn bounds_from_layout_for_tree<'a>(
 
 /// Stable AccessKit node id derived from a semantic node id.
 ///
-/// Uses the same FNV-1a hash and domain prefix as the GPUI renderer so the two
-/// native backends assign identical ids for the same semantic node.
+/// Uses a stable FNV-1a hash and domain prefix so every renderer assigns
+/// identical ids for the same semantic node.
 pub fn node_id_for(semantic_id: &str) -> NodeId {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in b"trel.a11y:".iter().chain(semantic_id.as_bytes()) {

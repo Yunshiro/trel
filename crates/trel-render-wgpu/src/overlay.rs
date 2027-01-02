@@ -1,8 +1,8 @@
 //! Pure overlay placement, layering and classification helpers.
 //!
-//! Mirrors the GPUI renderer's deterministic overlay math using the wgpu
-//! renderer's [`Rect`] geometry type so layout post-processing, input routing
-//! and scene z-ordering share one source of truth.
+//! Deterministic overlay math using the wgpu renderer's [`Rect`] geometry type
+//! so layout post-processing, input routing and scene z-ordering share one
+//! source of truth.
 
 use trel_core::{Node, Role, SemanticTree};
 

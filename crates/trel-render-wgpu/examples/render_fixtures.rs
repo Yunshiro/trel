@@ -54,7 +54,7 @@ fn main() -> Result<(), String> {
     let fixtures = if roles { role_sheets() } else { fixtures() };
     for fixture in &fixtures {
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
-            let theme = WgpuTheme::new(&trel_theme::Theme::shadcn_zinc(), scheme);
+            let theme = WgpuTheme::new(&trel_theme::Theme::zinc(), scheme);
             let started = Instant::now();
             let image =
                 render_fixture(fixture, &theme, scale).map_err(|error| error.to_string())?;

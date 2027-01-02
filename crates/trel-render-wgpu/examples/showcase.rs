@@ -80,7 +80,7 @@ fn run_main() -> Result<(), String> {
         ColorScheme::Light
     };
     if let Some(path) = snapshot_path {
-        let theme = WgpuTheme::new(&trel_theme::Theme::shadcn_zinc(), scheme);
+        let theme = WgpuTheme::new(&trel_theme::Theme::zinc(), scheme);
         let image = render_fixture(fixture, &theme, scale).map_err(|error| error.to_string())?;
         image.save_png(&path).map_err(|error| error.to_string())?;
         println!("wrote {} ({}x{})", path, image.width, image.height);
@@ -90,7 +90,7 @@ fn run_main() -> Result<(), String> {
     let options = RenderOptions {
         title: format!("Trel wgpu · {fixture_name}"),
         size: fixture.size,
-        theme: trel_theme::Theme::shadcn_zinc(),
+        theme: trel_theme::Theme::zinc(),
         scheme,
         on_action: Some(std::sync::Arc::new(|event| {
             println!(

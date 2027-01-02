@@ -2,8 +2,8 @@
 //!
 //! These operations apply directly to a Win32 `HWND` with `SetWindowPos`,
 //! `SetWindowLongPtrW` (`GWL_EXSTYLE`) and `ShowWindow`. They exist because
-//! GPUI 0.3's `WindowOptions` does not expose always-on-top, skip-taskbar or
-//! hide-on-blur flags; a host (or `trel-render-gpui`) can obtain the native
+//! Host UI toolkits may not expose always-on-top, skip-taskbar or
+//! hide-on-blur flags; a host using winit can obtain the native
 //! window handle via `raw-window-handle` and apply them here.
 //!
 //! On non-Windows targets every function validates its portable input first

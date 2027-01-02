@@ -12,7 +12,7 @@
 
 use trel_core::Role;
 
-/// Delivery wave from `docs/WGPU_94_ROLE_PARITY_PLAN.md`.
+/// Delivery wave in the 94-role parity plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RoleWave {
     /// Core layout, shell, text and baseline controls (49, including `Row`).

@@ -158,6 +158,8 @@ pub struct SceneOptions {
     /// Renderer input sets this from keyboard-vs-pointer focus modality;
     /// static snapshots default to `true`.
     pub focus_visible: bool,
+    /// Roving focused day for Calendar nodes, keyed by node id.
+    pub calendar_focus: HashMap<String, (i32, u32, u32)>,
 }
 
 impl Default for SceneOptions {
@@ -168,6 +170,7 @@ impl Default for SceneOptions {
             animation_time: 0.0,
             overlay_offsets: HashMap::new(),
             focus_visible: true,
+            calendar_focus: HashMap::new(),
         }
     }
 }
@@ -610,11 +613,24 @@ impl SceneBuilder {
 
             let radii = resolve_radii(&style);
             let border = resolve_border(&style);
-            let shadows: Vec<ShadowSpec> = style
-                .shadow
-                .as_ref()
-                .map(|shadow| parse_shadows(&shadow.css))
-                .unwrap_or_default();
+            let theme_focus_halo = theme
+                .raw_token("shadow.focus_halo")
+                .or_else(|| theme.raw_token("--focus-halo"));
+            let suppress_focus_halo_shadow = focus_visible
+                && node.state.enabled
+                && style
+                    .shadow
+                    .as_ref()
+                    .is_some_and(|shadow| Some(shadow.css.as_str()) == theme_focus_halo);
+            let shadows: Vec<ShadowSpec> = if suppress_focus_halo_shadow {
+                Vec::new()
+            } else {
+                style
+                    .shadow
+                    .as_ref()
+                    .map(|shadow| parse_shadows(&shadow.css))
+                    .unwrap_or_default()
+            };
             let foreground = resolve_foreground(&style, theme);
             let has_badge_dot = matches!(node.role, Role::Badge | Role::Tag | Role::Chip)
                 && node
@@ -638,13 +654,28 @@ impl SceneBuilder {
                     .translate(scroll.0, scroll.1 + slide_y)
             };
             let content_rect = raw_content.intersect(rect).unwrap_or(rect);
-            let text_base_rect = if node.role == Role::ExpansionTile {
+            let mut text_base_rect = if node.role == Role::ExpansionTile {
                 expansion_header_rect(rect, &style)
             } else if node.role == Role::ListItem && !node.children.is_empty() {
                 list_item_header_rect(rect, &style)
             } else {
                 raw_content.intersect(rect)
             };
+            if node.state.busy && node.role == Role::Button {
+                if let Some(area) = text_base_rect.as_mut() {
+                    if !area.is_empty() {
+                        // Reserve room for the leading busy spinner (13px + 8px
+                        // gap) and keep the spinner + label group centered.
+                        let shift = 21.0_f32.min(area.width);
+                        *area = Rect::new(
+                            area.x + shift,
+                            area.y,
+                            (area.width - shift).max(0.0),
+                            area.height,
+                        );
+                    }
+                }
+            }
 
             // Shadow layers sit underneath the node body; one shadow-only
             // command per CSS layer allows multi-layer elevation and focus
@@ -668,38 +699,18 @@ impl SceneBuilder {
                 && node.state.enabled
                 && !choice_role
                 && !slider_role
-                && !segment_child
                 && node.role != Role::TagInput
                 && !crate::overlay::is_overlay_role(node.role)
             {
-                let base = theme.focus_ring();
-                let ring = if base.a >= 0.999 {
-                    base.with_alpha(0.45)
-                } else {
-                    base
-                };
-                if ring.a > 0.0 {
-                    let expanded = rect.inset(-3.0);
-                    let expanded_radii = Radii {
-                        top_left: radii.top_left + 3.0,
-                        top_right: radii.top_right + 3.0,
-                        bottom_right: radii.bottom_right + 3.0,
-                        bottom_left: radii.bottom_left + 3.0,
-                    };
-                    commands.push(SceneCommand::Rect(RectCommand {
-                        rect: expanded,
-                        radii: expanded_radii,
-                        fill: None,
-                        border: Some(BorderSpec {
-                            width: 2.0,
-                            colors: [ring; 4],
-                        }),
-                        shadow: None,
-                        opacity,
-                        clip: node_clip,
-                        z_index,
-                    }));
-                }
+                push_two_layer_focus_ring(
+                    &mut commands,
+                    rect,
+                    radii,
+                    theme,
+                    opacity,
+                    node_clip,
+                    z_index,
+                );
             }
 
             if !choice_role {
@@ -805,6 +816,52 @@ impl SceneBuilder {
                     if !rect_title.is_empty() {
                         commands.push(SceneCommand::Text(TextCommand {
                             rect: rect_title,
+                            text: title.to_string(),
+                            style: title_style,
+                            clip: node_clip,
+                            z_index,
+                            opacity,
+                        }));
+                    }
+                }
+            }
+            if node.role == Role::Card {
+                let title = node.label.trim();
+                if !title.is_empty() {
+                    let base_left = style
+                        .padding
+                        .as_ref()
+                        .and_then(|padding| padding.left)
+                        .map(|dim| match dim {
+                            ResolvedDimension::Px(value) => value.max(0.0),
+                            ResolvedDimension::Percent(_) => 0.0,
+                        })
+                        .unwrap_or(24.0);
+                    let base_top = style
+                        .padding
+                        .as_ref()
+                        .and_then(|padding| padding.top)
+                        .map(|dim| match dim {
+                            ResolvedDimension::Px(value) => value.max(0.0),
+                            ResolvedDimension::Percent(_) => 0.0,
+                        })
+                        .unwrap_or(24.0);
+                    let mut title_style = TextStyleSpec::from_compiled(&style, theme);
+                    title_style.families = theme.font_families(crate::theme::FontRole::Body);
+                    title_style.size = 16.0;
+                    title_style.weight = 600;
+                    title_style.line_height = 1.5;
+                    title_style.letter_spacing = -0.16;
+                    title_style.color = theme.token_color_or("--text-primary", theme.foreground());
+                    let title_rect = Rect::new(
+                        rect.x + base_left,
+                        rect.y + base_top,
+                        (rect.width - base_left * 2.0).max(0.0),
+                        24.0_f32.min((rect.bottom() - base_top - rect.y).max(0.0)),
+                    );
+                    if !title_rect.is_empty() {
+                        commands.push(SceneCommand::Text(TextCommand {
+                            rect: title_rect,
                             text: title.to_string(),
                             style: title_style,
                             clip: node_clip,
@@ -1133,13 +1190,6 @@ impl SceneBuilder {
                         );
                         text_style.text_align = TextAlign::Center;
                     }
-                }
-                if node.role == Role::Card {
-                    text_style.families = theme.font_families(crate::theme::FontRole::Body);
-                    text_style.size = 16.0;
-                    text_style.weight = 600;
-                    text_style.line_height = 1.5;
-                    text_style.letter_spacing = -0.16;
                 }
                 if node.role == Role::ListItem {
                     if let Some(description) = node
@@ -1664,7 +1714,15 @@ fn center_text_rect(
     if rect.is_empty() {
         return rect;
     }
-    let metrics = text.measure(content, style, Some(rect.width.max(1.0)));
+    // Single-line labels are boxed to exactly their measured width; avoid
+    // sub-pixel rounding wrapping them onto a second line (which would clamp
+    // the height and shift their baseline).
+    let natural = text.measure(content, style, None);
+    let metrics = if natural.width <= rect.width + 0.6 {
+        natural
+    } else {
+        text.measure(content, style, Some(rect.width.max(1.0)))
+    };
     let height = if metrics.height.is_finite() && metrics.height > 0.0 {
         metrics.height.min(rect.height)
     } else {
@@ -1879,6 +1937,46 @@ fn effective_clip(
     }
 }
 
+/// Pushes the Trel Zinc two-layer focus ring (`0 0 0 2px canvas,
+/// 0 0 0 4px border-focus`) as two border-only rounded rectangles.
+fn push_two_layer_focus_ring(
+    commands: &mut Vec<SceneCommand>,
+    rect: Rect,
+    radii: Radii,
+    theme: &WgpuTheme,
+    opacity: f32,
+    clip: Option<Rect>,
+    z_index: i32,
+) {
+    let canvas = theme.token_color_or("--bg-canvas", Color::WHITE);
+    let focus = theme.token_color_or(
+        "--border-focus",
+        theme.token_color_or("--border-strong", theme.focus_ring()),
+    );
+    for (expand, color) in [(4.0_f32, focus), (2.0_f32, canvas)] {
+        let ring = rect.inset(-expand);
+        let ring_radii = Radii {
+            top_left: radii.top_left + expand,
+            top_right: radii.top_right + expand,
+            bottom_right: radii.bottom_right + expand,
+            bottom_left: radii.bottom_left + expand,
+        };
+        commands.push(SceneCommand::Rect(RectCommand {
+            rect: ring,
+            radii: ring_radii,
+            fill: None,
+            border: Some(BorderSpec {
+                width: 2.0,
+                colors: [color; 4],
+            }),
+            shadow: None,
+            opacity,
+            clip,
+            z_index,
+        }));
+    }
+}
+
 /// Converts compiled per-corner radii into explicit [`Radii`].
 ///
 /// Missing or invalid corners fall back to `0`; all-missing yields zero radii.
@@ -2089,13 +2187,13 @@ fn display_text(node: &Node) -> Option<String> {
     let text = match node.role {
         Window | Screen | Scaffold | Toolbar | AppBar | NavigationBar | NavigationDrawer
         | NavigationRail | Stack | Row | Padding | Grid | Wrap | Scroll | List | TabList
-        | Table | Spacer | Separator | Icon | Image | Skeleton | Spinner | Scrollbar | Map
-        | WebView | Video | Canvas | Slider | Checkbox | Radio | Switch | Progress | Calendar
-        | DatePicker | Rating | TagInput | MaskedInput | SegmentedButton | Heatmap | Chart
-        | CodeViewer | RichText | Form | FormField | Tooltip | Breadcrumb | Pagination
+        | TabPanel | Table | Spacer | Separator | Icon | Image | Skeleton | Spinner | Scrollbar
+        | Map | WebView | Video | Canvas | Slider | Checkbox | Radio | Switch | Progress
+        | Calendar | DatePicker | Rating | TagInput | MaskedInput | SegmentedButton | Heatmap
+        | Chart | CodeViewer | RichText | Form | FormField | Tooltip | Breadcrumb | Pagination
         | Stepper | TreeView | Timeline | Carousel | Statistic | LoadingOverlay | Upload
         | CommandPalette | MultiSelect | Dialog | Drawer | BottomSheet | ConfirmDialog
-        | Popover | HoverCard | PopupMenu | ContextMenu | Toast => return None,
+        | Popover | HoverCard | PopupMenu | ContextMenu | Toast | Card => return None,
         RefreshIndicator => {
             if !label.is_empty() {
                 label.to_string()
@@ -2139,7 +2237,14 @@ fn display_text(node: &Node) -> Option<String> {
                 free_text.to_string()
             }
         }
-        TextInput | Search | NumberInput | Textarea | Combobox | TimePicker | ColorPicker => {
+        Combobox => {
+            if !value.is_empty() {
+                value.to_string()
+            } else {
+                String::new()
+            }
+        }
+        TextInput | Search | NumberInput | Textarea | TimePicker | ColorPicker => {
             if !value.is_empty() {
                 value.to_string()
             } else if crate::layout::field_wrapper_role(node.role) {
@@ -2165,7 +2270,7 @@ fn display_text(node: &Node) -> Option<String> {
                 free_text.to_string()
             }
         }
-        Banner | Empty | ExpansionTile | Card | Status | Text | Heading => {
+        Banner | Empty | ExpansionTile | Status | Text | Heading => {
             let joined = join_label_value(node);
             if !joined.trim().is_empty() {
                 joined
@@ -2449,7 +2554,7 @@ impl<'a> RoleDraw<'a> {
                 self.draw_spinner_ring(rect, size, self.foreground);
             }
             RefreshIndicator => {
-                let size = rect.height.clamp(1.0, 16.0);
+                let size = rect.height.clamp(1.0, 14.0);
                 let ring_rect = Rect::new(
                     rect.x,
                     rect.y + (rect.height - size).max(0.0) / 2.0,
@@ -2507,16 +2612,21 @@ impl<'a> RoleDraw<'a> {
                 self.icon("search", Rect::new(ix, iy, isz, isz), isz, muted);
             }
             Combobox | TimePicker => {
-                let size = 16.0f32.min(rect.height.max(1.0)).min(rect.width.max(1.0));
-                let x = rect.right() - 10.0 - size;
+                let (size, color) = if self.node.role == Combobox {
+                    (20.0_f32, self.ink_muted())
+                } else {
+                    (16.0_f32, self.foreground)
+                };
+                let size = size.min(rect.height.max(1.0)).min(rect.width.max(1.0));
+                let inset = if self.node.role == Combobox {
+                    12.0
+                } else {
+                    10.0
+                };
+                let x = rect.right() - inset - size;
                 let y = rect.y + (rect.height - size) / 2.0;
                 if x >= rect.x {
-                    self.icon(
-                        "chevron-down",
-                        Rect::new(x, y, size, size),
-                        size,
-                        self.foreground,
-                    );
+                    self.icon("chevron-down", Rect::new(x, y, size, size), size, color);
                 }
                 if self.node.role == TimePicker {
                     let icon_name = "clock";
@@ -2533,6 +2643,55 @@ impl<'a> RoleDraw<'a> {
             ColorPicker => {
                 self.draw_color_picker();
             }
+            IconButton if self.node.state.busy => {
+                let spinner = 14.0_f32.min(rect.width).min(rect.height).max(1.0);
+                let spinner_rect = Rect::new(
+                    rect.center().x - spinner / 2.0,
+                    rect.center().y - spinner / 2.0,
+                    spinner,
+                    spinner,
+                );
+                self.draw_spinner_ring(spinner_rect, spinner, self.foreground);
+                visual.rendered_icon = true;
+            }
+            Button if self.node.state.busy => {
+                let label = {
+                    let label = self.node.label.trim();
+                    if !label.is_empty() {
+                        label
+                    } else {
+                        self.node.value.as_deref().unwrap_or("").trim()
+                    }
+                };
+                let spinner = 13.0_f32;
+                let gap = 8.0_f32;
+                let mut style = TextStyleSpec::from_compiled(self.style, self.theme);
+                let label_width = if label.is_empty() {
+                    0.0
+                } else {
+                    self.text
+                        .measure(label, &style, Some(self.content_rect.width.max(1.0)))
+                        .width
+                        .min(self.content_rect.width)
+                };
+                style.color = self.foreground;
+                let total = spinner
+                    + if label.is_empty() {
+                        0.0
+                    } else {
+                        gap + label_width
+                    };
+                let x = self.content_rect.center().x - total / 2.0;
+                if self.content_rect.width >= total {
+                    let spinner_rect = Rect::new(
+                        x,
+                        self.content_rect.center().y - spinner / 2.0,
+                        spinner,
+                        spinner,
+                    );
+                    self.draw_spinner_ring(spinner_rect, spinner, self.foreground);
+                }
+            }
             IconButton | Icon => {
                 if let Some(icon_name) = icon_name_for(self.node).map(str::to_string) {
                     if self.nav_child && self.node.role == Role::IconButton {
@@ -2544,9 +2703,14 @@ impl<'a> RoleDraw<'a> {
                     } else {
                         let min_dim = rect.width.min(rect.height).max(1.0);
                         let logical_size = match self.node.role {
-                            Icon => min_dim.min(16.0),
-                            _ => (min_dim * 0.55).clamp(12.0, 24.0).min(min_dim),
-                        };
+                            Icon => min_dim.min(32.0),
+                            _ => match min_dim {
+                                width if width <= 30.0 => 15.0,
+                                width if width >= 40.0 => 18.0,
+                                _ => 16.0,
+                            },
+                        }
+                        .min(min_dim);
                         let rendered = self.icon(&icon_name, rect, logical_size, self.foreground);
                         visual.rendered_icon = rendered;
                         if !rendered && self.node.role == Icon {
@@ -2681,6 +2845,32 @@ impl<'a> RoleDraw<'a> {
                 self.theme.token_color_or("--text-tertiary", self.muted()),
             ),
         )
+    }
+
+    fn push_focus_ring(&mut self, rect: Rect, radii: Radii) {
+        let canvas = self.theme.token_color_or("--bg-canvas", Color::WHITE);
+        let focus = self.theme.token_color_or(
+            "--border-focus",
+            self.theme
+                .token_color_or("--border-strong", self.theme.focus_ring()),
+        );
+        for (expand, color) in [(4.0_f32, focus), (2.0_f32, canvas)] {
+            self.push_rect(
+                rect.inset(-expand),
+                Radii {
+                    top_left: radii.top_left + expand,
+                    top_right: radii.top_right + expand,
+                    bottom_right: radii.bottom_right + expand,
+                    bottom_left: radii.bottom_left + expand,
+                },
+                None,
+                Some(BorderSpec {
+                    width: 2.0,
+                    colors: [color; 4],
+                }),
+                None,
+            );
+        }
     }
 
     fn focus_token(&self) -> Color {
@@ -3077,6 +3267,9 @@ impl<'a> RoleDraw<'a> {
             spread: 0.0,
             color: Color::new(0.0, 0.0, 0.0, 0.05),
         };
+        if self.focus_visible {
+            self.push_focus_ring(input, Radii::uniform(8.0));
+        }
         self.push_rect(
             input,
             Radii::uniform(8.0),
@@ -3113,12 +3306,15 @@ impl<'a> RoleDraw<'a> {
         if !text_rect.is_empty() {
             let r = center_text_rect(self.text, &text, &style, text_rect);
             self.push_text(r, &text, style.clone(), 0);
-            if self.focus_visible && !query.is_empty() && r.x <= input.right() - 12.0 {
-                let width = self
-                    .text
-                    .measure(query, &style, None)
-                    .width
-                    .min((input.right() - 12.0 - r.x).max(0.0));
+            if self.focus_visible && r.x <= input.right() - 12.0 {
+                let width = if query.is_empty() {
+                    0.0
+                } else {
+                    self.text
+                        .measure(query, &style, None)
+                        .width
+                        .min((input.right() - 12.0 - r.x).max(0.0))
+                };
                 let caret_x = r.x + width;
                 self.fill(
                     Rect::new(caret_x, r.y + 2.0, 1.2, (r.height - 4.0).max(8.0)),
@@ -3343,9 +3539,19 @@ impl<'a> RoleDraw<'a> {
             "--btn-ink",
             self.theme.token_color_or("--accent-ink", Color::WHITE),
         );
+        let focused_day = self
+            .options
+            .calendar_focus
+            .get(&self.node.id)
+            .copied()
+            .filter(|(year, month, _)| *year == layout.year && *month == layout.month)
+            .map(|(_, _, day)| day);
         for day in &layout.days {
             if day.selected {
                 self.push_rect(day.rect, Radii::uniform(6.0), Some(accent_bg), None, None);
+            }
+            if self.focus_visible && focused_day == Some(day.day) {
+                self.push_focus_ring(day.rect, Radii::uniform(6.0));
             }
             let mut style = self.mono_style(11.5, if day.selected { accent_ink } else { ink });
             style.weight = if day.selected { 600 } else { 400 };
@@ -3382,7 +3588,16 @@ impl<'a> RoleDraw<'a> {
         } else {
             border_strong
         };
+        let focused_star = if self.focus_visible {
+            let active = (value.floor() as usize).clamp(1, stars.len());
+            Some(active.saturating_sub(1))
+        } else {
+            None
+        };
         for (index, star) in stars.into_iter().enumerate() {
+            if focused_star == Some(index) {
+                self.push_focus_ring(star, Radii::uniform(6.0));
+            }
             if crate::geometry::rating_active(value, index + 1) {
                 self.icon("star-filled", star, 18.0, active_color);
             } else {
@@ -3461,7 +3676,7 @@ impl<'a> RoleDraw<'a> {
             let focus_color = self
                 .theme
                 .token_color_or("--border-focus", self.focus_token());
-            // Two-layer shadcn ring: 2px canvas + 2px border-focus.
+            // Two-layer Trel Zinc ring: 2px canvas + 2px border-focus.
             let white = self.theme.token_color_or("--bg-canvas", canvas);
             self.push_rect(
                 field.inset(-4.0),
@@ -3519,6 +3734,30 @@ impl<'a> RoleDraw<'a> {
                 let r = center_text_rect(self.text, &text, &style, text_area);
                 self.push_text(r, &text, style, 0);
             }
+            if focused {
+                let mut caret_style = self.styled(14.0, 400, self.ink_primary());
+                caret_style.line_height = 1.5;
+                let prefix = layout.pending.as_str();
+                let caret_w = if prefix.is_empty() {
+                    0.0
+                } else {
+                    self.text
+                        .measure(prefix, &caret_style, Some(text_area.width.max(1.0)))
+                        .width
+                        .min(text_area.width)
+                };
+                let caret_x = text_area.x + caret_w;
+                self.fill(
+                    Rect::new(
+                        caret_x,
+                        field.center().y - 9.0,
+                        1.2,
+                        18.0_f32.min(field.height),
+                    ),
+                    Radii::ZERO,
+                    self.ink_primary(),
+                );
+            }
         }
     }
 
@@ -3573,8 +3812,8 @@ impl<'a> RoleDraw<'a> {
             self.clip,
         );
         let label = self.node.label.trim().to_string();
-        let value = self.node.value.as_deref().unwrap_or("").trim().to_string();
-        let title = if !label.is_empty() { label } else { value };
+        let selected = self.node.value.as_deref().unwrap_or("").trim().to_string();
+        let title = label;
         let detail = self
             .node
             .description
@@ -3612,6 +3851,16 @@ impl<'a> RoleDraw<'a> {
             if !area.is_empty() {
                 let r = center_text_rect(self.text, &detail, &style, area);
                 self.push_text(r, &detail, style, 0);
+            }
+        }
+        if !selected.is_empty() {
+            let mut style = self.mono_style(11.0, self.ink_secondary());
+            style.weight = 400;
+            style.line_height = 1.5;
+            let area = Rect::new(x, rect.bottom() - 24.0 - 16.5, width, 16.5);
+            if !area.is_empty() {
+                let r = center_text_rect(self.text, &selected, &style, area);
+                self.push_text(r, &selected, style, 0);
             }
         }
     }
@@ -3738,9 +3987,6 @@ impl<'a> RoleDraw<'a> {
         let border_color = style_border
             .map(|border| border.colors[0])
             .unwrap_or_else(|| self.border_color());
-        let focus_ring = self
-            .theme
-            .token_color_or("--focus-ring", self.border_color().with_alpha(0.5));
 
         if node.role == Switch {
             let track_w = 40.0_f32.min(rect.width.max(1.0));
@@ -3790,16 +4036,7 @@ impl<'a> RoleDraw<'a> {
                 }),
             );
             if self.focus_visible && node.state.enabled {
-                self.push_rect(
-                    track.inset(-3.0),
-                    Radii::uniform(track_h / 2.0 + 3.0),
-                    None,
-                    Some(BorderSpec {
-                        width: 3.0,
-                        colors: [focus_ring; 4],
-                    }),
-                    None,
-                );
+                self.push_focus_ring(track, Radii::uniform(track_h / 2.0));
             }
         } else {
             let control = 20.0_f32.min(rect.width.max(1.0)).min(rect.height.max(1.0));
@@ -3848,16 +4085,7 @@ impl<'a> RoleDraw<'a> {
                 }
             }
             if self.focus_visible && node.state.enabled {
-                self.push_rect(
-                    control_rect.inset(-3.0),
-                    Radii::uniform(6.0 + 3.0),
-                    None,
-                    Some(BorderSpec {
-                        width: 3.0,
-                        colors: [focus_ring; 4],
-                    }),
-                    None,
-                );
+                self.push_focus_ring(control_rect, radius);
             }
         }
 
@@ -4035,18 +4263,25 @@ impl<'a> RoleDraw<'a> {
     }
 
     fn draw_progress(&mut self) {
+        if self.description_has_word("circular") {
+            self.draw_circular_progress();
+            return;
+        }
         let inner = self.rect;
         if inner.is_empty() {
             return;
         }
-        let percent = parse_percent(self.node.value.as_deref()).unwrap_or(35.0);
+        let parsed = parse_percent(self.node.value.as_deref());
         let track_height = 6.0_f32.min(inner.height);
         let bar_y = inner.bottom() - track_height;
         let label_row_height = (bar_y - inner.y - 8.0).clamp(0.0, 21.0);
 
         if label_row_height > 0.0 {
             let label = self.node.label.trim();
-            let value = format!("{percent:.0}%");
+            let value = match parsed {
+                Some(percent) => format!("{percent:.0}%"),
+                None => "working".to_string(),
+            };
             let mut label_style = self.styled(14.0, 500, self.foreground);
             label_style.line_height = 1.5;
             let mut value_style = self.mono_style(
@@ -4089,23 +4324,121 @@ impl<'a> RoleDraw<'a> {
             self.theme
                 .token_color_or("--surface-active", self.surface_subtle()),
         );
-        self.push_rect(
-            Rect::new(inner.x, bar_y, inner.width, track_height),
-            radius,
-            Some(track_color),
-            None,
-            None,
+        let track = Rect::new(inner.x, bar_y, inner.width, track_height);
+        self.push_rect(track, radius, Some(track_color), None, None);
+        match parsed {
+            Some(percent) if percent > 0.0 => {
+                let width = inner.width * (percent / 100.0).clamp(0.0, 1.0);
+                if width > 0.0 {
+                    self.push_rect(
+                        Rect::new(inner.x, bar_y, width, track_height),
+                        radius,
+                        Some(self.foreground),
+                        None,
+                        None,
+                    );
+                }
+            }
+            None => {
+                // Indeterminate: 35% bar translating from -110% to 320% over
+                // 1.3s ease, clipped to the track.
+                let time = if self.options.animation_time.is_finite() {
+                    self.options.animation_time.max(0.0)
+                } else {
+                    0.0
+                };
+                let phase = (time / 1.3).rem_euclid(1.0);
+                let bar_width = inner.width * 0.35;
+                let offset = (-1.1 + phase * 4.3) * bar_width;
+                let left = (inner.x + offset).max(inner.x);
+                let right = (inner.x + offset + bar_width).min(inner.right());
+                if right > left {
+                    self.push_rect(
+                        Rect::new(left, bar_y, right - left, track_height),
+                        radius,
+                        Some(self.foreground),
+                        None,
+                        None,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_circular_progress(&mut self) {
+        let rect = self.rect;
+        if rect.is_empty() {
+            return;
+        }
+        let parsed = parse_percent(self.node.value.as_deref());
+        let percent = parsed.unwrap_or(0.0);
+        let ring_size = 48.0_f32.min(rect.width).min(rect.height);
+        if ring_size <= 0.0 {
+            return;
+        }
+        let ring = Rect::new(
+            rect.center().x - ring_size / 2.0,
+            rect.y + ((rect.height - ring_size) / 2.0).max(0.0),
+            ring_size,
+            ring_size,
         );
-        if percent > 0.0 {
-            let width = inner.width * (percent / 100.0).clamp(0.0, 1.0);
-            if width > 0.0 {
-                self.push_rect(
-                    Rect::new(inner.x, bar_y, width, track_height),
-                    radius,
-                    Some(self.foreground),
-                    None,
-                    None,
-                );
+        let center = ring.center();
+        let radius = (ring_size * 18.0 / 48.0).max(1.0);
+        let stroke = 4.0_f32.min(ring_size / 8.0);
+        let dot = stroke * 0.5;
+        let track = self
+            .theme
+            .token_color_or("--border-hairline", self.border_color().with_alpha(0.55));
+        let segments = 48usize;
+        let step = std::f32::consts::TAU / segments as f32;
+        for index in 0..segments {
+            let angle = -std::f32::consts::FRAC_PI_2 + index as f32 * step;
+            let cx = center.x + radius * angle.cos();
+            let cy = center.y + radius * angle.sin();
+            self.push_rect(
+                Rect::new(cx - dot, cy - dot, dot * 2.0, dot * 2.0),
+                Radii::uniform(dot),
+                Some(track),
+                None,
+                None,
+            );
+        }
+        let active = ((percent.clamp(0.0, 100.0) / 100.0) * segments as f32).round() as usize;
+        for index in 0..active.min(segments) {
+            let angle = -std::f32::consts::FRAC_PI_2 + index as f32 * step;
+            let cx = center.x + radius * angle.cos();
+            let cy = center.y + radius * angle.sin();
+            self.push_rect(
+                Rect::new(cx - dot, cy - dot, dot * 2.0, dot * 2.0),
+                Radii::uniform(dot),
+                Some(self.foreground),
+                None,
+                None,
+            );
+        }
+        let text = match parsed {
+            Some(value) => format!("{value:.0}%"),
+            None => "…".to_string(),
+        };
+        let mut style = self.mono_style(
+            10.0,
+            self.theme
+                .token_color_or("--text-secondary", self.ink_secondary()),
+        );
+        style.line_height = 1.4;
+        let text_rect = center_text_rect(self.text, &text, &style, ring);
+        self.push_text(text_rect, &text, style, 0);
+        let label = self.node.label.trim();
+        if !label.is_empty() && ring.bottom() + 8.0 < rect.bottom() {
+            let mut label_style = self.styled(14.0, 500, self.ink_primary());
+            label_style.line_height = 1.5;
+            let y = ring.bottom() + 8.0;
+            let label_h = (rect.bottom() - y).clamp(0.0, 21.0);
+            if label_h > 0.0 {
+                let area = Rect::new(rect.x, y, rect.width, label_h);
+                let text_rect = center_text_rect(self.text, label, &label_style, area);
+                self.push_text(text_rect, label, label_style, 0);
             }
         }
     }
@@ -4244,8 +4577,8 @@ impl<'a> RoleDraw<'a> {
 
     fn draw_carousel(&mut self) {
         let rect = self.rect;
+        let controls = crate::geometry::carousel_layout(self.node, rect);
         let count = self.node.children.len();
-        let active = carousel_active_index(self.node, count);
         if count <= 1 {
             return;
         }
@@ -4253,18 +4586,14 @@ impl<'a> RoleDraw<'a> {
             .theme
             .token_color_or("--surface-overlay", self.surface_raised());
         let border = self.border_color();
-        let button = 28.0f32
-            .min((rect.height - 8.0).max(0.0))
-            .min((rect.width / 3.0).max(0.0))
-            .clamp(12.0, 28.0);
-        let cy = rect.center().y - button / 2.0;
-        let left = Rect::new(rect.x + 8.0, cy, button, button);
-        let right = Rect::new(rect.right() - 8.0 - button, cy, button, button);
-        for (area, name) in [(left, "chevron-left"), (right, "chevron-right")] {
-            if area.width >= 12.0 && area.x >= rect.x && area.right() <= rect.right() {
+        for (area, name) in [
+            (controls.prev, "chevron-left"),
+            (controls.next, "chevron-right"),
+        ] {
+            if let Some(area) = area {
                 self.push_rect(
                     area,
-                    Radii::uniform(button / 2.0),
+                    Radii::uniform(area.width / 2.0),
                     Some(bg.with_alpha(0.85)),
                     Some(BorderSpec {
                         width: 1.0,
@@ -4273,26 +4602,18 @@ impl<'a> RoleDraw<'a> {
                     None,
                 );
                 let fg = self.foreground;
-                self.icon(name, area, 16.0f32.min(button * 0.6), fg);
+                self.icon(name, area, 16.0f32.min(area.width * 0.6), fg);
             }
         }
-        let dot = 6.0f32;
-        let gap = 6.0f32;
-        let total = count as f32 * dot + (count as f32 - 1.0) * gap;
-        let start_x = rect.center().x - total / 2.0;
-        let y = rect.bottom() - 14.0;
         let accent = self.accent();
         let muted = self.muted();
-        if y >= rect.y && y + dot <= rect.bottom() {
-            for index in 0..count {
-                let x = start_x + index as f32 * (dot + gap);
-                let color = if index == active {
-                    accent
-                } else {
-                    muted.with_alpha(0.4)
-                };
-                self.fill(Rect::new(x, y, dot, dot), Radii::uniform(dot / 2.0), color);
-            }
+        for (index, dot) in controls.dots.iter().enumerate() {
+            let color = if index == controls.active {
+                accent
+            } else {
+                muted.with_alpha(0.4)
+            };
+            self.fill(*dot, Radii::uniform(dot.width / 2.0), color);
         }
     }
 
@@ -6339,10 +6660,10 @@ mod tests {
         let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(node));
         let (layout, scene) = build_scene(&tree);
         let button_rect = layout.boxes["go"].rect;
-        let ring = scene
+        let rings: Vec<&RectCommand> = scene
             .commands
             .iter()
-            .find_map(|cmd| match cmd {
+            .filter_map(|cmd| match cmd {
                 SceneCommand::Rect(rect)
                     if rect
                         .border
@@ -6354,9 +6675,27 @@ mod tests {
                 }
                 _ => None,
             })
-            .expect("focus ring command");
-        assert_eq!(ring.rect, button_rect.inset(-3.0));
-        assert!((ring.radii.top_left - 3.0).abs() < 1e-6 || ring.radii.top_left > 3.0);
+            .collect();
+        assert!(
+            rings
+                .iter()
+                .any(|ring| ring.rect == button_rect.inset(-4.0)),
+            "outer focus ring at 4px"
+        );
+        assert!(
+            rings
+                .iter()
+                .any(|ring| ring.rect == button_rect.inset(-2.0)),
+            "inner canvas ring at 2px"
+        );
+        assert!(
+            !scene.commands.iter().any(|cmd| matches!(
+                cmd,
+                SceneCommand::Rect(rect)
+                    if rect.rect == button_rect && rect.shadow.is_some()
+            )),
+            "legacy 3px focus halo shadow must be suppressed for the two-layer ring"
+        );
     }
 
     #[test]
@@ -6515,25 +6854,60 @@ mod tests {
         assert!((fill.bottom() - rect.bottom()).abs() < 1e-3);
 
         let default_node =
-            Node::new("progress", Role::Progress, "").style(fixed_size_style(100.0, 8.0));
+            Node::new("progress", Role::Progress, "").style(fixed_size_style(100.0, 20.0));
         let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(default_node));
         let (_, default_scene) = build_scene(&tree);
-        let default_fill = default_scene
+        let working = default_scene
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                SceneCommand::Text(text) if text.text == "working" => Some(text),
+                _ => None,
+            })
+            .expect("indeterminate value label");
+        assert_eq!(working.style.text_transform, TextTransform::Uppercase);
+        let options = SceneOptions {
+            animation_time: 0.65,
+            ..SceneOptions::default()
+        };
+        let (_, moving_scene) = build_scene_with_options(&tree, &options);
+        let moving_fill = moving_scene
             .commands
             .iter()
             .find_map(|cmd| match cmd {
                 SceneCommand::Rect(rect_cmd)
                     if rect_cmd.fill.is_some()
-                        && (rect_cmd.rect.x - rect.x).abs() < 1e-3
+                        && rect_cmd.rect.y > rect.y + rect.height / 2.0
                         && rect_cmd.rect.width > 1.0
-                        && rect_cmd.rect.width < rect.width - 1.0 =>
+                        && rect_cmd.rect.width <= rect.width * 0.35 + 0.01 =>
                 {
                     Some(rect_cmd.rect)
                 }
                 _ => None,
             })
-            .expect("default progress fill");
-        assert!((default_fill.width - 35.0).abs() < 1e-3);
+            .expect("moving indeterminate fill");
+        assert!(moving_fill.x > rect.x);
+        assert!(moving_fill.right() <= rect.right() + 0.01);
+
+        let circular = Node::new("ring", Role::Progress, "Storage used")
+            .description("circular")
+            .value("50")
+            .style(fixed_size_style(160.0, 80.0));
+        let tree = SemanticTree::new(Node::new("root", Role::Window, "App").child(circular));
+        let (layout, scene) = build_scene(&tree);
+        let ring_rect = layout.boxes["ring"].rect;
+        assert!(texts(&scene).contains(&"50%".to_string()));
+        assert!(texts(&scene).contains(&"Storage used".to_string()));
+        let ring_fills = scene
+            .commands
+            .iter()
+            .filter(|cmd| {
+                matches!(cmd, SceneCommand::Rect(rect_cmd) if rect_cmd.fill.is_some()
+                    && rect_cmd.rect.center().y < ring_rect.bottom() - 10.0
+                    && rect_cmd.rect.width <= 8.0)
+            })
+            .count();
+        assert!(ring_fills >= 24, "ring segments: {ring_fills}");
     }
 
     #[test]
@@ -6564,6 +6938,72 @@ mod tests {
     }
 
     #[test]
+    fn card_title_flows_above_children_and_combobox_keeps_label_external() {
+        let card = Node::new("card", Role::Card, "Card title")
+            .child(Node::new("body", Role::Text, "Card body").style(fixed_size_style(120.0, 20.0)));
+        let combo = Node::new("combo", Role::Combobox, "Plan").description("Choose a plan");
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App")
+                .child(card)
+                .child(combo),
+        );
+        let (layout, scene) = build_scene_with_scene_options(&tree);
+        let card_rect = layout.boxes["card"].rect;
+        let body = layout.boxes["body"].rect;
+        let title = scene
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                SceneCommand::Text(text) if text.text == "Card title" => Some(text),
+                _ => None,
+            })
+            .expect("card title");
+        assert!(title.rect.y >= card_rect.y + 24.0);
+        assert!(
+            body.y >= title.rect.bottom() + 12.0,
+            "body flows below title: {body:?} vs {title:?}"
+        );
+        let all = texts(&scene);
+        assert!(all.contains(&"Plan".to_string()), "{all:?}");
+        assert!(all.contains(&"Choose a plan".to_string()));
+        assert!(
+            !all.contains(&"Plan".to_string())
+                || !layout.boxes["combo"].rect.contains(title.rect.center()),
+            "sanity"
+        );
+        let combo_rect = layout.boxes["combo"].rect;
+        assert!(
+            !scene.commands.iter().any(|command| matches!(
+                command,
+                SceneCommand::Text(text) if text.text == "Plan" && combo_rect.contains(text.rect.center())
+            )),
+            "empty combobox value must not paint its label inside the control"
+        );
+    }
+
+    #[test]
+    fn unselected_tab_panel_is_hidden() {
+        let hidden = Node::new("hidden", Role::TabPanel, "Hidden").child(Node::new(
+            "hidden-body",
+            Role::Text,
+            "Hidden body",
+        ));
+        let shown = Node::new("shown", Role::TabPanel, "Shown")
+            .selected(true)
+            .child(Node::new("shown-body", Role::Text, "Shown body"));
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App")
+                .child(hidden)
+                .child(shown),
+        );
+        let (layout, scene) = build_scene_with_scene_options(&tree);
+        let all = texts(&scene);
+        assert!(!all.contains(&"Hidden body".to_string()), "{all:?}");
+        assert!(all.contains(&"Shown body".to_string()));
+        assert!(!layout.boxes.contains_key("hidden") || layout.boxes["hidden"].rect.is_empty());
+    }
+
+    #[test]
     fn combobox_renders_chevron_and_shrinks_text_rect() {
         let node = Node::new("combo", Role::Combobox, "Choose one")
             .value("Option")
@@ -6584,9 +7024,9 @@ mod tests {
                 _ => None,
             })
             .expect("combobox chevron image");
-        assert!((chevron.rect.width - 16.0).abs() < 1e-3);
-        assert!((chevron.rect.height - 16.0).abs() < 1e-3);
-        assert!((chevron.rect.right() - (rect.right() - 10.0)).abs() < 1e-3);
+        assert!((chevron.rect.width - 20.0).abs() < 1e-3);
+        assert!((chevron.rect.height - 20.0).abs() < 1e-3);
+        assert!((chevron.rect.right() - (rect.right() - 12.0)).abs() < 1e-3);
         let text = scene
             .commands
             .iter()
@@ -6629,7 +7069,7 @@ mod tests {
         assert!((indicator.x - tab_rect.x).abs() < 1e-3);
 
         // Default TabList tabs use the same underline indicator as the HTML
-        // shadcn baseline.
+        // Trel Zinc baseline.
         let default_tabs = Node::new("tabs", Role::TabList, "").child(
             Node::new("tab", Role::Tab, "Overview")
                 .with_state(NodeState {
@@ -7958,6 +8398,7 @@ mod tests {
             animation_time: 0.0,
             overlay_offsets: Default::default(),
             focus_visible: true,
+            calendar_focus: Default::default(),
         };
         let (layout, scene) = build_scene_with_options(&tree, &options);
         let rect = layout.boxes["img"].rect;
@@ -8458,5 +8899,63 @@ mod tests {
                 if text.text == "Paragraph"
                     && text.clip.is_some_and(|clip| clip.y >= rect.y - 0.5 && clip.bottom() <= rect.bottom() + 0.5)
         )));
+    }
+
+    #[test]
+    fn calendar_and_rating_draw_roving_focus_rings() {
+        let state = trel_core::NodeState {
+            focused: true,
+            ..trel_core::NodeState::default()
+        };
+        let calendar = Node::new("cal", Role::Calendar, "Calendar")
+            .value("2027-01-15")
+            .action(Action::SetValue)
+            .with_state(state.clone());
+        let rating = Node::new("rating", Role::Rating, "Rating")
+            .description("max=5")
+            .value("4")
+            .action(Action::SetValue)
+            .with_state(state);
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App")
+                .child(calendar)
+                .child(rating),
+        );
+        let mut options = SceneOptions::default();
+        options.calendar_focus.insert("cal".into(), (2027, 1, 20));
+        let (layout, scene) = build_scene_with_options(&tree, &options);
+        let cal_rect = layout.boxes["cal"].rect;
+        let cal_node = tree.find("cal").expect("cal");
+        let cal_layout = crate::geometry::calendar_layout(cal_node, cal_rect);
+        let day20 = cal_layout
+            .days
+            .iter()
+            .find(|day| day.day == 20)
+            .expect("day 20")
+            .rect;
+        let rating_node = tree.find("rating").expect("rating");
+        let star4 = crate::geometry::rating_layout(rating_node, layout.boxes["rating"].rect)[3];
+        let has_ring = |target: Rect| {
+            let outer = target.inset(-4.0);
+            let inner = target.inset(-2.0);
+            let mut outer_found = false;
+            let mut inner_found = false;
+            for command in &scene.commands {
+                if let SceneCommand::Rect(rect) = command {
+                    if rect
+                        .border
+                        .as_ref()
+                        .is_some_and(|border| border.width == 2.0)
+                        && rect.fill.is_none()
+                    {
+                        outer_found |= rect.rect == outer;
+                        inner_found |= rect.rect == inner;
+                    }
+                }
+            }
+            outer_found && inner_found
+        };
+        assert!(has_ring(day20), "calendar focused day ring");
+        assert!(has_ring(star4), "rating focused star ring");
     }
 }

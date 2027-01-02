@@ -1,5 +1,5 @@
 //! Compiled reference for the recommended hand-written host-owned SQLite
-//! pattern in `docs/HANDWRITTEN_APP.md` section 6.1: the app owns domain tables in
+//! pattern: the app owns domain tables in
 //! a `rusqlite::Connection` (explicit schema, foreign key, index), loads rows
 //! into `App` state at launch, and the host persists `session.app()` in a SQL
 //! transaction after each successful commit.

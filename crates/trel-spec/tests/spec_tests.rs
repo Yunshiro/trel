@@ -355,7 +355,7 @@ fn temp_project(tag: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn example_app_theme_file_loads_and_aligns_with_shadcn_zinc() {
+fn example_app_theme_file_loads_and_aligns_with_zinc() {
     let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tasks");
     let app_path = project.join("app.toml");
     let spec = trel_spec::load(&app_path).expect("example app must load with its theme");
@@ -366,12 +366,12 @@ fn example_app_theme_file_loads_and_aligns_with_shadcn_zinc() {
         .expect("example declares app.theme");
     assert_eq!(theme_path, "design/tokens.toml");
     let theme = trel_spec::load_theme_file(&project, theme_path).unwrap();
-    assert_eq!(theme, trel_theme::Theme::shadcn_zinc());
+    assert_eq!(theme, trel_theme::Theme::zinc());
 }
 
 #[test]
 fn builtin_theme_names_are_accepted_for_app_theme() {
-    for name in ["shadcn-zinc", "geist-light", "geist-dark", "light", "dark"] {
+    for name in ["zinc", "geist-light", "geist-dark", "light", "dark"] {
         let theme_spec = tasks_spec().replace(
             "theme   = \"design/tokens.toml\"",
             &format!("theme   = \"{name}\""),

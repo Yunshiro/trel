@@ -27,7 +27,7 @@ struct RenderStyleContext {
 
 thread_local! {
     static STYLE_CONTEXT: RefCell<Option<RenderStyleContext>> = const { RefCell::new(None) };
-    static DEFAULT_THEME: Theme = Theme::shadcn_zinc();
+    static DEFAULT_THEME: Theme = Theme::zinc();
 }
 
 /// Restores the previous render style context on drop.
@@ -243,7 +243,7 @@ pub(crate) fn compiled_style_to_css(style: &CompiledStyle) -> String {
                     .join(", ");
                 if !stops.is_empty() {
                     // Core/Trel angle semantics: 0deg = left-to-right, 90deg =
-                    // top-to-bottom. CSS/GPUI angles use 0deg = toward top and
+                    // top-to-bottom. CSS angles use 0deg = toward top and
                     // increase clockwise, so shift by +90 and normalize to [0, 360).
                     let angle = if angle.is_finite() { *angle } else { 0.0 };
                     let css_angle = (angle + 90.0).rem_euclid(360.0);

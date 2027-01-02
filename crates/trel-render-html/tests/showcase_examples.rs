@@ -28,8 +28,11 @@ fn showcase_pages_validate_and_render_expected_sections() {
         );
         assert!(
             html.contains("--bg-canvas: #FFFFFF;"),
-            "`{stem}` missing shadcn tokens"
+            "`{stem}` missing Trel Zinc tokens"
         );
-        assert!(html.contains("shadcn/ui"), "`{stem}` missing shadcn footer");
+        assert!(
+            html.contains("Trel Zinc"),
+            "`{stem}` missing Trel Zinc footer"
+        );
     }
 }

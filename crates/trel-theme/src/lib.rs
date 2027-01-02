@@ -29,11 +29,11 @@ use std::fmt;
 use std::path::Path;
 
 pub use style::{
-    role_default_style, shadcn_component_role, size_style, validate_node_style, validate_style,
+    component_role, role_default_style, size_style, validate_node_style, validate_style,
     validate_tree_style, variant_style, CompiledBackground, CompiledBorder, CompiledFontSize,
     CompiledGradientStop, CompiledRadius, CompiledStyle, CompiledTextStyle, ResolvedColor,
     ResolvedDimension, ResolvedShadow, StyleCache, StyleCacheKey, StyleResolver, ThemeScheme,
-    SHADCN_COMPONENTS,
+    COMPONENT_CATALOG,
 };
 
 /// Human-readable name of the active design language.
@@ -84,13 +84,13 @@ pub const MOTION_SPRING_STIFFNESS: &str = "240";
 pub const MOTION_SPRING_DAMPING: &str = "28";
 pub const EASE: &str = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 
-/// Built-in shadcn/ui Zinc theme (light + paired dark overrides).
+/// Built-in Trel Zinc theme (light + paired dark overrides).
 ///
-/// Visual baseline: shadcn/ui New York + Zinc palette, `--radius: 0.625rem`
+/// Visual baseline: Trel Zinc palette, `--radius: 0.625rem`
 /// (`10px`), border/input/ring semantics, primary/destructive accents, chart and
-/// sidebar tokens. Colors use equivalent hex values so CSS and GPUI resolve the
+/// sidebar tokens. Colors use equivalent hex values so CSS and native renderers resolve the
 /// exact same RGBA without an extra color-function parser.
-pub const SHADCN_ZINC_TOML: &str = r##"
+pub const ZINC_TOML: &str = r##"
 extends = "light"
 
 [color]
@@ -1500,7 +1500,7 @@ const TOKEN_SPECS: &[TokenSpec] = &[
         "1.6",
         "1.6",
     ),
-    // ---- Shadcn radius scale ------------------------------------------------------------
+    // ---- Zinc radius scale ------------------------------------------------------------
     optional(
         "radius",
         "base",
@@ -2239,33 +2239,33 @@ impl Theme {
 
     /// Selects a built-in theme by name. Unknown names return `None`.
     ///
-    /// Supported names: `light`, `geist-light`, `dark`, `geist-dark`, `shadcn-zinc`.
+    /// Supported names: `light`, `geist-light`, `dark`, `geist-dark`, `zinc`.
     pub fn builtin(name: &str) -> Option<Self> {
         match name {
             "light" | "geist-light" => Some(Self::light()),
             "dark" | "geist-dark" => Some(Self::dark()),
-            "shadcn-zinc" | "shadcn" => Some(Self::shadcn_zinc()),
+            "zinc" => Some(Self::zinc()),
             _ => None,
         }
     }
 
-    /// The built-in shadcn/ui Zinc theme (light values plus paired dark overrides).
-    pub fn shadcn_zinc() -> Self {
-        Self::from_toml(SHADCN_ZINC_TOML).expect("built-in shadcn-zinc theme TOML must be valid")
+    /// The built-in Trel Zinc theme (light values plus paired dark overrides).
+    pub fn zinc() -> Self {
+        Self::from_toml(ZINC_TOML).expect("built-in zinc theme TOML must be valid")
     }
 
-    /// The default UI theme: shadcn/ui New York + Zinc.
+    /// The default UI theme: Trel Zinc.
     ///
     /// This is the theme new Trel applications and previews should use. It is
-    /// equivalent to [`Theme::shadcn_zinc`] and keeps the legacy [`Theme::light`]
+    /// equivalent to [`Theme::zinc`] and keeps the legacy [`Theme::light`]
     /// and [`Theme::dark`] Geist APIs available separately.
-    pub fn shadcn_default() -> Self {
-        Self::shadcn_zinc()
+    pub fn zinc_default() -> Self {
+        Self::zinc()
     }
 
-    /// Alias for [`Theme::shadcn_default`], the preferred default UI theme.
+    /// Alias for [`Theme::zinc_default`], the preferred default UI theme.
     pub fn default_ui() -> Self {
-        Self::shadcn_zinc()
+        Self::zinc()
     }
 
     /// Resolves a token reference by semantic name (`surface.raised`), legacy flat
@@ -3354,10 +3354,10 @@ mod tests {
     }
 
     #[test]
-    fn examples_tokens_align_with_builtin_shadcn_zinc() {
+    fn examples_tokens_align_with_builtin_zinc() {
         let theme = Theme::from_toml(EXAMPLE_TOKENS).expect("example tokens.toml must load");
-        assert_eq!(theme, Theme::shadcn_zinc());
-        assert_eq!(theme.css_variables(), Theme::shadcn_zinc().css_variables());
+        assert_eq!(theme, Theme::zinc());
+        assert_eq!(theme.css_variables(), Theme::zinc().css_variables());
     }
 
     #[test]
@@ -3973,8 +3973,8 @@ broken = "mix(no.such.token, surface.canvas, 50%)"
     }
 
     #[test]
-    fn builtin_shadcn_theme_resolves_named_tokens_and_css() {
-        let theme = Theme::builtin("shadcn-zinc").expect("builtin shadcn theme");
+    fn builtin_zinc_theme_resolves_named_tokens_and_css() {
+        let theme = Theme::builtin("zinc").expect("builtin Trel Zinc theme");
         assert_eq!(theme.get("--surface-canvas"), Some("#FFFFFF"));
         assert_eq!(theme.get_dark("--surface-canvas"), Some("#09090B"));
         assert_eq!(theme.get("--radius-base"), Some("10px"));
@@ -4001,6 +4001,6 @@ broken = "mix(no.such.token, surface.canvas, 50%)"
         );
         assert!(theme.css_variables().contains("--elevation-2:"));
         assert!(theme.css_variables_dark().contains("--elevation-2:"));
-        assert_eq!(Theme::builtin("shadcn").unwrap(), theme);
+        assert_eq!(Theme::builtin("zinc").unwrap(), theme);
     }
 }

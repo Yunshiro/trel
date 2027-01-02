@@ -150,7 +150,7 @@ pub struct ImeCaretBounds {
     pub line_height: i32,
 }
 
-/// Converts logical-pixel caret bounds (for example from GPUI
+/// Converts logical-pixel caret bounds (for example from a native host
 /// `bounds_for_range`) into IMM32 client coordinates using the window scale
 /// factor. All inputs must be finite and `scale_factor` must be positive.
 pub fn ime_caret_bounds(
@@ -200,7 +200,7 @@ pub fn ime_caret_bounds(
     })
 }
 
-/// Adapter from logical caret bounds (GPUI `bounds_for_range`) to the IMM32
+/// Adapter from logical caret bounds to the IMM32
 /// composition/candidate window position. Validates and converts the bounds
 /// with [`ime_caret_bounds`], then calls [`set_ime_caret_position`].
 pub fn set_ime_caret_from_bounds(
@@ -816,7 +816,7 @@ pub enum ImeSessionEvent {
 }
 
 /// Portable IME composition session (preedit, cursor in UTF-16 units and
-/// committed results) independent of GPUI or IMM32.
+/// committed results) independent of the UI toolkit or IMM32.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImeSession {
     active: bool,

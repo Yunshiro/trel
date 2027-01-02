@@ -286,7 +286,7 @@ fn build_node(
 /// Builds a standalone AccessKit node (no children) for one semantic node.
 ///
 /// Used by platform backends that compose the final tree themselves (for
-/// example GPUI's synthetic a11y children on macOS/Windows).
+/// example synthetic a11y children on macOS/Windows).
 pub fn semantic_node_to_accesskit(
     source: &Node,
     bounds: Option<(f32, f32, f32, f32)>,
@@ -301,7 +301,7 @@ pub fn map_semantic_tree(tree: &SemanticTree) -> AccessibilityTree {
 
 /// Maps a semantic tree to an AccessKit update, querying optional node bounds
 /// `(x0, y0, x1, y1)` in physical pixels by semantic node id. Callers holding
-/// logical (CSS/GPUI) coordinates must scale them by the window scale factor
+/// logical (CSS) coordinates must scale them by the window scale factor
 /// before passing them here.
 pub fn map_semantic_tree_with_bounds<F>(tree: &SemanticTree, bounds: F) -> AccessibilityTree
 where

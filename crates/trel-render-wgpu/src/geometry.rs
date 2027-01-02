@@ -360,6 +360,99 @@ pub fn rating_active(value: f32, index_one_based: usize) -> bool {
     value >= index_one_based as f32
 }
 
+const CAROUSEL_BUTTON_SIZE: f32 = 28.0;
+const CAROUSEL_BUTTON_INSET: f32 = 8.0;
+const CAROUSEL_DOT_SIZE: f32 = 6.0;
+const CAROUSEL_DOT_GAP: f32 = 6.0;
+
+/// Child-button geometry for a Carousel (previous/next nav and slide dots).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarouselControls {
+    pub prev: Option<Rect>,
+    pub next: Option<Rect>,
+    pub dots: Vec<Rect>,
+    pub active: usize,
+}
+
+pub fn carousel_layout(node: &Node, rect: Rect) -> CarouselControls {
+    let count = node.children.len();
+    let active = {
+        let raw = node.value.as_deref().unwrap_or("").trim();
+        raw.parse::<i32>()
+            .ok()
+            .unwrap_or(0)
+            .clamp(0, count.saturating_sub(1) as i32) as usize
+    };
+    if count <= 1 {
+        return CarouselControls {
+            prev: None,
+            next: None,
+            dots: Vec::new(),
+            active,
+        };
+    }
+    let button = CAROUSEL_BUTTON_SIZE
+        .min((rect.height - 8.0).max(0.0))
+        .min((rect.width / 3.0).max(0.0))
+        .clamp(12.0, 28.0);
+    let cy = rect.center().y - button / 2.0;
+    let left = Rect::new(rect.x + CAROUSEL_BUTTON_INSET, cy, button, button);
+    let right = Rect::new(
+        rect.right() - CAROUSEL_BUTTON_INSET - button,
+        cy,
+        button,
+        button,
+    );
+    let valid = |r: Rect| r.width >= 12.0 && r.x >= rect.x && r.right() <= rect.right();
+    let prev = valid(left).then_some(left);
+    let next = valid(right).then_some(right);
+    let total = count as f32 * CAROUSEL_DOT_SIZE + (count as f32 - 1.0) * CAROUSEL_DOT_GAP;
+    let start_x = rect.center().x - total / 2.0;
+    let y = rect.bottom() - 14.0;
+    let dots = if y >= rect.y && y + CAROUSEL_DOT_SIZE <= rect.bottom() {
+        (0..count)
+            .map(|index| {
+                Rect::new(
+                    start_x + index as f32 * (CAROUSEL_DOT_SIZE + CAROUSEL_DOT_GAP),
+                    y,
+                    CAROUSEL_DOT_SIZE,
+                    CAROUSEL_DOT_SIZE,
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    CarouselControls {
+        prev,
+        next,
+        dots,
+        active,
+    }
+}
+
+/// Slide index (0-based) targeted by a Carousel pointer click.
+pub fn carousel_hit(node: &Node, rect: Rect, point: Point) -> Option<usize> {
+    let count = node.children.len();
+    if count <= 1 {
+        return None;
+    }
+    let controls = carousel_layout(node, rect);
+    if controls.prev.is_some_and(|prev| prev.contains(point)) {
+        return Some((controls.active + count - 1) % count);
+    }
+    if controls.next.is_some_and(|next| next.contains(point)) {
+        return Some((controls.active + 1) % count);
+    }
+    // Dots are tiny; accept a padded 12px hit target around each dot.
+    for (index, dot) in controls.dots.iter().enumerate() {
+        if dot.inset(-4.0).contains(point) {
+            return Some(index);
+        }
+    }
+    None
+}
+
 /// Placeholder to keep the `Role` import used for future callers.
 pub fn is_synthesized_control(role: Role) -> bool {
     matches!(
@@ -422,7 +515,7 @@ pub struct TagInputGeometry {
 pub const TAG_CHIP_HEIGHT: f32 = 24.0;
 pub const TAG_CHIP_RADIUS: f32 = 999.0;
 pub const TAG_FIELD_HEIGHT: f32 = 36.0;
-pub const TAG_FIELD_MIN_WIDTH: f32 = 120.0;
+pub const TAG_FIELD_MIN_WIDTH: f32 = 96.0;
 
 /// Splits a tag-input value into committed chips and the pending input text.
 /// When focused, the last comma-delimited segment is the editable input text.
@@ -453,8 +546,18 @@ pub fn tag_value_parts(value: &str, focused: bool) -> (Vec<String>, String) {
 }
 
 fn tag_text_width(tag: &str) -> f32 {
+    // Approximate Geist 11.5px advances closely enough for pill sizing; wide
+    // glyphs (`m`, `w`) must not be truncated inside a chip.
     tag.chars()
-        .map(|ch| if ch.is_ascii() { 6.4 } else { 11.5 })
+        .map(|ch| match ch {
+            'i' | 'l' | 'I' | 'j' | '.' | ',' | '\'' | '!' | '|' | ':' | ';' => 2.8,
+            'f' | 't' | 'r' | '(' | ')' | '-' | '/' => 4.2,
+            'm' | 'w' | 'M' | 'W' => 10.0,
+            ' ' => 3.0,
+            ch if ch.is_ascii_uppercase() => 7.6,
+            ch if ch.is_ascii() => 6.6,
+            _ => 11.5,
+        })
         .sum()
 }
 
@@ -595,5 +698,36 @@ pub fn tag_input_geometry(
         chips,
         field: Rect::new(field_x, field_y, field_width, TAG_FIELD_HEIGHT),
         pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_tag_chips_keep_room_for_their_label() {
+        let geometry = tag_input_geometry(
+            "alpha, beta, gamma",
+            false,
+            true,
+            Rect::new(0.0, 0.0, 337.0, 36.0),
+        );
+        let gamma = geometry
+            .chips
+            .iter()
+            .find(|chip| chip.tag == "gamma")
+            .expect("gamma chip");
+        assert!(
+            gamma.label.width >= 39.3,
+            "label width {}",
+            gamma.label.width
+        );
+        assert_eq!(geometry.chips.len(), 3);
+        assert!(
+            geometry.field.width >= 110.0 && geometry.field.right() <= 337.5,
+            "field {:?}",
+            geometry.field
+        );
     }
 }

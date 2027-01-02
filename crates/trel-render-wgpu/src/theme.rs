@@ -49,26 +49,105 @@ pub struct WgpuTheme {
     pub warnings: Vec<String>,
 }
 
+/// Component description flags that select a named size when no explicit
+/// `Node::size` is present (matching the HTML renderer).
+fn described_size(node: &Node) -> Option<&'static str> {
+    let props = node.compile_props();
+    match node.role {
+        trel_core::Role::Button if props.has_flag("small") => Some("sm"),
+        trel_core::Role::IconButton
+        | trel_core::Role::Avatar
+        | trel_core::Role::Spinner
+        | trel_core::Role::Icon => {
+            if props.has_flag("sm") {
+                Some("sm")
+            } else if props.has_flag("lg") {
+                Some("lg")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_css_length(raw: &str) -> Option<trel_theme::ResolvedDimension> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(percent) = raw.strip_suffix('%') {
+        return percent
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(|value| trel_theme::ResolvedDimension::Percent(value.clamp(0.0, 100.0)));
+    }
+    let px = raw
+        .strip_suffix("px")
+        .unwrap_or(raw)
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite() && *value >= 0.0)?;
+    Some(trel_theme::ResolvedDimension::Px(px))
+}
+
+fn apply_skeleton_shape(node: &Node, compiled: &mut CompiledStyle) {
+    let props = node.compile_props();
+    let explicit = node.style.as_ref();
+    let (width, height, radius) = if props.has_flag("circle") {
+        (
+            Some(trel_theme::ResolvedDimension::Px(36.0)),
+            Some(trel_theme::ResolvedDimension::Px(36.0)),
+            999.0,
+        )
+    } else if props.has_flag("title") {
+        (None, Some(trel_theme::ResolvedDimension::Px(18.0)), 6.0)
+    } else if props.has_flag("pill") {
+        (None, Some(trel_theme::ResolvedDimension::Px(26.0)), 999.0)
+    } else if props.has_flag("block") {
+        (None, Some(trel_theme::ResolvedDimension::Px(64.0)), 8.0)
+    } else {
+        (None, Some(trel_theme::ResolvedDimension::Px(10.0)), 6.0)
+    };
+    if explicit.is_none_or(|style| style.height.is_none()) {
+        compiled.height = height;
+    }
+    if explicit.is_none_or(|style| style.width.is_none()) {
+        if let Some(width) = width {
+            compiled.width = Some(width);
+        }
+        if let Some(value) = node.value.as_deref().and_then(parse_css_length) {
+            compiled.width = Some(value);
+        }
+    }
+    if explicit.is_none_or(|style| style.radius.is_none()) {
+        compiled.radius = Some(trel_theme::CompiledRadius::uniform(radius));
+    }
+}
+
 impl WgpuTheme {
     pub fn new(theme: &Theme, scheme: ColorScheme) -> Self {
         Self {
             scheme,
             source: theme.clone(),
-            fallback: Theme::shadcn_zinc(),
+            fallback: Theme::zinc(),
             warnings: Vec::new(),
         }
     }
 
     pub fn light() -> Self {
-        Self::new(&Theme::shadcn_zinc(), ColorScheme::Light)
+        Self::new(&Theme::zinc(), ColorScheme::Light)
     }
 
     pub fn dark() -> Self {
-        Self::new(&Theme::shadcn_zinc(), ColorScheme::Dark)
+        Self::new(&Theme::zinc(), ColorScheme::Dark)
     }
 
     pub fn from_scheme(scheme: ColorScheme) -> Self {
-        Self::new(&Theme::shadcn_zinc(), scheme)
+        Self::new(&Theme::zinc(), scheme)
     }
 
     pub fn style_resolver(&self) -> StyleResolver<'_> {
@@ -82,6 +161,16 @@ impl WgpuTheme {
     }
 
     pub fn resolve_style(&self, node: &Node) -> CompiledStyle {
+        let explicit_size = node
+            .size
+            .as_deref()
+            .map(str::trim)
+            .filter(|size| !size.is_empty());
+        let described_size = explicit_size
+            .is_none()
+            .then(|| described_size(node))
+            .flatten();
+        let size = explicit_size.or(described_size);
         if node.role == trel_core::Role::Button
             && node
                 .variant
@@ -97,12 +186,22 @@ impl WgpuTheme {
             return self.style_resolver().resolve(
                 node.role,
                 Some(effective),
-                node.size.as_deref(),
+                size,
                 &node.state,
                 node.style.as_ref(),
             );
         }
-        self.style_resolver().resolve_node(node)
+        let mut compiled = self.style_resolver().resolve(
+            node.role,
+            node.variant.as_deref(),
+            size,
+            &node.state,
+            node.style.as_ref(),
+        );
+        if node.role == trel_core::Role::Skeleton && node.size.is_none() {
+            apply_skeleton_shape(node, &mut compiled);
+        }
+        compiled
     }
 
     fn is_dark_scheme(&self) -> bool {
@@ -111,7 +210,7 @@ impl WgpuTheme {
 
     /// Resolves a semantic token (`surface.canvas`) or CSS variable
     /// (`--surface-canvas`) against the active theme, falling back to the
-    /// built-in shadcn Zinc token set.
+    /// built-in Trel Zinc token set.
     pub fn raw_token(&self, name: &str) -> Option<&str> {
         if let Some(value) = self.lookup_token(&self.source, name) {
             return Some(value);

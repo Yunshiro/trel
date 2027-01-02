@@ -5,12 +5,12 @@ set -eu
 # examples/tasks contains generated code that must match `trel gen` byte-for-byte,
 # so rustfmt is checked on the library/CLI crates only (same as CI).
 cargo fmt \
-  -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-render-wgpu \
+  -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-wgpu \
   -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite \
   -p trel-runtime -p trel-test -p trel-proto \
   -p trel-macros -p trel-cli -p trel-platform-windows \
   -p trel-platform-macos -p trel-platform-linux \
-  -p trel-contract-tests -p trel-bench -- --check
+  -p trel-contract-tests -p trel-bench -p dashboard-app -p erp-app -- --check
 
 cargo clippy --workspace --all-targets --locked -- -D warnings
 # --all-targets also builds integration tests and examples, including the

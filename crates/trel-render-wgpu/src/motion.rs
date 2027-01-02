@@ -117,6 +117,10 @@ pub fn overlay_entrance_spec(role: Role) -> Option<OverlayEntranceSpec> {
             duration: 0.18,
             slide: 12.0,
         }),
+        Role::Tooltip => Some(OverlayEntranceSpec {
+            duration: 0.15,
+            slide: 2.0,
+        }),
         _ => None,
     }
 }
@@ -905,7 +909,9 @@ mod tests {
         assert_eq!(toast.slide, 12.0);
         assert!(overlay_entrance_spec(Role::Drawer).is_none());
         assert!(overlay_entrance_spec(Role::PopupMenu).is_none());
-        assert!(overlay_entrance_spec(Role::Tooltip).is_none());
+        let tooltip = overlay_entrance_spec(Role::Tooltip).unwrap();
+        assert_eq!(tooltip.duration, 0.15);
+        assert_eq!(tooltip.slide, 2.0);
 
         let mut motion = MotionController::new();
         motion.sync_targets(None, None, None, &ids(&["root"]), &[], false);

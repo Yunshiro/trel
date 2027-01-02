@@ -6,7 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Geist Light design tokens and CSS variables for Trel."
+description = "Design tokens, theme parsing and CSS variables for Trel (Trel Zinc default, Geist compatibility)."
 keywords = ["ui", "theme", "design-tokens", "css"]
 categories = ["gui"]
 

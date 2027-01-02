@@ -1,5 +1,5 @@
 //! `trel-render-html`: a self-contained HTML/CSS preview renderer for the semantic tree,
-//! styled with the built-in shadcn/ui Zinc design tokens from `trel-theme`.
+//! styled with the built-in Trel Zinc design tokens from `trel-theme`.
 //!
 //! This is the visual preview layer of the MVP: the same semantic tree that agents observe
 //! and tests assert on is rendered into a static, interactive (hover/focus/active) page.
@@ -16,10 +16,10 @@ pub mod highlight;
 mod icons;
 mod js;
 pub mod markdown;
-mod shadcn_css;
 pub mod showcase;
 mod style;
 mod util;
+mod zinc_css;
 
 #[cfg(test)]
 mod tests;
@@ -27,7 +27,7 @@ mod tests;
 use components::*;
 use css::{BASE_CSS, MARKDOWN_CSS};
 use js::INTERACTIVE_JS;
-use shadcn_css::SHADCN_CSS;
+use zinc_css::ZINC_CSS;
 
 /// Page-level copy for the preview shell. Defaults are generic; callers may override.
 #[derive(Clone, Debug)]
@@ -47,7 +47,7 @@ pub struct RenderOptions {
     /// `None`/`"light"` is the default light mode.
     pub theme: Option<String>,
     /// Parsed custom token set (for example loaded from `app.theme`). When `None` the
-    /// built-in shadcn/ui Zinc tokens are used; `body.trel--dark` (or the auto media
+    /// built-in Trel Zinc tokens are used; `body.trel--dark` (or the auto media
     /// query) uses this theme's dark tokens, which default to the built-in dark set.
     pub theme_tokens: Option<trel_theme::Theme>,
     /// Extra CSS appended after the base stylesheet, for callers that need to override
@@ -78,9 +78,9 @@ impl Default for RenderOptions {
     fn default() -> Self {
         Self {
             status: "Live preview".into(),
-            subtitle: "Every control on this page is rendered from the same semantic tree that agents observe and tests assert on, with the shadcn/ui baseline. Hover, focus and click through the states below.".into(),
+            subtitle: "Every control on this page is rendered from the same semantic tree that agents observe and tests assert on, with the Trel Zinc baseline. Hover, focus and click through the states below.".into(),
             footer_left: "Trel · semantic tree → HTML preview".into(),
-            footer_right: "shadcn/ui Zinc · deterministic snapshot".into(),
+            footer_right: "Trel Zinc · deterministic snapshot".into(),
             interactive: false,
             preview_token: None,
             theme: None,
@@ -238,7 +238,7 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
     let theme = options
         .theme_tokens
         .clone()
-        .unwrap_or_else(trel_theme::Theme::shadcn_zinc);
+        .unwrap_or_else(trel_theme::Theme::zinc);
     let dark_theme = matches!(options.theme.as_deref(), Some("dark"));
     let auto_theme = matches!(options.theme.as_deref(), Some("auto"));
     let scheme = if dark_theme {
@@ -382,7 +382,7 @@ fn render_document_unchecked(tree: &SemanticTree, options: &RenderOptions) -> St
     }
     html.push_str(BASE_CSS);
     html.push_str(MARKDOWN_CSS);
-    html.push_str(SHADCN_CSS);
+    html.push_str(ZINC_CSS);
     let state_light = crate::style::state_rules_css(tree, &theme, trel_theme::ThemeScheme::Light);
     if auto_theme {
         let state_dark = crate::style::state_rules_css(tree, &theme, trel_theme::ThemeScheme::Dark);

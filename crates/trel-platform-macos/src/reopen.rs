@@ -1,19 +1,18 @@
 //! Dock reopen (`applicationShouldHandleReopen:hasVisibleWindows:`) bridge.
 //!
-//! GPUI 0.3 installs its own `NSApplicationDelegate` subclass
-//! (`GPUIApplicationDelegate`) and exposes reassign callbacks through
-//! `App::on_reopen`. Replacing that delegate from this crate would break
-//! GPUI's menus, lifecycle and activation handling, so [`install_reopen_observer`]
+//! Host apps commonly install their own `NSApplicationDelegate` subclass and
+//! expose reopen callbacks through it. Replacing that delegate from this crate
+//! would break menus, lifecycle and activation handling, so [`install_reopen_observer`]
 //! instead dynamically subclasses whatever delegate is currently installed,
 //! adds an `applicationShouldHandleReopen:hasVisibleWindows:` override that
 //! queues a [`ReopenEvent`] and forwards to the original implementation via
 //! the superclass method IMP. Both this crate's queue and the host delegate
-//! (GPUI's `on_reopen`, for example) continue to work.
+//! continue to work.
 //!
 //! Hosts poll the queue with [`try_recv_reopen_event`] or
 //! [`drain_reopen_events`]. A custom delegate can also call
 //! [`handle_application_reopen`] directly. Installation must run on the main
-//! thread after the application delegate exists (for example inside GPUI's
+//! thread after the application delegate exists (for example inside the app's
 //! launch callback); it is idempotent and [`uninstall_reopen_observer`]
 //! restores the original delegate class.
 //!
@@ -98,8 +97,8 @@ pub fn drain_reopen_events() -> Vec<ReopenEvent> {
 /// Installs the dynamic subclass observer on the current `NSApplication`
 /// delegate, preserving and forwarding to the existing implementation.
 ///
-/// Must be called on the main thread after a delegate is installed (GPUI
-/// installs `GPUIApplicationDelegate` before the launch callback runs).
+/// Must be called on the main thread after a delegate is installed (the host
+/// installs its app delegate before the launch callback runs).
 /// Returns [`crate::ErrorKind::Unavailable`] off the main thread or when no
 /// delegate exists, and [`crate::ErrorKind::Unsupported`] off macOS. Calling
 /// it more than once is a no-op.

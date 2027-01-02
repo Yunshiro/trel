@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "examples/tasks", "examples/tasks-sqlite"]
+members = ["crates/*", "examples/dashboard", "examples/erp", "examples/tasks", "examples/tasks-sqlite"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,8 +25,6 @@ clap = { version = "4", features = ["derive"] }
 syn = { version = "2", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
-gpui = "0.3.0"
-gpui_platform = "0.3.0"
 wgpu = "31.0.1"
 winit = "0.30.13"
 taffy = "0.16.1"
@@ -44,14 +42,6 @@ block2 = { version = "0.6.2", default-features = false }
 accesskit = "0.24"
 accesskit_windows = "0.34"
 unicode-segmentation = "1.14"
-tokio = { version = "1", features = [
-    "rt-multi-thread",
-    "macros",
-    "net",
-    "time",
-    "sync",
-    "io-util",
-] }
 windows = { version = "0.62", default-features = false }
 windows-core = "0.62"
 windows-sys = { version = "0.61", default-features = false }
@@ -66,7 +56,6 @@ trel-runtime = { version = "0.1.0", path = "crates/trel-runtime" }
 trel-test = { version = "0.1.0", path = "crates/trel-test" }
 trel-proto = { version = "0.1.0", path = "crates/trel-proto" }
 trel-macros = { version = "0.1.0", path = "crates/trel-macros" }
-trel-render-gpui = { version = "0.1.0", path = "crates/trel-render-gpui" }
 trel-render-wgpu = { version = "0.1.0", path = "crates/trel-render-wgpu" }
 trel-platform-windows = { version = "0.1.0", path = "crates/trel-platform-windows" }
 trel-platform-macos = { version = "0.1.0", path = "crates/trel-platform-macos" }

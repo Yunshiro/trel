@@ -1,0 +1,16 @@
+[package]
+name = "dashboard-app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "dashboard-app"
+path = "src/main.rs"
+
+[dependencies]
+trel.workspace = true
+trel-render-wgpu.workspace = true
+
+[lints]
+workspace = true

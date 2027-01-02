@@ -8,9 +8,9 @@ Self-hosted native renderer for Trel semantic trees using:
 - `winit` for the window/event/IME shell
 - `accesskit` + `accesskit_winit` for accessibility projection
 
-This crate does **not** depend on GPUI. It implements the M0–M3 **core slice** of
-`docs/NATIVE_WGPU_RENDERER_PLAN.md` (remaining M2–M4 gaps are listed below); HTML
-preview and the existing GPUI renderer remain intact.
+It renders all 94 `Role::ALL` entries with dedicated layouts, role-specific
+scene drawing or explicit safe placeholders; the HTML preview renderer remains
+the visual baseline. Known limits are listed below.
 
 ## Run
 
@@ -98,47 +98,19 @@ modal overlay preview fixtures (`roles_overlay_dialog`,
 previews where the role schema supports them (hovered / selected or checked /
 focused / disabled, capped at three).
 
-## Current status (plan mapping)
+## Current status
 
-This is a working M0–M3 core slice with the 94-role parity closure implemented
-against `Role::ALL` (see `role_matrix.rs` and
-`docs/WGPU_94_ROLE_PARITY_PLAN.md`), still subject to the documented placeholder
-and pixel-parity boundaries below.
+`trel-render-wgpu` provides the native winit/wgpu window and offscreen path for
+Trel semantic trees. `role_matrix` records 49 Core / 12 Overlay / 13 Form / 16
+Data / 4 Placeholder roles, with 90 dedicated role implementations and 4
+explicit safe placeholders (`Map`, `WebView`, `Video`, `Canvas`).
 
-| Plan item | Status |
-|---|---|
-| M0 spike | Done: real wgpu window/offscreen path, Taffy boxes, cosmic-text ASCII/CJK, PNG readback, release benchmark. Parley-vs-cosmic-text comparison spike was not run (cosmic-text chosen for this iteration). |
-| M1 static closure | 94/94 roles covered: `role_matrix` records 49 Core / 12 Overlay / 13 Form / 16 Data / 4 Placeholder with 90 dedicated role implementations and 4 explicit safe placeholders; deterministic role samples pass strict prop and style validation; layout + scene tests run light/dark at 900×700 and 360×700; per-role structural marker table covers all 94 samples; 12 role sheets rendered in light/dark (24 images) as real GPU goldens; HTML contract covers all 94 role sample trees with no diagnostics fallback; primary 3 fixtures + 6 goldens retained. Full HTML computed-box/pixel parity is not claimed. |
-| M2 interaction | Broad coverage: scroll-aware hit-test, pointer/hover/press/click, painted hover/pressed/focus overlays with eased motion, focus/Tab, edits/selection math, IME preedit/commit, wheel propagation, scroll translation + clip, Scrollbar drag/track-click scrolling, Calendar/TreeView/Carousel/picker keyboard interactions, Upload `FileDropped` action routing, CodeViewer/RichText internal scrolling, overlay placement/scrim/z-order with modal focus trap, Escape/outside dismiss and focus restore, renderer-local caret/selection/preedit overlays, clipboard copy/cut/paste, hover/focus tooltip visibility, virtualized layout metrics. Real-device IME/screen-reader QA remains pending. |
-| M3 accessibility/platform | Core done / partial: winit shell, HiDPI conversion, IME enable/cursor area, AccessKit tree/stable ids/action mapping/`accesskit_winit` adapter, draft/focus/scroll/clip bounds, 60fps animation loop only while motion is active. Real screen-reader and per-OS IME QA remain pending. |
-| M4 polish | 94-role visuals closed with dedicated anatomy for controls, overlays, pickers, data/rich content (chart paths, Markdown blocks, code syntax/diff, heatmap, timeline/tree/table, local image decode) and explicit safe placeholders for embedded/media roles. Bundled Geist/Geist Mono, SVG icons, per-corner radii, 4-stop gradients, multi-layer shadows, focus rings, state motion and same-tree 2x HTML comparison remain. Remaining limits are listed below. |
-
-### Review-hardened behavior
-
-The first-round adversarial review findings are addressed in code/tests:
-
-- HiDPI pointer and wheel coordinates convert physical→logical.
-- IME is enabled for editable focus, cursor area follows layout, preedit
-  (including empty cancel) is shown via the effective tree, and focus changes
-  clear composition.
-- Renderer-local hover/pressed/focus state is applied to resolved styles for
-  layout/scene/accessibility; edits and preedit are measured and exposed to
-  layout/a11y; drafts reconverge when the host accepts/rejects/removes values.
-- Scroll-aware hit-testing/caret coordinates, wheel propagation past
-  non-scrolling nodes, List max-height/overflow clipping, offscreen paint
-  culling, inherited/group opacity, and Tooltip-child exclusion are tested.
-- AccessKit actions ignore disabled nodes; tree remap preserves metadata;
-  scrolled/clipped nodes expose translated/clamped physical bounds.
-- Offscreen/text targets validate device limits; surface Outdated/Lost retries
-  reconfigure; winit window instances pass a display handle for GLES/Wayland.
-- Non-macOS golden tests verify real GPU ink without requiring missing platform
-  goldens (macOS requires its checked-in goldens); `TREL_REQUIRE_GPU` turns a
-  missing adapter into a hard failure and CI sets it on all matrix OSes.
-- Role parity tests assert a structural marker for every one of the 94 roles,
-  state-preview scene differences for applicable roles, action/focus/scroll or
-  overlay effects for interactive roles, and focused integration interactions
-  for Scrollbar/Calendar/TreeView/Carousel/pickers/Upload/Pagination/
-  Breadcrumb/Stepper.
+Deterministic role samples pass strict prop/style validation and layout/scene
+tests at 900×700 and 360×700 in light/dark; per-role structural markers and
+interaction coverage run in `role_parity`, `role_interactions` and
+`html_contract`. The 3 primary fixtures (6 goldens) and 12 role sheets (24
+goldens) are verified as real GPU goldens. Full HTML computed-box/pixel parity
+is not claimed; see the known limits below.
 
 ### Deliberate decisions / known limits
 
@@ -165,7 +137,7 @@ The first-round adversarial review findings are addressed in code/tests:
   `Canvas` paints a deterministic demo grid/path; arbitrary host draw callbacks
   are not wired into `SceneBuilder`.
 - **HTML baseline alignment**: core role defaults and scene anatomy follow the
-  shadcn HTML baseline where practical: 15px/600 headings, 13.5px secondary body
+  Trel Zinc HTML baseline where practical: 15px/600 headings, 13.5px secondary body
   text, uppercase mono `Status` with leading mark, label/value + 6px-track
   `Progress`, underline tabs, outlined default `IconButton`, compact badges and
   34px bordered avatars, card titles, two-line `ListItem` descriptions, and
@@ -179,13 +151,13 @@ The first-round adversarial review findings are addressed in code/tests:
   containers paint their HTML titles, borders, radii and spacing. Continuous
   motion covers spinner ring rotation (800ms), skeleton shimmer (1.4s) and
   refresh indicators with live labels.
-  FormField now reserves real flow rows for label/hint/error instead of
+  FormField reserves real flow rows for label/hint/error instead of
   overlaying children; SegmentedButton renders the HTML subtle container and
   30px segment pills; OTP input is a single mono 13px/0.35em field with digit
   filtering and caret navigation; Slider renders its label/output head, filled
   track and thumb; DatePicker/Calendar render the 280px calendar card with
   Monday-start grid, prev/next nav arrows, selected day and footer.
-  Overlay roles now match the HTML flow anatomy: Dialog/ConfirmDialog have
+  Overlay roles match the HTML flow anatomy: Dialog/ConfirmDialog have
   eyebrow/title/body/footer partitioning with right-aligned primary/secondary
   buttons, Drawer has head/body rows and left/right border-shadow variants,
   BottomSheet has title/subtitle/body rows and respects `expanded=false`;
@@ -195,7 +167,7 @@ The first-round adversarial review findings are addressed in code/tests:
   `click to dismiss` hint, and LoadingOverlay is an inline subtle status panel
   with the animated spinner instead of a modal scrim. Default Button follows
   the HTML primary/secondary heuristic (`save`/`create`/`new` primary, others
-  secondary subtle). Form controls now match the HTML `.field`/control anatomy: MultiSelect
+  secondary subtle). Form controls match the HTML `.field`/control anatomy: MultiSelect
   switches between the subtle bordered checkbox-list container (`expanded` is
   not false, with `No options` empty state) and the 36px trigger summary with
   chevron (`expanded=false`, hiding option children); TagInput renders pill
@@ -206,7 +178,7 @@ The first-round adversarial review findings are addressed in code/tests:
   (`X` alnum, `9` digit, `A` alpha, uppercase conversion, caret preservation);
   Upload is an auto-height subtle dashed panel with 22px icon, 13.5px title,
   12px helper copy, inline action children row and basename summary on drop.
-  Data controls now follow the HTML anatomy: Table draws its 1px border/radius
+  Data controls follow the HTML anatomy: Table draws its 1px border/radius
   and aligned column tracks (headers wrap as a row, rows/cells share the same
   column widths, hidden columns collapse, row hover/selected backgrounds and
   the selected 2px inset bar, bottom row dividers, 13px/500 headers with dual
@@ -226,10 +198,41 @@ The first-round adversarial review findings are addressed in code/tests:
   and resets the query on Escape instead of closing. Modals auto-focus their
   first editable control (ConfirmDialog prefers its primary button;
   CommandPalette focuses its input) and restore the previous trigger focus
-  when a host update closes the modal. Remaining visual differences are mostly
-  CSS-only effects (backdrop blur), component-specific rich recipes,
-  per-day/nav/menu keyboard roving focus, modal background inert/aria-hidden
-  and scroll-lock, and exact per-role focus-ring/inset-shadow parity.
+  when a host update closes the modal. Focus rings render the Trel Zinc
+  two-layer `0 0 0 2px canvas, 0 0 0 4px border-focus` geometry (generic
+  controls plus Checkbox/Radio/Switch/TagInput/CommandPalette), Card renders
+  its 16px/600 title in flow with 16px body gap, TabPanel hides itself when
+  unselected, Combobox uses an external field label/hint/error, muted 20px
+  chevron and blank value; Tooltips fade/slide in over 150ms, Upload paints
+  the selected filename summary inside the card, TagInput/CommandPalette paint
+  local carets, and modal overlays prune background nodes from the AccessKit
+  tree while exposing `scroll_locked()`/`modal_overlay_id()` host hooks.
+  Component description size flags (`Button` `small`, `IconButton`/`Avatar`/
+  `Spinner`/`Icon` `sm`/`lg`) resolve through the shared size styles,
+  Toolbar uses a minimum height so field-wrapped controls grow instead of
+  overlapping, Taffy sub-pixel rounding is disabled, and text shaping tolerates
+  exact-width sub-pixel boundaries so hug-content labels never wrap or shift
+  baselines; TabPanel/Card labels are accessibility-only (Card paints its own
+  title) and overlay children such as Tooltip no longer collapse a Button's
+  measured label width. Roving keyboard navigation covers tabs, radios
+  (including Home/End), segmented controls (arrow/Home/End focus plus disabled
+  group cascade and a single Tab stop), menu items, MultiSelect option lists,
+  TreeView rows (Home/End), Calendar day focus (arrow/Home/End move a visible
+  day focus ring, Enter/Space selects, PageUp/PageDown emit the first day of
+  the target month), and Rating stars (focus ring around the active star).
+  Carousel prev/next dots are pointer hit targets emitting slide indices,
+  Progress supports the circular ring variant and the indeterminate 35%
+  sliding bar (1.3s), Skeleton honors line/title/circle/pill/block shapes and
+  optional CSS width values, Spinner matches 14/18/26px sizes, and busy
+  Button/IconButton states paint the HTML spinner while suppressing activation.
+  Upload accepts multi-file `FilesDropped` summaries (basename list, 240-char
+  truncation) and `RenderOptions.on_file_picker` lets hosts wire a native file
+  picker without embedding one in the renderer. Scroll containers use the HTML
+  12px gap and 4px scrollbar gutter, and SVG-icon/avatar/icon-button glyph sizes
+  follow the HTML 16/15/18px and 26/44px scales.
+  Remaining visual differences are mostly CSS-only effects (backdrop blur),
+  component-specific rich recipes, AccessKit inert flags (approximated by
+  subtree pruning) and host-driven scroll-lock wiring.
 - **Media limits**: `Image` loads only local relative raster images when
   `SceneOptions.allow_local_images` + `asset_root` are explicitly configured;
   remote URLs, `data:` sources and traversal/unsafe paths fall back to the
@@ -243,10 +246,11 @@ The first-round adversarial review findings are addressed in code/tests:
   overlay entrances follow HTML role timings: Dialog/ConfirmDialog/Popover/
   HoverCard/CommandPalette fade in over 160ms, BottomSheet slides up 12px over
   200ms and Toast slides up 12px over 180ms (children fade with their surface);
-  Drawer/menus/tooltips have no entrance animation. `reduced_motion`
+  Drawer/menus have no entrance animation. `reduced_motion`
   (`NativeRenderer::set_reduced_motion` / `RenderOptions.reduced_motion`)
   snaps all transitions and stops continuous spinner/skeleton animation,
-  matching `prefers-reduced-motion: reduce`. `:focus-visible` semantics are
+  matching `prefers-reduced-motion: reduce`; Tooltip fades/slides in over
+  150ms (2px) when its trigger is hovered/focused. `:focus-visible` semantics are
   tracked: pointer focus on buttons/rows/list items suppresses focus borders,
   halos and rings, while keyboard focus enables them (text-entry controls keep
   their focus border on pointer click). Headless snapshots stay
@@ -279,18 +283,19 @@ The first-round adversarial review findings are addressed in code/tests:
   open a renderer-local draft (Enter commits, Escape cancels). MultiSelect
   trigger mode exists only via host `expanded=false` state; TagInput commits
   through SetText while its pending text stays renderer-local; Upload emits
-  dropped basenames and does not open a native file picker or paint the
-  selected-file summary inline. TimePicker/ColorPicker/Combobox/MultiSelect
-  do not synthesize popup contents themselves: the host tree supplies the
-  time/palette/listbox overlay and keyboard activation/option navigation emits
-  declared actions. CommandPalette keeps a renderer-local query draft (Escape
-  resets it), auto-focuses on open, and activates the highlighted command on
-  Enter; modals auto-focus their first editable control or primary action and
-  restore trigger focus when closed by a host tree update. Background
-  inert/aria-hidden and host scroll-lock hooks, per-day/calendar roving focus,
-  hover-delay timers, pointer-anchor placement for context menus and carousel
-  autoplay still depend on the host loop; TreeView has no type-ahead search
-  and Stepper only navigates through declared child actions.
+  dropped basenames, paints the selected summary inline, accepts multi-file
+  `FilesDropped` summaries, and routes Upload clicks to the host
+  `RenderOptions.on_file_picker` callback (no built-in cross-platform OS dialog).
+  TimePicker/ColorPicker/Combobox/MultiSelect do not synthesize popup contents
+  themselves: the host tree supplies the time/palette/listbox overlay and
+  keyboard activation/option navigation emits declared actions. CommandPalette
+  keeps a renderer-local query draft (Escape resets it), auto-focuses on open,
+  and activates the highlighted command on Enter; modals auto-focus their first
+  editable control or primary action and restore trigger focus when closed by
+  a host tree update. Background inert/aria-hidden and host scroll-lock hooks,
+  hover-delay timers, pointer-anchor placement for context menus, carousel
+  autoplay and TreeView type-ahead search still depend on the host loop;
+  Stepper only navigates through declared child actions.
 - **Scrollbar**: visual track/thumb, wheel/PageUp/Down scrolling and direct
   pointer thumb dragging/track click are wired into `InputState` (mapping to
   the enclosing scrollable node's offset); disabled scrollbars ignore input.
@@ -312,8 +317,8 @@ The first-round adversarial review findings are addressed in code/tests:
 - **Platform shell**: `run()` hosts a static tree; dynamic hosts should drive
   `NativeRenderer` + `WgpuRenderer` directly or rebuild their tree around action
   callbacks. Surface errors do not busy-loop redraws.
-- **MSRV**: this crate declares `rust-version = "1.89"` isolated from the
-  workspace 1.85 MSRV job like GPUI.
+- **MSRV**: this crate declares `rust-version = "1.89"` and is excluded from the
+  workspace 1.85 MSRV job because wgpu 31 / cosmic-text 0.19 require newer Rust.
 
 ## Benchmark notes
 
@@ -330,7 +335,7 @@ including GPU→CPU readback):
   profiles optimize the crate, theme and text/SVG dependencies so debug
   examples stay interactive too.
 - `WgpuRenderer` batches all small text/icon/path quads through one persistent
-  2048×2048 atlas texture (`PaintStats` hit/miss counters), with per-vertex
+  1536×1536 atlas texture (`PaintStats` hit/miss counters), with per-vertex
   clip rectangles so consecutive textured draws merge into one draw call.
   Oversized images/labels fall back to a bounded standalone texture cache
   (64 MiB LRU cap) instead of being dropped. Tall text boxes rasterize only
@@ -338,12 +343,11 @@ including GPU→CPU readback):
 - Gallery page switches (gallery with 6 cards/page, cold text caches) average
   ~6 ms scene build + ~8 ms offscreen paint+readback at 1440×920@1x; steady
   frames are ~6 ms including readback. These are local smoke numbers; the full
-  §8.5 matrix (10k/100k list scroll, streaming tokens, IME latency) remains to
-  be recorded.
+  large-list/streaming/IME matrix remains to be recorded.
 
 ## Not implemented yet (next steps)
 
-- Parley spike comparison; additional script/CJK font assets beyond system fallback.
+- Additional script/CJK font assets beyond system fallback.
 - Remote/network media or embedded browser/map/video decoding, SVG images in
   `Image`, arbitrary host Canvas draw callbacks, richer chart types, and
   pixel-exact HTML parity for all 94 roles.
@@ -356,10 +360,10 @@ including GPU→CPU readback):
 - End-to-end desktop file-drop QA (winit `DroppedFile` → `InputEvent::FileDropped`
   → Upload action path exists); Upload network transport is intentionally out of
   scope.
-- More animation types (Tooltip 150ms opacity/transform transition, stagger/list
-  enter) and OS media-query wiring beyond the explicit `reduced_motion` option.
+- More animation types (stagger/list enter) and OS media-query wiring beyond
+  the explicit `reduced_motion` option.
 - Real-device screen-reader/IME QA and Linux/Windows role golden
   generation/commit (checked-in goldens are macOS; other platforms verify real
   GPU ink and compare goldens when present).
-- Full HTML computed-box contract matrix and §8.5 benchmark matrix beyond the
-  dashboard smoke benchmark.
+- Full HTML computed-box contract matrix and large-list/streaming/IME
+  benchmark matrix beyond the dashboard smoke benchmark.

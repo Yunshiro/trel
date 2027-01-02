@@ -2462,10 +2462,10 @@ fn node_style_tokens_resolve_for_light_and_dark_schemes() {
 }
 
 #[test]
-fn default_theme_is_shadcn_zinc() {
+fn default_theme_is_zinc() {
     let tree = SemanticTree::new(node("app", Role::Window, "Demo"));
     let options = RenderOptions::default();
-    assert!(options.footer_right.contains("shadcn/ui"));
+    assert!(options.footer_right.contains("Trel Zinc"));
     let html = render_document(&tree, &options);
     assert!(html.contains("--bg-canvas: #FFFFFF;"));
     assert!(html.contains("--text-primary: #09090B;"));

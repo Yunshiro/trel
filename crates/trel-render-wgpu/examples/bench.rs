@@ -16,7 +16,7 @@ fn main() -> Result<(), String> {
         .ok_or_else(|| "dashboard_light fixture missing".to_string())?;
 
     let started = Instant::now();
-    let theme = Theme::shadcn_zinc();
+    let theme = Theme::zinc();
     let mut renderer = NativeRenderer::new(fixture.tree.clone(), &theme, ColorScheme::Light, 1.0);
     let mut painter = WgpuRenderer::new().map_err(|error| error.to_string())?;
     let init = started.elapsed();

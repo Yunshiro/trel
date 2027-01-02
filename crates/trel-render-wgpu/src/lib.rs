@@ -30,7 +30,7 @@ pub use overlay::{
 };
 pub use paint::{render_scene_to_image, PaintError, PaintStats, RgbaImage, WgpuRenderer};
 pub use platform::{run, run_dynamic, PlatformError};
-pub use renderer::{ActionCallback, NativeRenderer, RenderOptions};
+pub use renderer::{ActionCallback, FilePickerCallback, NativeRenderer, RenderOptions};
 pub use role_matrix::{
     all_role_parity, role_matrix_complete, role_parity, RoleParity, RoleStatus, RoleWave,
 };

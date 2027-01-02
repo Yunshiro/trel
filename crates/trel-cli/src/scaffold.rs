@@ -196,9 +196,9 @@ undoable = true
 
     write(
         "design/tokens.toml",
-        r##"# Design tokens for the default shadcn/ui New York + Zinc baseline.
-# Loaded by crates/trel-theme and consumed by HTML and GPUI renderers.
-# This file intentionally mirrors the built-in `shadcn-zinc` theme; edit values or
+        r##"# Design tokens for the default Trel Zinc baseline.
+# Loaded by crates/trel-theme and consumed by HTML and native renderers.
+# This file intentionally mirrors the built-in `zinc` theme; edit values or
 # add `[css]` / `[component.<key>]` sections to customize a project.
 extends = "light"
 
@@ -588,7 +588,7 @@ Read this before editing. Specs declare facts; logic is plain Rust; the runtime 
 - `trel observe --since <rev>` — what changed since a revision
 - `trel expect state '<query>'` / `trel expect node <id> --value V` — assertions
 - `trel trace --last 5`, `trel wait`, `trel undo`, `trel redo`, `trel signal <name> '<json>'`, `trel checkpoint [--out FILE] [--compact]`, `trel restore FILE`, `trel stop`
-- `trel preview [--out FILE] [--open] [--theme light|dark|auto] [--theme-file FILE]` — render the current semantic tree as a self-contained HTML preview (project theme tokens, built-in shadcn/ui Zinc, `--theme dark` or `auto`)
+- `trel preview [--out FILE] [--open] [--theme light|dark|auto] [--theme-file FILE]` — render the current semantic tree as a self-contained HTML preview (project theme tokens, built-in Trel Zinc, `--theme dark` or `auto`)
 - `trel preview --serve [--port 4173] [--open] [--submit-on-enter]` — interactive preview on loopback; clicks and typing drive the live session (opt-in Enter submits the focused input's press/click action)
 - `trel catalog [topic]`, `trel docs query <term>`, `trel explain <code>`
 

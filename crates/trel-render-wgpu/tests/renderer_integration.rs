@@ -27,12 +27,8 @@ fn click_button_through_renderer_input_emits_action() {
                     ),
             ),
     );
-    let mut renderer = NativeRenderer::new(
-        tree,
-        &trel_theme::Theme::shadcn_zinc(),
-        ColorScheme::Light,
-        1.0,
-    );
+    let mut renderer =
+        NativeRenderer::new(tree, &trel_theme::Theme::zinc(), ColorScheme::Light, 1.0);
     let layout = renderer.layout(Size::new(400.0, 300.0));
     let button = layout.boxes.get("go").expect("button layout");
     let center = button.rect.center();
@@ -75,7 +71,7 @@ fn typed_text_is_rendered_into_scene_without_mutating_host_tree() {
     );
     let mut renderer = NativeRenderer::new(
         tree.clone(),
-        &trel_theme::Theme::shadcn_zinc(),
+        &trel_theme::Theme::zinc(),
         ColorScheme::Light,
         1.0,
     );
@@ -137,12 +133,8 @@ fn scroll_offset_translates_scene_children_but_keeps_viewport_clip() {
                     ),
             ),
     );
-    let mut renderer = NativeRenderer::new(
-        tree,
-        &trel_theme::Theme::shadcn_zinc(),
-        ColorScheme::Light,
-        1.0,
-    );
+    let mut renderer =
+        NativeRenderer::new(tree, &trel_theme::Theme::zinc(), ColorScheme::Light, 1.0);
     let layout = renderer.layout(Size::new(300.0, 300.0));
     let scroll = layout.boxes.get("scroll").expect("scroll layout");
     assert_eq!(scroll.rect.height, 100.0);
@@ -181,12 +173,8 @@ fn accessibility_tree_uses_layout_bounds_and_stable_ids() {
         Node::new("window", Role::Window, "Demo")
             .child(Node::new("go", Role::Button, "Go").action(Action::Click)),
     );
-    let mut renderer = NativeRenderer::new(
-        tree,
-        &trel_theme::Theme::shadcn_zinc(),
-        ColorScheme::Light,
-        2.0,
-    );
+    let mut renderer =
+        NativeRenderer::new(tree, &trel_theme::Theme::zinc(), ColorScheme::Light, 2.0);
     let layout = renderer.layout(Size::new(200.0, 100.0));
     let a11y = renderer.accessibility_tree(&layout);
     let id = trel_render_wgpu::node_id_for("go");
@@ -236,12 +224,8 @@ fn command_palette_autofocuses_filters_and_activates_commands() {
                     .child(Node::new("new", Role::Button, "New file").action(Action::Click)),
             ),
     );
-    let mut renderer = NativeRenderer::new(
-        tree,
-        &trel_theme::Theme::shadcn_zinc(),
-        ColorScheme::Light,
-        1.0,
-    );
+    let mut renderer =
+        NativeRenderer::new(tree, &trel_theme::Theme::zinc(), ColorScheme::Light, 1.0);
     let layout = renderer.layout(Size::new(600.0, 420.0));
     let (_layout, initial) = renderer.build_scene(Size::new(600.0, 420.0), 1.0);
     let texts = |scene: &trel_render_wgpu::Scene| -> Vec<String> {
@@ -323,7 +307,7 @@ fn modal_autofocuses_content_and_restores_trigger_focus() {
     );
     let mut renderer = NativeRenderer::new(
         trigger_tree.clone(),
-        &trel_theme::Theme::shadcn_zinc(),
+        &trel_theme::Theme::zinc(),
         ColorScheme::Light,
         1.0,
     );
@@ -422,4 +406,161 @@ fn modal_autofocuses_content_and_restores_trigger_focus() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].node_id, "save");
     assert_eq!(events[0].action, Action::Click);
+}
+
+#[test]
+fn upload_drop_paints_selected_summary_inside_card() {
+    let tree = SemanticTree::new(
+        Node::new("window", Role::Window, "Demo")
+            .style(
+                NodeStyle::new()
+                    .with_width(Dimension::Percent(100.0))
+                    .with_height(Dimension::Percent(100.0)),
+            )
+            .child(
+                Node::new("upload", Role::Upload, "Drop files")
+                    .description("PNG or JPG")
+                    .action(Action::Drag),
+            ),
+    );
+    let mut renderer =
+        NativeRenderer::new(tree, &trel_theme::Theme::zinc(), ColorScheme::Light, 1.0);
+    let layout = renderer.layout(Size::new(500.0, 360.0));
+    let center = layout.boxes["upload"].rect.center();
+    let events = renderer.handle_event(
+        InputEvent::FileDropped {
+            position: center,
+            path: "/tmp/report.pdf".to_string(),
+        },
+        &layout,
+    );
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].arg.as_deref(), Some("report.pdf"));
+    let (layout, scene) = renderer.build_scene(Size::new(500.0, 360.0), 1.0);
+    let upload_rect = layout.boxes["upload"].rect;
+    let summary = scene.commands.iter().find_map(|command| match command {
+        SceneCommand::Text(text) if text.text == "report.pdf" => Some(text),
+        _ => None,
+    });
+    let summary = summary.expect("selected filename summary painted");
+    assert!(upload_rect.contains(summary.rect.center()));
+    assert!(summary.rect.y > upload_rect.y + 60.0);
+    assert!(summary.rect.bottom() <= upload_rect.bottom() - 16.0);
+}
+
+#[test]
+fn modal_accessibility_prunes_background_and_reports_scroll_lock() {
+    let base = || {
+        Node::new("window", Role::Window, "Demo")
+            .style(
+                NodeStyle::new()
+                    .with_width(Dimension::Percent(100.0))
+                    .with_height(Dimension::Percent(100.0)),
+            )
+            .child(Node::new("background", Role::Button, "Background").action(Action::Click))
+    };
+    let mut with_dialog = base();
+    with_dialog.children.push(
+        Node::new("dialog", Role::Dialog, "Edit")
+            .action(Action::Close)
+            .child(Node::new("name", Role::TextInput, "Name").action(Action::SetText))
+            .child(Node::new("save", Role::Button, "Save").action(Action::Click)),
+    );
+    let mut renderer = NativeRenderer::new(
+        SemanticTree::new(base()),
+        &trel_theme::Theme::zinc(),
+        ColorScheme::Light,
+        1.0,
+    );
+    assert!(!renderer.scroll_locked());
+    renderer.set_tree(SemanticTree::new(with_dialog));
+    assert!(renderer.scroll_locked());
+    assert_eq!(renderer.modal_overlay_id().as_deref(), Some("dialog"));
+    let layout = renderer.layout(Size::new(600.0, 420.0));
+    let a11y = renderer.accessibility_tree(&layout);
+    assert!(a11y.accesskit_node_id("dialog").is_some());
+    assert!(a11y.accesskit_node_id("name").is_some());
+    assert!(
+        a11y.accesskit_node_id("background").is_none(),
+        "background controls are removed/inert while a modal is open"
+    );
+    renderer.set_tree(SemanticTree::new(base()));
+    assert!(!renderer.scroll_locked());
+    let a11y = renderer.accessibility_tree(&layout);
+    assert!(a11y.accesskit_node_id("background").is_some());
+}
+
+#[test]
+fn tooltip_fades_and_slides_in_with_interactive_motion() {
+    let tooltip = Node::new("tip", Role::Tooltip, "Helpful hint").style(
+        NodeStyle::new()
+            .with_width(Dimension::px(140.0))
+            .with_height(Dimension::px(28.0)),
+    );
+    let tree = SemanticTree::new(
+        Node::new("window", Role::Window, "Demo")
+            .style(
+                NodeStyle::new()
+                    .with_width(Dimension::Percent(100.0))
+                    .with_height(Dimension::Percent(100.0)),
+            )
+            .child(
+                Node::new("trigger", Role::Button, "Trigger")
+                    .action(Action::Click)
+                    .style(
+                        NodeStyle::new()
+                            .with_width(Dimension::px(120.0))
+                            .with_height(Dimension::px(36.0))
+                            .background(ColorRef::token("surface.canvas")),
+                    )
+                    .child(tooltip),
+            ),
+    );
+    let mut renderer =
+        NativeRenderer::new(tree, &trel_theme::Theme::zinc(), ColorScheme::Light, 1.0);
+    renderer.set_interactive_motion(true);
+    let (layout, hidden) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+    assert!(!hidden.commands.iter().any(|command| matches!(
+        command,
+        SceneCommand::Text(text) if text.text == "Helpful hint"
+    )));
+    let trigger = layout.boxes["trigger"].rect;
+    renderer.handle_event(
+        InputEvent::PointerMove {
+            position: trigger.center(),
+        },
+        &layout,
+    );
+    let (_, start) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+    assert!(
+        !start.commands.iter().any(|command| matches!(
+            command,
+            SceneCommand::Text(text) if text.text == "Helpful hint"
+        )),
+        "tooltip starts fully transparent"
+    );
+    assert!(renderer.motion_active());
+    renderer.advance_motion(0.075);
+    let (layout_mid, mid) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+    let mid_text = mid
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            SceneCommand::Text(text) if text.text == "Helpful hint" => Some(text),
+            _ => None,
+        })
+        .expect("mid tooltip text");
+    assert!(mid_text.opacity > 0.0 && mid_text.opacity < 1.0);
+    renderer.advance_motion(0.2);
+    let (_, done) = renderer.build_scene(Size::new(400.0, 300.0), 1.0);
+    let final_text = done
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            SceneCommand::Text(text) if text.text == "Helpful hint" => Some(text),
+            _ => None,
+        })
+        .expect("final tooltip text");
+    assert!((final_text.opacity - 1.0).abs() < 1e-4);
+    let _ = layout_mid;
 }

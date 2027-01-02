@@ -3892,7 +3892,7 @@ mod tests {
             ]
         );
 
-        // Tolerant offset grammar accepted by both HTML and GPUI renderers.
+        // Tolerant offset grammar accepted by both HTML and native renderers.
         for description in [
             "top=8px right=10%",
             "top=-10 left=30",

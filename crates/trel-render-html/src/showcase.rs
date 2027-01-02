@@ -1,4 +1,4 @@
-//! Curated shadcn/ui-style semantic trees used by the `showcase` HTML example.
+//! Curated Zinc-style semantic trees used by the `showcase` HTML example.
 //!
 //! Each tree is a standalone demo page rendered through the normal
 //! `render_document` pipeline, so the generated HTML exercises the same

@@ -20,11 +20,12 @@ jobs:
       # that must match `trel gen` byte-for-byte, so rustfmt is checked on the library/CLI crates.
       - run: >-
           cargo fmt
-          -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-gpui -p trel-render-wgpu
+          -p trel -p trel-core -p trel-theme -p trel-render-html -p trel-render-wgpu
           -p trel-spec -p trel-codegen -p trel-store -p trel-store-sqlite
           -p trel-runtime -p trel-test -p trel-proto
           -p trel-macros -p trel-cli -p trel-platform-windows -p trel-platform-macos
-          -p trel-platform-linux -p trel-contract-tests -p trel-bench -- --check
+          -p trel-platform-linux -p trel-contract-tests -p trel-bench
+          -p dashboard-app -p erp-app -- --check
 
   clippy:
     name: clippy
@@ -91,116 +92,6 @@ jobs:
       - name: Offscreen fixture export smoke
         run: cargo run -p trel-render-wgpu --example render_fixtures --locked -- target/trel-wgpu-fixtures
 
-  native-render-windows:
-    name: native render (windows, headless mock platform)
-    runs-on: windows-latest
-    env:
-      # GPUI's TestAppContext uses its mock platform: no GPU device, headless
-      # renderer or visible desktop is created, so this job is safe on a
-      # software-only Windows runner. It deliberately does not claim GPU frame
-      # capture (GPUI 0.3.0 lacks PlatformHeadlessRenderer on Windows); the
-      # snapshot test covers the deterministic CPU software fallback rasterizer
-      # and its committed PNG/SHA-256 goldens, and never regenerates them in CI.
-      RUST_BACKTRACE: "1"
-      UPDATE_SNAPSHOTS: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: GPUI mock-platform layout/draw and interaction tests
-        run: >-
-          cargo test -p trel-render-gpui --locked --lib
-          --test mock_render --test interaction --test advanced
-      - name: Native interaction driver tests (drag/wheel/keyboard/IME/overlay/files)
-        run: cargo test -p trel-render-gpui --test interaction_driver --locked
-      - name: Software snapshot golden tests (verify committed PNGs and SHA-256 manifest)
-        run: cargo test -p trel-render-gpui --test snapshots --locked
-      - name: HTML/native shared contract consistency tests
-        run: cargo test -p trel-contract-tests --locked
-      - name: Headless native render smoke (bench binary, quick)
-        run: cargo run -p trel-bench --locked -- --quick --only native
-
-  native-render-linux-gpu:
-    name: native render (linux, gpui headless gpu)
-    runs-on: ubuntu-latest
-    env:
-      RUST_BACKTRACE: "1"
-      UPDATE_GPU_SNAPSHOTS: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install software Vulkan (lavapipe), EGL/GL, xkbcommon and fonts
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri \
-            libxkbcommon0 libfontconfig1 fonts-dejavu-core fonts-noto-cjk
-          if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
-            echo "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json" >> "$GITHUB_ENV"
-          fi
-          echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
-      - name: Real GPUI headless GPU snapshots (Linux wgpu/lavapipe)
-        id: gpu
-        run: |
-          if [ -f crates/trel-render-gpui/tests/gpu_snapshots/manifest.txt ]; then
-            echo "generated=false" >> "$GITHUB_OUTPUT"
-            cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked
-            cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked
-          else
-            echo "generated=true" >> "$GITHUB_OUTPUT"
-            echo "No committed GPU goldens yet; generating real Linux headless captures for review."
-            cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked -- --update
-            cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked
-          fi
-      - name: Upload generated real GPU snapshot goldens (not yet committed)
-        if: steps.gpu.outputs.generated == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: trel-gpu-snapshots-linux
-          path: crates/trel-render-gpui/tests/gpu_snapshots/
-      - name: Feature-enabled GPU snapshot library tests
-        run: cargo test -p trel-render-gpui --features gpu-snapshot --lib --locked
-
-  native-render-macos:
-    name: native render (macos, platform primitives + gpui headless gpu)
-    runs-on: macos-latest
-    env:
-      RUST_BACKTRACE: "1"
-      UPDATE_GPU_SNAPSHOTS: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: macOS platform primitive tests
-        run: |
-          cargo test -p trel-platform-macos --locked
-          cargo test -p trel-render-gpui --locked --lib --test runtime_integration \
-            --test input_contracts --test a11y_integration --test board_drag --test chat_stream \
-            --test opencode_sse_host
-      - name: Real GPUI headless GPU snapshots (macOS Metal)
-        id: gpu
-        run: |
-          if [ -f crates/trel-render-gpui/tests/gpu_snapshots/manifest.txt ]; then
-            echo "generated=false" >> "$GITHUB_OUTPUT"
-            cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked
-            cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked
-          else
-            echo "generated=true" >> "$GITHUB_OUTPUT"
-            echo "No committed GPU goldens yet; generating real macOS Metal headless captures for review."
-            cargo test -p trel-render-gpui --features gpu-snapshot --test gpu_snapshots --locked -- --update
-            cargo run -p trel-render-gpui --features gpu-snapshot --example gpu_snapshots --locked
-          fi
-      - name: Upload generated macOS GPU snapshot goldens (not yet committed)
-        if: steps.gpu.outputs.generated == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: trel-gpu-snapshots-macos
-          path: crates/trel-render-gpui/tests/gpu_snapshots/
-      - name: Feature-enabled GPU snapshot library tests
-        run: cargo test -p trel-render-gpui --features gpu-snapshot --lib --locked
-
   docs:
     name: rustdoc
     runs-on: ubuntu-latest
@@ -220,12 +111,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.85.0
       - uses: Swatinem/rust-cache@v2
-      # GPUI 0.3.0 tracks latest stable Rust (its dependency graph requires 1.100+),
-      # so the experimental native renderer and the test/bench crates that depend
-      # on it are excluded from the 1.85 MSRV job.
+      # wgpu 31 / cosmic-text 0.19 require Rust 1.89+, newer than the 1.85 MSRV.
       - run: >-
           cargo check --workspace --all-targets --locked
-          --exclude trel-render-gpui --exclude trel-render-wgpu --exclude trel-contract-tests --exclude trel-bench
+          --exclude trel-render-wgpu --exclude dashboard-app --exclude erp-app
 
   example-and-scaffold:
     name: example + scaffold e2e

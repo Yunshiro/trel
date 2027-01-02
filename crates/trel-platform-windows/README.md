@@ -2,7 +2,7 @@
 
 Windows desktop platform integration primitives for native Trel hosts. This is an
 independent workspace crate (not part of the `trel` facade or the HTML preview
-path) that closes the Windows platform items in `docs/NATIVE_RENDERER_GAP.md` section 5.
+path).
 
 The crate compiles on every target: parsing, models, the semantic-tree → AccessKit
 mapping and all validation run cross-platform, while Win32 calls are compiled
@@ -18,7 +18,9 @@ under `cfg(windows)`. On non-Windows targets platform operations return
 | Single instance | `SingleInstance`, `NamedPipeActivationServer`, `send_named_pipe_activation`, `named_pipe_path` | Owns a named mutex `Local\Trel.SingleInstance.<name>` and a hidden activation window. Secondary launches call `forward_activation(name, payload)` (`WM_COPYDATA`); the primary reads payloads with `try_recv_activation` / `drain_activations`. Optional named-pipe transport: `SingleInstance::acquire_with_pipe` starts a background listener over `\\.\pipe\Trel.SingleInstance.<name>`, `forward_pipe_activation` / `forward_activation_auto` send framed payloads, and `NamedPipeActivationServer` + `send_named_pipe_activation` expose the server/client primitives directly. Dropping releases the mutex, window and pipe listener. |
 | Notifications / flash / taskbar | `Notification`, `NotificationKind`, `flash_window`, `stop_flash`, `FlashOptions`, `show_toast`, `toast_xml`, `ToastActivator`, `ToastActivatorServer`, `ToastActivationRegistration`, `register_toast_activation`, `query_toast_activation`, `parse_toast_activation_arguments`, `ToastActivationQueue`, `TaskbarProgress`, `TaskbarState` | Tray balloon notification fallback (`TrayIcon::show_notification`, `NIF_INFO`), best-effort WinRT toast display (`show_toast`, `Windows.UI.Notifications`, requires an AppUserModelID), toast click activation via COM `INotificationActivationCallback` + `IClassFactory`/`CoRegisterClassObject`, HKCU `CLSID\{clsid}\LocalServer32` + `AppUserModelId\<AUMID>\CustomActivator` registration with RAII restore/cleanup, activation argument parsing and bounded queue, `FlashWindowEx`, and `ITaskbarList3` state/progress via COM. `TaskbarProgress` clears progress and balances COM initialization on drop. |
 | Window details | `enable_dpi_awareness`, `enable_per_monitor_dpi_awareness_v2`, `window_dpi`, `system_dpi`, `scale_factor`, `set_dark_title_bar`, `set_caption_color`, `Rgb`, `set_ime_caret_position`, `set_ime_composition_window`, `complete_ime_composition`, `cancel_ime_composition`, `convert_ime_composition`, `revert_ime_composition`, `ime_composition_string`, `ime_result_string`, `set_ime_composition_font`, `ime_composition_font`, `ime_candidate_list`, `ime_is_open`, `set_ime_open_status`, `ImeSession`, `ImeSessionEvent`, `TsfSession`, `TsfDocumentInfo`, `decode_ime_message`, `ImeMessage`, `query_hdrop_paths` | `SetProcessDpiAwarenessContext`, `GetDpiForWindow`/`GetDpiForSystem`, `DwmSetWindowAttribute` (dark title bar with pre-20H1 attribute fallback and caption color), IMM32 composition/candidate positioning, `ImmNotifyIME` complete/cancel/convert/revert, composition/result string and candidate list queries, composition font, open status, pure `ImeSession` state machine, minimal TSF thread-manager activation + focused document/context/view HWND probe, pure `WM_IME_*` message decoding, HDROP path extraction. |
+| Window style | `WindowHandle`, `WindowStyleState`, `set_always_on_top`, `is_always_on_top`, `set_skip_taskbar`, `is_skip_taskbar`, `set_window_visible`, `is_window_visible`, `query_window_style` | Applies `SetWindowPos`/`SetWindowLongPtrW`/`ShowWindow` flags for always-on-top, taskbar visibility and window visibility, and queries the current state. |
 | OLE file drop | `FileDropTarget`, `FileDropEvent`, `query_hdrop_paths`, `CF_HDROP` | Registers an OLE `IDropTarget` on a host window via `RegisterDragDrop`, extracts dropped file paths from `CF_HDROP` (`IDataObject::GetData`), emits `Enter` / `Over` / `Leave` / `Drop` callbacks, and revokes + balances `OleInitialize` on drop. `Drop` accepts files as copy (`DROPEFFECT_COPY`); non-file drags are ignored. Direct COM dispatch tests invoke `DragEnter`/`DragOver`/`DragLeave`/`Drop` with synthetic `IDataObject`/`DROPFILES` payloads and verify coordinates and callback ordering without a desktop drag loop. |
+| OLE drag source | `begin_file_drag`, `begin_text_drag`, `encode_file_drag_paths`, `encode_text_drag`, `validate_drag_paths`, `validate_drag_text`, `DragEffect`, `CF_HDROP_FORMAT`, `CF_UNICODETEXT`, `drag_data_object_files`, `drag_data_object_text` | Minimal OLE drag-out source: builds an `IDataObject` serving `CF_HDROP` file lists or `CF_UNICODETEXT`, pairs it with a default `IDropSource`, and calls `DoDragDrop` (desktop STA thread and message pump required). Encoding/validation helpers and the `IDataObject` implementation are unit-tested without a desktop drag loop. |
 | File dialogs | `show_open_dialog`, `show_save_dialog`, `OpenDialogOptions`, `SaveDialogOptions`, `FileFilter`, `FileDialogResult` | Wraps `IFileOpenDialog` / `IFileSaveDialog` (`FOS_ALLOWMULTISELECT`, `FOS_PICKFOLDERS`, filters, titles, default extension, initial folder/name, overwrite prompt), validates options before creating the dialog, returns `Ok(None)` on cancel and structured Win32/HRESULT errors otherwise. |
 | Accessibility / UIA | `map_semantic_tree`, `map_semantic_tree_with_bounds`, `map_role`, `map_action`, `AccessibilityTree`, `UiaBridge`, `UiaActionRequest` | Pure `trel-core::SemanticTree` → `accesskit::TreeUpdate` mapping (all 94 roles, state flags, actions, numeric values, live regions, deterministic pre-order node ids) plus `accesskit_windows::Adapter` wiring for `WM_GETOBJECT`, tree updates, focus changes and action callbacks. |
 
@@ -44,7 +46,7 @@ fn main() -> Result<(), PlatformError> {
 
     // 2. Tray icon; the host window forwards its callback message to `handle_message`
     //    or calls `poll_events` in its message loop.
-    let window: WindowHandle = /* real HWND as isize, e.g. from GPUI/winit */ WindowHandle::from_raw(0x1234);
+    let window: WindowHandle = /* real HWND as isize, e.g. from winit */ WindowHandle::from_raw(0x1234);
     let _tray = TrayIcon::add(
         window,
         TrayOptions::new().tooltip("My Trel app").id(1),
@@ -161,9 +163,11 @@ fn main() -> Result<(), PlatformError> {
   encoding, direct `IDropTarget` dispatch with synthetic `IDataObject`,
   registry roundtrips and hidden-window registration/revocation where the
   desktop allows.
-- The OLE drop target handles files (`CF_HDROP`) with copy semantics only; it
-  does not implement custom in-process drag sources, `IDataObject` serving or
-  shell-wide virtual-file formats.
+- The OLE drop target handles files (`CF_HDROP`) with copy semantics only; the
+  OLE drag source serves `CF_HDROP` file lists and `CF_UNICODETEXT`. Neither
+  implements shell-wide virtual files, delayed rendering or arbitrary clipboard
+  formats, and interactive `DoDragDrop` requires a desktop STA thread and
+  message pump.
 - Full TSF text services (input processor, edit sessions, candidate window
   rendering) remain host responsibilities; the crate provides a minimal TSF
   thread/document probe plus IMM32 positioning/query/font/candidate/notify hooks

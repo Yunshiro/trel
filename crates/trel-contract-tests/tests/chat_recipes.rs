@@ -144,7 +144,7 @@ fn every_recipe_tree_passes_strict_prop_validation() {
 
 #[test]
 fn every_recipe_node_passes_theme_style_validation() {
-    let theme = Theme::shadcn_zinc();
+    let theme = Theme::zinc();
     let tree = workspace_tree();
     for (node, _depth) in tree.root.flatten() {
         let diagnostics = validate_node_style(node, &theme);
@@ -224,7 +224,7 @@ fn opening_tag_for<'a>(html: &'a str, node_id: &str) -> &'a str {
 
 #[test]
 fn light_and_dark_resolvers_differ_for_token_styles() {
-    let theme = Theme::shadcn_zinc();
+    let theme = Theme::zinc();
     let tree = workspace_tree();
     let light_resolver = StyleResolver::new(&theme, ThemeScheme::Light);
     let dark_resolver = StyleResolver::new(&theme, ThemeScheme::Dark);
@@ -276,7 +276,7 @@ fn light_and_dark_resolvers_differ_for_token_styles() {
 
 #[test]
 fn extended_chat_recipes_validate_strictly_and_resolve_in_light_and_dark() {
-    let theme = Theme::shadcn_zinc();
+    let theme = Theme::zinc();
     let recipes = vec![
         (
             "attachment_item",
@@ -477,7 +477,7 @@ fn composer_states_toggle_controls_and_attachment_row() {
 
 #[test]
 fn chat_workspace_recipe_resolves_in_light_and_dark() {
-    let theme = Theme::shadcn_zinc();
+    let theme = Theme::zinc();
     let tree = workspace_tree();
     let issues = validate_tree_props(&tree);
     assert!(issues.is_empty(), "workspace issues: {issues:#?}");
@@ -565,7 +565,7 @@ fn contrast_ratio(foreground: ResolvedColor, background: ResolvedColor) -> f32 {
 
 #[test]
 fn chat_message_contrast_tokens_hold_in_light_and_dark() {
-    let theme = Theme::shadcn_zinc();
+    let theme = Theme::zinc();
     let tree = workspace_tree();
 
     for (scheme, dark) in [(ThemeScheme::Light, false), (ThemeScheme::Dark, true)] {

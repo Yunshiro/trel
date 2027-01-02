@@ -199,9 +199,14 @@ impl Default for LayoutEngine {
 
 impl LayoutEngine {
     pub fn new() -> Self {
+        let mut taffy = TaffyTree::new();
+        // Keep sub-pixel geometry like browsers. Taffy's default integer
+        // rounding can shrink a hug-content box below its measured text width
+        // (for example a Card or Button) and wrap single-line labels.
+        taffy.disable_rounding();
         Self {
             reconciler: TreeReconciler::new(),
-            taffy: TaffyTree::new(),
+            taffy,
             entries: HashMap::new(),
             tree_stats: TreeStats::default(),
             layout_stats: LayoutStats::default(),
@@ -388,7 +393,13 @@ impl LayoutEngine {
         for (index, snapshot) in snapshots.iter().enumerate() {
             let node = snapshot.node;
             let compiled = resolve_compiled(theme, node);
-            let has_children = !snapshot.children.is_empty();
+            // Overlay children (tooltip, popover, …) are hoisted to the root by
+            // the overlay layout pass; they must not suppress a control's own
+            // label measurement (e.g. a Button with a Tooltip child).
+            let has_children = snapshot
+                .children
+                .iter()
+                .any(|&child| !overlay::is_overlay_role(snapshots[child].node.role));
             let parent_role = snapshot.parent.map(|parent| snapshots[parent].node.role);
             let mut taffy_style =
                 build_node_style(node, &compiled, theme, index == 0, parent_role, viewport);
@@ -412,6 +423,20 @@ impl LayoutEngine {
                         bottom: LengthPercentage::length(bottom),
                     };
                 }
+            }
+            if node.role == Role::Card {
+                let base_top = compiled
+                    .padding
+                    .as_ref()
+                    .and_then(|padding| padding.top)
+                    .map(|dim| match dim {
+                        ResolvedDimension::Px(value) => value.max(0.0),
+                        ResolvedDimension::Percent(_) => 0.0,
+                    })
+                    .unwrap_or(24.0);
+                let title = !node.label.trim().is_empty();
+                taffy_style.padding.top =
+                    LengthPercentage::length(base_top + if title { 24.0 + 16.0 } else { 0.0 });
             }
             if command_hidden.contains(&index) {
                 taffy_style.display = Display::None;
@@ -1251,14 +1276,15 @@ pub(crate) fn collapsed_expansion_descendants(tree: &SemanticTree) -> HashSet<St
             node.role,
             Role::BottomSheet | Role::ConfirmDialog | Role::PopupMenu | Role::ContextMenu
         ) && node.state.expanded == Some(false);
-        if hidden || expanded_hidden {
+        let panel_hidden = node.role == Role::TabPanel && !node.state.selected;
+        if hidden || expanded_hidden || panel_hidden {
             out.insert(node.id.clone());
         }
         let child_hidden = hidden
             || expanded_hidden
+            || panel_hidden
             || (node.role == Role::MultiSelect && node.state.expanded == Some(false))
             || (node.role == Role::ExpansionTile && node.state.expanded != Some(true))
-            || (node.role == Role::TabPanel && !node.state.selected)
             || (node.role == Role::ListItem && node.state.expanded == Some(false));
         for child in &node.children {
             walk(child, child_hidden, out);
@@ -1500,7 +1526,7 @@ fn post_process_overlays(
             }
             Role::Tooltip => {
                 let preferred = overlay::tooltip_side(node);
-                overlay::place_overlay(anchor, size, viewport_rect, preferred, 4.0, 8.0).rect
+                overlay::place_overlay(anchor, size, viewport_rect, preferred, 9.0, 8.0).rect
             }
             Role::Popover | Role::HoverCard => {
                 let preferred = overlay::anchored_side(node, overlay::OverlaySide::Bottom);
@@ -1868,7 +1894,28 @@ fn build_node_style(
             style.size.width = TaffyDimension::percent(1.0);
             style.min_size.width = LengthPercentageAuto::length(0.0);
             style.min_size.height = LengthPercentageAuto::length(0.0);
+            let default_gap = theme.space("md", 12.0);
+            if compiled.gap.is_none() {
+                style.gap = square_lp(default_gap);
+            }
+            let has_padding = compiled.padding.is_some();
+            if !has_padding
+                || compiled
+                    .padding
+                    .as_ref()
+                    .is_some_and(|padding| padding.right.is_none())
+            {
+                style.padding.right = LengthPercentage::length(4.0);
+            }
             if spec.horizontal {
+                if !has_padding
+                    || compiled
+                        .padding
+                        .as_ref()
+                        .is_some_and(|padding| padding.bottom.is_none())
+                {
+                    style.padding.bottom = LengthPercentage::length(4.0);
+                }
                 style.overflow.x = TaffyOverflow::Scroll;
                 style.overflow.y = TaffyOverflow::Visible;
                 if let Some(max_width) = spec.max_width {
@@ -1878,9 +1925,6 @@ fn build_node_style(
                     if compiled.max_width.is_none() && !flex_fills {
                         style.max_size.width = dimension_to_lpa(max_width);
                     }
-                }
-                if compiled.gap.is_none() {
-                    style.gap = square_lp(theme.space("sm", 8.0));
                 }
             } else {
                 style.overflow.y = TaffyOverflow::Scroll;
@@ -2245,15 +2289,23 @@ fn build_node_style(
         style.justify_content = JustifyContent::CENTER;
         style.size.width = TaffyDimension::percent(1.0);
         style.size.height = TaffyDimension::auto();
+        let selected = !node
+            .value
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty();
+        let selected_extra = if selected { 8.0 + 16.5 } else { 0.0 };
         style.padding = taffy::Rect {
             left: LengthPercentage::length(24.0),
             right: LengthPercentage::length(24.0),
             top: LengthPercentage::length(24.0 + reserved),
-            bottom: LengthPercentage::length(24.0),
+            bottom: LengthPercentage::length(24.0 + selected_extra),
         };
         style.gap = square_lp(8.0);
         if node.children.is_empty() {
-            style.min_size.height = LengthPercentageAuto::length(24.0 + reserved + 24.0);
+            style.min_size.height =
+                LengthPercentageAuto::length(24.0 + reserved + 24.0 + selected_extra);
         } else {
             style.min_size.height = LengthPercentageAuto::length(0.0);
         }
@@ -2431,7 +2483,7 @@ fn build_node_style(
         && matches!(compiled.gap, Some(ResolvedDimension::Px(value)) if value == 0.0)
     {
         // `Role::Row` carries table-row defaults (gap 0); generic layout rows
-        // use the same theme spacing fallback as the GPUI renderer.
+        // use the same theme spacing fallback as the HTML renderer.
         style.gap = square_lp(theme.space("sm", 8.0));
     }
 
@@ -2462,7 +2514,7 @@ fn build_node_style(
     }
 
     if is_input_like(role) && compiled.width.is_none() && box_constraints.width.is_none() {
-        // HTML shadcn CSS gives `.input`, `.textarea` and `.select`
+        // HTML Trel Zinc CSS gives `.input`, `.textarea` and `.select`
         // `width: 100%`; mirror that default while keeping the field
         // shrinkable inside flex rows (`min-width: 0`, default flex_shrink 1).
         style.size.width = TaffyDimension::percent(1.0);
@@ -2982,6 +3034,7 @@ fn display_text(node: &Node) -> Option<String> {
         | Role::Scroll
         | Role::List
         | Role::TabList
+        | Role::TabPanel
         | Role::Table
         | Role::Spacer
         | Role::Separator
@@ -3016,7 +3069,7 @@ fn display_text(node: &Node) -> Option<String> {
                 label.to_string()
             }
         }
-        Role::DatePicker | Role::Upload | Role::MultiSelect => return None,
+        Role::DatePicker | Role::Upload | Role::MultiSelect | Role::Card => return None,
         Role::TextInput
         | Role::Search
         | Role::NumberInput
@@ -3061,7 +3114,6 @@ fn display_text(node: &Node) -> Option<String> {
         | Role::Statistic
         | Role::ExpansionTile
         | Role::CodeViewer
-        | Role::Card
         | Role::Dialog
         | Role::Drawer
         | Role::BottomSheet
@@ -3101,7 +3153,7 @@ fn display_text(node: &Node) -> Option<String> {
     }
 }
 
-// ---- Description-token helpers (mirrors GPUI layout descriptors) ------------
+// ---- Description-token helpers (mirrors HTML layout descriptors) ------------
 
 /// Cross/main axis alignment keyword.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3841,7 +3893,7 @@ mod tests {
         let scroll_box = &result.boxes["scroll"];
         approx_rect(scroll_box.rect, 0.0, 0.0, 300.0, 100.0);
         // Children overflow the 100px scroll viewport; last child extends below.
-        approx_rect(result.boxes["c3"].rect, 0.0, 120.0, 60.0, 60.0);
+        approx_rect(result.boxes["c3"].rect, 0.0, 144.0, 60.0, 60.0);
         assert_eq!(result.boxes["c2"].clip, Some(scroll_box.rect));
         assert_eq!(result.boxes["c3"].clip, Some(scroll_box.rect));
         assert_eq!(scroll_box.scroll_offset, Point::ZERO);
@@ -3927,7 +3979,7 @@ mod tests {
     }
 
     #[test]
-    fn description_helpers_match_gpui_semantics() {
+    fn description_helpers_match_html_semantics() {
         let grid = Node::new("g", Role::Grid, "G").description("cols=4 gap=16");
         assert_eq!(grid_spec(&grid), GridSpec { cols: 4, gap: 16 });
         assert_eq!(grid_spec(&Node::new("g", Role::Grid, "G")).cols, 2);
@@ -3987,7 +4039,7 @@ mod tests {
         let tooltip = result.boxes["btn/tooltip"].rect;
         assert!(tooltip.width > 0.0 && tooltip.height > 0.0);
         // Top placement overflows the viewport top, so it flips below the button.
-        approx(tooltip.y, 32.0 + 4.0);
+        approx(tooltip.y, 32.0 + 9.0);
         assert!(tooltip.x >= 8.0);
         assert!(result.order.iter().any(|id| id == "btn/tooltip"));
         assert_eq!(result.boxes["btn/tooltip"].clip, None);
@@ -4075,8 +4127,8 @@ mod tests {
         approx(progress.rect.width, 400.0);
         approx(progress.rect.height, 35.0);
         let spinner = &result.boxes["spinner"];
-        approx(spinner.rect.width, 16.0);
-        approx(spinner.rect.height, 16.0);
+        approx(spinner.rect.width, 18.0);
+        approx(spinner.rect.height, 18.0);
     }
 
     #[test]
@@ -4315,10 +4367,10 @@ mod tests {
         let mut engine = LayoutEngine::new();
         let result = engine.layout(&tooltip_tree, &theme, &mut text, Size::new(400.0, 300.0));
         let tip = result.boxes["tip"].rect;
-        approx(tip.x, 184.0);
+        approx(tip.x, 189.0);
         approx(tip.center().y, 190.0);
         let top = result.boxes["top"].rect;
-        approx(top.bottom(), 176.0);
+        approx(top.bottom(), 171.0);
     }
 
     #[test]
@@ -4596,14 +4648,14 @@ mod tests {
             engine.layout_with_scroll(&tree, &theme, &mut text, Size::new(300.0, 400.0), &offsets);
         let scroll_rect = result.boxes["scroll"].rect;
         approx_rect(scroll_rect, 0.0, 0.0, 200.0, 200.0);
-        // Model rect is y=200, painted rect is y=20 (offset 180).
-        approx_rect(result.boxes["clip"].rect, 0.0, 200.0, 180.0, 40.0);
+        // Model rect is y=212 (200 + 12px gap), painted rect is y=32 (offset 180).
+        approx_rect(result.boxes["clip"].rect, 0.0, 212.0, 180.0, 40.0);
         // A node's stored clip is its ancestor clip; its own overflow clip is
         // inherited by descendants in painted coordinates.
         assert_eq!(result.boxes["clip"].clip, Some(scroll_rect));
         let clip = result.boxes["inner"].clip.expect("overflow hidden clip");
         assert!(!clip.is_empty(), "clip under scroll must stay non-empty");
-        approx(clip.y, 20.0);
+        approx(clip.y, 32.0);
         approx(clip.height, 40.0);
     }
 
@@ -4668,5 +4720,107 @@ mod tests {
             Point::new(0.0, rich_metrics.offset_y)
         );
         assert!(!result.virtual_metrics.contains_key("cal"));
+    }
+
+    #[test]
+    fn description_size_flags_select_component_sizes() {
+        let theme = WgpuTheme::light();
+        let small = Node::new("small", Role::Button, "Next").description("small");
+        let style = theme.resolve_style(&small);
+        assert_eq!(style.height, Some(ResolvedDimension::Px(32.0)));
+        assert_eq!(
+            style.text.as_ref().and_then(|text| text.font_size),
+            Some(trel_theme::CompiledFontSize::Px(13.0))
+        );
+        let icon = Node::new("icon", Role::IconButton, "Search")
+            .description("sm")
+            .value("search");
+        let style = theme.resolve_style(&icon);
+        assert_eq!(style.width, Some(ResolvedDimension::Px(32.0)));
+        assert_eq!(style.height, Some(ResolvedDimension::Px(32.0)));
+        let avatar = Node::new("avatar", Role::Avatar, "Ada Lovelace").description("lg");
+        let style = theme.resolve_style(&avatar);
+        assert_eq!(style.width, Some(ResolvedDimension::Px(44.0)));
+
+        let spinner = Node::new("spinner", Role::Spinner, "Loading");
+        let style = theme.resolve_style(&spinner);
+        assert_eq!(style.width, Some(ResolvedDimension::Px(18.0)));
+        let small_spinner = Node::new("spinner", Role::Spinner, "Loading").description("sm");
+        let style = theme.resolve_style(&small_spinner);
+        assert_eq!(style.width, Some(ResolvedDimension::Px(14.0)));
+        let large_spinner = Node::new("spinner", Role::Spinner, "Loading").description("lg");
+        let style = theme.resolve_style(&large_spinner);
+        assert_eq!(style.width, Some(ResolvedDimension::Px(26.0)));
+
+        let line = Node::new("s", Role::Skeleton, "");
+        let style = theme.resolve_style(&line);
+        assert_eq!(style.height, Some(ResolvedDimension::Px(10.0)));
+        assert_eq!(style.radius.and_then(|radius| radius.top_left), Some(6.0));
+        let circle = Node::new("s", Role::Skeleton, "").description("circle");
+        let style = theme.resolve_style(&circle);
+        assert_eq!(style.width, Some(ResolvedDimension::Px(36.0)));
+        assert_eq!(style.height, Some(ResolvedDimension::Px(36.0)));
+        assert_eq!(style.radius.and_then(|radius| radius.top_left), Some(999.0));
+        let title = Node::new("s", Role::Skeleton, "").description("title");
+        assert_eq!(
+            theme.resolve_style(&title).height,
+            Some(ResolvedDimension::Px(18.0))
+        );
+        let pill = Node::new("s", Role::Skeleton, "").description("pill");
+        assert_eq!(
+            theme.resolve_style(&pill).height,
+            Some(ResolvedDimension::Px(26.0))
+        );
+        let block = Node::new("s", Role::Skeleton, "")
+            .description("block")
+            .value("46%");
+        let style = theme.resolve_style(&block);
+        assert_eq!(style.height, Some(ResolvedDimension::Px(64.0)));
+        assert_eq!(style.width, Some(ResolvedDimension::Percent(46.0)));
+    }
+
+    #[test]
+    fn toolbar_min_height_grows_around_field_wrapped_controls() {
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App").child(
+                Node::new("toolbar", Role::Toolbar, "Toolbar")
+                    .style(NodeStyle::new().padding(trel_core::Edges::all(CoreDimension::px(10.0))))
+                    .child(
+                        Node::new("search", Role::Search, "Search")
+                            .description("Filter")
+                            .style(NodeStyle::new().with_width(CoreDimension::px(220.0))),
+                    ),
+            ),
+        );
+        let mut engine = LayoutEngine::new();
+        let layout = engine.layout(&tree, &theme, &mut text, Size::new(400.0, 200.0));
+        let toolbar = layout.boxes["toolbar"].rect;
+        let search = layout.boxes["search"].rect;
+        assert!(search.bottom() <= toolbar.bottom() + 0.01);
+        assert!(toolbar.height > 70.0, "toolbar should grow: {toolbar:?}");
+    }
+
+    #[test]
+    fn overlay_child_does_not_collapse_button_label_width() {
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "App").child(
+                Node::new("trigger", Role::Button, "Hover or focus me").child(
+                    Node::new("tip", Role::Tooltip, "More info").style(
+                        NodeStyle::new()
+                            .with_width(CoreDimension::px(180.0))
+                            .with_height(CoreDimension::px(52.0)),
+                    ),
+                ),
+            ),
+        );
+        let mut engine = LayoutEngine::new();
+        let layout = engine.layout(&tree, &theme, &mut text, Size::new(400.0, 200.0));
+        let trigger = layout.boxes["trigger"].rect;
+        assert!(trigger.width > 110.0, "trigger: {trigger:?}");
+        assert!((trigger.height - 36.0).abs() < 0.01, "trigger: {trigger:?}");
     }
 }

@@ -402,7 +402,7 @@ impl Source {
 /// `required`, `read_only`, `busy`, `invalid`) describe application-level semantics.
 /// The transient pointer/drag states (`hovered`, `pressed`, `dragging`, `drop_target`)
 /// are optional semantic-tree mirrors of host interaction: renderers may keep purely
-/// visual hover/press feedback renderer-local (CSS `:hover`/`:active`, GPUI hover
+/// visual hover/press feedback renderer-local (CSS `:hover`/`:active`, native hover
 /// style) without writing it into the tree. Hosts, tests and agents that need to
 /// observe or drive hover/press/drag state set these fields explicitly. All four
 /// default to `false`, are omitted from JSON when false, and old JSON without them

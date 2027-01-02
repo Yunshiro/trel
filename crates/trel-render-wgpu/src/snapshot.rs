@@ -1,6 +1,6 @@
 //! Deterministic render fixtures for the wgpu backend.
 //!
-//! Unlike the GPUI software fallback snapshots, these fixtures exercise the
+//! Unlike CPU fallback snapshots, these fixtures exercise the
 //! real layout + text rasterization + wgpu paint path (`LayoutEngine` →
 //! `SceneBuilder` → `WgpuRenderer`). They are intended for golden PNG tests
 //! and manual visual checks on machines with a GPU or a software adapter.
@@ -221,14 +221,8 @@ pub fn role_sample_node(role: Role) -> Node {
         Row => Node::new("sample", Row, "")
             .child(Node::new("sample/cell-1", Cell, "").value("Ada Lovelace"))
             .child(Node::new("sample/cell-2", Cell, "").value("Engineer")),
-        Card => Node::new("sample", Card, "Card title").child(
-            sample_text("sample/body", "Card body copy").style(NodeStyle::new().margin(Edges {
-                top: Some(px(28.0)),
-                right: None,
-                bottom: None,
-                left: None,
-            })),
-        ),
+        Card => Node::new("sample", Card, "Card title")
+            .child(sample_text("sample/body", "Card body copy")),
         List => Node::new("sample", List, "Inbox")
             .description("max-h=180")
             .children(vec![

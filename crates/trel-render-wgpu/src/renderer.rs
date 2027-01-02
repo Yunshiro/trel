@@ -31,6 +31,12 @@ const EDIT_ACCENT_COLOR: Color = Color::new(0.23, 0.51, 0.96, 1.0);
 /// Callback type for semantic action events produced by input handling.
 pub type ActionCallback = Arc<dyn Fn(ActionEvent) + Send + Sync>;
 
+/// Optional host file-picker callback used when an `Upload` control is
+/// activated by pointer/keyboard. Return selected paths (empty on cancel); the
+/// renderer mirrors them through `InputEvent::FilesDropped` so the Upload
+/// summary and declared action behave like a native file choice.
+pub type FilePickerCallback = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// Options for launching the native wgpu window.
 #[derive(Clone)]
 pub struct RenderOptions {
@@ -63,6 +69,8 @@ pub struct RenderOptions {
     /// dispatch the action through their own runtime and rebuild the renderer
     /// with the new tree.
     pub on_action: Option<ActionCallback>,
+    /// Optional host hook that opens a native file picker for Upload clicks.
+    pub on_file_picker: Option<FilePickerCallback>,
 }
 
 impl Default for RenderOptions {
@@ -71,13 +79,14 @@ impl Default for RenderOptions {
             title: "Trel".to_string(),
             size: Size::new(1280.0, 800.0),
             scale_factor: None,
-            theme: Theme::shadcn_zinc(),
+            theme: Theme::zinc(),
             scheme: ColorScheme::from_env(),
             allow_local_images: false,
             asset_root: None,
             interactive_motion: true,
             reduced_motion: false,
             on_action: None,
+            on_file_picker: None,
         }
     }
 }
@@ -276,16 +285,35 @@ impl NativeRenderer {
     fn sync_motion_tree(&mut self, tree: &SemanticTree) {
         let mut live = Vec::new();
         let mut overlays = Vec::new();
+        let hovered = self.input.hovered.clone();
+        let pressed = self.input.pressed.clone();
+        let mut nodes: HashMap<&str, &Node> = HashMap::new();
+        let mut parents: HashMap<&str, &str> = HashMap::new();
         for (node, _) in tree.flatten() {
             live.push(node.id.clone());
+            nodes.insert(node.id.as_str(), node);
+            for child in &node.children {
+                parents.insert(child.id.as_str(), node.id.as_str());
+            }
+        }
+        for (node, _) in tree.flatten() {
             if is_overlay_role(node.role) {
-                if let Some(spec) = overlay_entrance_spec(node.role) {
-                    overlays.push((node.id.clone(), spec.duration, spec.slide));
+                let visible = node.role != Role::Tooltip
+                    || tooltip_is_visible(
+                        node,
+                        &tree.root.id,
+                        &nodes,
+                        &parents,
+                        hovered.as_deref(),
+                        self.input.focused.as_deref(),
+                    );
+                if visible {
+                    if let Some(spec) = overlay_entrance_spec(node.role) {
+                        overlays.push((node.id.clone(), spec.duration, spec.slide));
+                    }
                 }
             }
         }
-        let hovered = self.input.hovered.clone();
-        let pressed = self.input.pressed.clone();
         let focused = self.input.focused.clone().filter(|id| {
             self.input.focus_visible
                 || tree
@@ -576,6 +604,7 @@ impl NativeRenderer {
             },
             overlay_offsets,
             focus_visible: self.input.focus_visible,
+            calendar_focus: self.input.calendar_focus.clone(),
         };
         let override_ref = (!overrides.is_empty()).then_some(&overrides);
         let mut scene = SceneBuilder::build_with_options(
@@ -891,10 +920,23 @@ impl NativeRenderer {
 
     pub fn accessibility_tree(&self, layout: &LayoutResult) -> AccessibilityTree {
         let tree = self.effective_tree();
+        let tree = modal_accessible_subtree(&tree);
         a11y::build_tree_with_bounds(
             &tree,
             a11y::bounds_from_layout_for_tree(&tree, layout, self.scale_factor),
         )
+    }
+
+    /// Whether an active modal overlay should lock host background scrolling.
+    pub fn scroll_locked(&self) -> bool {
+        let entries = overlay_entries(&self.tree);
+        top_modal(&entries).is_some()
+    }
+
+    /// Topmost modal overlay node id, if any.
+    pub fn modal_overlay_id(&self) -> Option<String> {
+        let entries = overlay_entries(&self.tree);
+        top_modal(&entries).map(|entry| entry.node_id.clone())
     }
 
     /// Renders the tree offscreen into a GPU-backed RGBA image.
@@ -1069,6 +1111,11 @@ fn apply_effective_state(
     pressed: Option<&str>,
 ) {
     let is_focused = focused == Some(node.id.as_str());
+    if node.role == Role::Upload {
+        if let Some(summary) = input.upload_selected.get(&node.id) {
+            node.value = Some(summary.clone());
+        }
+    }
     if let Some(edit) = input.edits.get(&node.id) {
         let mut value = edit.value.clone();
         if is_focused {
@@ -1110,6 +1157,30 @@ fn apply_effective_state(
     for child in &mut node.children {
         apply_effective_state(child, input, focused, hovered, pressed);
     }
+}
+
+fn retain_node_path(node: &Node, target_id: &str) -> Option<Node> {
+    if node.id == target_id {
+        return Some(node.clone());
+    }
+    for child in &node.children {
+        if let Some(retained) = retain_node_path(child, target_id) {
+            let mut ancestor = node.clone();
+            ancestor.children = vec![retained];
+            return Some(ancestor);
+        }
+    }
+    None
+}
+
+fn modal_accessible_subtree(tree: &SemanticTree) -> SemanticTree {
+    let entries = overlay_entries(tree);
+    let Some(entry) = top_modal(&entries) else {
+        return tree.clone();
+    };
+    retain_node_path(&tree.root, &entry.node_id)
+        .map(SemanticTree::new)
+        .unwrap_or_else(|| tree.clone())
 }
 
 fn tree_contains_node(root: &Node, id: &str) -> bool {
@@ -1237,12 +1308,30 @@ fn tree_has_continuous_motion(tree: &SemanticTree) -> bool {
         matches!(
             node.role,
             Role::Spinner | Role::RefreshIndicator | Role::Skeleton
-        ) || node.state.busy
+        ) || (node.role == Role::Progress
+            && node
+                .value
+                .as_deref()
+                .and_then(|value| {
+                    value
+                        .trim()
+                        .trim_end_matches('%')
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
+                })
+                .is_none())
+            || node.state.busy
     })
 }
 
 fn apply_layout_state(node: &mut Node, input: &InputState, focused: Option<&str>) {
     let is_focused = focused == Some(node.id.as_str());
+    if node.role == Role::Upload {
+        if let Some(summary) = input.upload_selected.get(&node.id) {
+            node.value = Some(summary.clone());
+        }
+    }
     if let Some(edit) = input.edits.get(&node.id) {
         let mut value = edit.value.clone();
         if is_focused {
@@ -1311,7 +1400,7 @@ mod tests {
     }
 
     fn renderer(tree: SemanticTree) -> NativeRenderer {
-        NativeRenderer::new(tree, &Theme::shadcn_zinc(), ColorScheme::Light, 1.0)
+        NativeRenderer::new(tree, &Theme::zinc(), ColorScheme::Light, 1.0)
     }
 
     fn scene_fill_for(scene: &Scene, rect: crate::types::Rect) -> Option<crate::types::Color> {

@@ -1,6 +1,6 @@
-# Design tokens for the default shadcn/ui New York + Zinc baseline.
-# Loaded by crates/trel-theme and consumed by HTML and GPUI renderers.
-# This file intentionally mirrors the built-in `shadcn-zinc` theme; edit values or
+# Design tokens for the default Trel Zinc baseline.
+# Loaded by crates/trel-theme and consumed by HTML and native renderers.
+# This file intentionally mirrors the built-in `zinc` theme; edit values or
 # add `[css]` / `[component.<key>]` sections to customize a project.
 extends = "light"
 

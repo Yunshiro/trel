@@ -64,6 +64,11 @@ pub enum InputEvent {
         position: Point,
         path: String,
     },
+    /// Multiple files were dropped at once (browser-like multi-file paste/drop).
+    FilesDropped {
+        position: Point,
+        paths: Vec<String>,
+    },
 }
 
 /// Pointer button associated with a pointer event.
@@ -656,9 +661,12 @@ pub struct InputState {
     /// Whether focus should paint focus-visible styling (true after keyboard
     /// navigation, false for pointer focus on non-text controls).
     pub focus_visible: bool,
+    pub upload_selected: HashMap<String, String>,
     pub edits: HashMap<String, EditState>,
     pub scroll_offsets: HashMap<String, Point>,
     pub preedit: Option<String>,
+    /// Roving focused day for each Calendar node (keyed by node id).
+    pub calendar_focus: HashMap<String, (i32, u32, u32)>,
     /// Previously focused node, used to restore focus after closing overlays.
     pub previous_focus: Option<String>,
     /// Stack of previously focused nodes (oldest first, bounded).
@@ -856,7 +864,11 @@ impl InputState {
                     self.pressed = target
                         .as_deref()
                         .and_then(|id| index.node(id))
-                        .filter(|node| node.state.enabled && is_interactive_node(node))
+                        .filter(|node| {
+                            node.state.enabled
+                                && !disabled_by_segmented_parent(&index, node)
+                                && is_interactive_node(node)
+                        })
                         .map(|node| node.id.clone());
                     let click_count = target
                         .as_deref()
@@ -867,7 +879,10 @@ impl InputState {
                         self.clear_focus();
                         return events;
                     };
-                    if target_node.state.enabled && is_focusable_node(target_node) {
+                    if target_node.state.enabled
+                        && !disabled_by_segmented_parent(&index, target_node)
+                        && is_focusable_node(target_node)
+                    {
                         self.focus_visible = focus_visible_role(target_node.role);
                         self.focus_target(Some(target_node), &mut events);
                         if is_editable_node(target_node) {
@@ -958,6 +973,9 @@ impl InputState {
                     {
                         if pressed_id == release_id {
                             if let Some(node) = index.node(pressed_id) {
+                                if disabled_by_segmented_parent(&index, node) {
+                                    return events;
+                                }
                                 if node.role == Role::TagInput {
                                     if let Some(arg) = tag_remove_hit(node, layout, position) {
                                         if let Some(edit) = self.edits.get_mut(&node.id) {
@@ -981,6 +999,13 @@ impl InputState {
                                 if let Some((action, arg)) =
                                     synthesized_click(node, layout, position)
                                 {
+                                    if node.role == Role::Calendar {
+                                        if let Some(date) =
+                                            arg.as_deref().and_then(crate::content::parse_iso_date)
+                                        {
+                                            self.calendar_focus.insert(node.id.clone(), date);
+                                        }
+                                    }
                                     events.push(ActionEvent {
                                         node_id: node.id.clone(),
                                         role: node.role,
@@ -1044,40 +1069,26 @@ impl InputState {
                 }
             }
             InputEvent::FileDropped { position, path } => {
-                if let Some(modal_id) = modal_id.as_deref() {
-                    if !modal_contains_point(&index, layout, modal_id, position) {
-                        return events;
-                    }
-                }
-                let target = self
-                    .hit_test_scoped(tree, &index, layout, position, modal_id.as_deref())
-                    .map(|node| node.id.clone());
-                if let Some(upload_id) = target
-                    .as_deref()
-                    .and_then(|id| nearest_role_ancestor(&index, id, Role::Upload))
-                {
-                    if let Some(node) = index.node(&upload_id) {
-                        if node.state.enabled {
-                            let action = if node.actions.contains(&Action::Drag) {
-                                Some(Action::Drag)
-                            } else {
-                                first_declared_action(
-                                    node,
-                                    &[Action::Click, Action::Press, Action::Select],
-                                )
-                            };
-                            if let Some(action) = action {
-                                self.hovered = Some(node.id.clone());
-                                events.push(ActionEvent {
-                                    node_id: node.id.clone(),
-                                    role: node.role,
-                                    action,
-                                    arg: Some(upload_file_summary(&path)),
-                                });
-                            }
-                        }
-                    }
-                }
+                self.handle_upload_drop(
+                    tree,
+                    &index,
+                    layout,
+                    modal_id.as_deref(),
+                    position,
+                    &[path],
+                    &mut events,
+                );
+            }
+            InputEvent::FilesDropped { position, paths } => {
+                self.handle_upload_drop(
+                    tree,
+                    &index,
+                    layout,
+                    modal_id.as_deref(),
+                    position,
+                    &paths,
+                    &mut events,
+                );
             }
             InputEvent::FocusNext => {
                 self.focus_visible = true;
@@ -1449,7 +1460,7 @@ impl InputState {
             self.clear_focus();
             return;
         };
-        if !node.state.enabled {
+        if !node.state.enabled || disabled_by_segmented_parent(index, node) {
             self.clear_focus();
             return;
         }
@@ -1457,6 +1468,9 @@ impl InputState {
             return;
         }
         if self.handle_radio_navigation(index, node, key, events) {
+            return;
+        }
+        if self.handle_segmented_navigation(index, node, key, events) {
             return;
         }
         if self.handle_expansion_navigation(node, key, events) {
@@ -1853,6 +1867,60 @@ impl InputState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn handle_upload_drop(
+        &mut self,
+        tree: &SemanticTree,
+        index: &NodeIndex<'_>,
+        layout: &LayoutResult,
+        modal_id: Option<&str>,
+        position: Point,
+        paths: &[String],
+        events: &mut Vec<ActionEvent>,
+    ) {
+        if let Some(modal_id) = modal_id {
+            if !modal_contains_point(index, layout, modal_id, position) {
+                return;
+            }
+        }
+        let Some(target) = self
+            .hit_test_scoped(tree, index, layout, position, modal_id)
+            .map(|node| node.id.clone())
+        else {
+            return;
+        };
+        let Some(upload_id) = nearest_role_ancestor(index, &target, Role::Upload) else {
+            return;
+        };
+        let Some(node) = index.node(&upload_id) else {
+            return;
+        };
+        if !node.state.enabled {
+            return;
+        }
+        let action = if node.actions.contains(&Action::Drag) {
+            Some(Action::Drag)
+        } else {
+            first_declared_action(node, &[Action::Click, Action::Press, Action::Select])
+        };
+        let Some(action) = action else {
+            return;
+        };
+        let summary = upload_files_summary(paths);
+        if summary.is_empty() {
+            return;
+        }
+        self.hovered = Some(node.id.clone());
+        self.upload_selected
+            .insert(node.id.clone(), summary.clone());
+        events.push(ActionEvent {
+            node_id: node.id.clone(),
+            role: node.role,
+            action,
+            arg: Some(summary),
+        });
+    }
+
     fn focus_step(
         &mut self,
         tree: &SemanticTree,
@@ -1867,9 +1935,12 @@ impl InputState {
             .iter()
             .filter(|id| {
                 layout.boxes.contains_key(id.as_str())
-                    && index
-                        .node(id.as_str())
-                        .is_some_and(|node| node.state.enabled && is_focusable_node(node))
+                    && index.node(id.as_str()).is_some_and(|node| {
+                        node.state.enabled
+                            && !disabled_by_segmented_parent(index, node)
+                            && is_focusable_node(node)
+                            && self.is_tab_stop(index, layout, node)
+                    })
                     && modal_id
                         .as_deref()
                         .is_none_or(|modal| is_in_subtree(index, id.as_str(), modal))
@@ -1892,6 +1963,138 @@ impl InputState {
         if let Some(node) = index.node(&order[next]) {
             self.focus_target(Some(node), events);
         }
+    }
+
+    /// Whether `node` is the roving Tab stop for its group. Groups modeled in
+    /// HTML as roving tabindex containers (tabs, radios, segmented controls,
+    /// menus, tree rows, option lists) expose a single Tab stop; arrow keys
+    /// move focus inside the group.
+    fn is_tab_stop(&self, index: &NodeIndex<'_>, layout: &LayoutResult, node: &Node) -> bool {
+        let parent = index.parent(&node.id).and_then(|id| index.node(id));
+        match node.role {
+            Role::Tab => {
+                if parent.is_some_and(|parent| parent.role == Role::TabList) {
+                    let members: Vec<&Node> = parent
+                        .unwrap()
+                        .children
+                        .iter()
+                        .filter(|child| child.role == Role::Tab && child.state.enabled)
+                        .collect();
+                    return self.roving_tab_stop(&members, &node.id, |child| child.state.selected);
+                }
+                true
+            }
+            Role::Radio => {
+                if let Some(parent) = parent {
+                    let members: Vec<&Node> = parent
+                        .children
+                        .iter()
+                        .filter(|child| child.role == Role::Radio && child.state.enabled)
+                        .collect();
+                    if members.len() > 1 {
+                        return self.roving_tab_stop(&members, &node.id, |child| {
+                            child.state.checked == Some(true)
+                        });
+                    }
+                }
+                true
+            }
+            Role::SegmentedButton => {
+                let has_segments = node
+                    .children
+                    .iter()
+                    .any(|child| child.role == Role::Button && child.state.enabled);
+                !has_segments
+            }
+            Role::TreeView => {
+                let mut rows = Vec::new();
+                collect_visible_tree_rows(node, layout, &mut rows);
+                rows.is_empty()
+            }
+            Role::Button => {
+                if let Some(parent) = parent {
+                    if parent.role == Role::SegmentedButton {
+                        let members: Vec<&Node> = parent
+                            .children
+                            .iter()
+                            .filter(|child| {
+                                child.role == Role::Button
+                                    && child.state.enabled
+                                    && parent.state.enabled
+                            })
+                            .collect();
+                        if members.is_empty() {
+                            return false;
+                        }
+                        return self
+                            .roving_tab_stop(&members, &node.id, |child| child.state.selected);
+                    }
+                    if matches!(parent.role, Role::PopupMenu | Role::ContextMenu) {
+                        let members: Vec<&Node> = parent
+                            .children
+                            .iter()
+                            .filter(|child| child.state.enabled && !child.actions.is_empty())
+                            .collect();
+                        if members.is_empty() {
+                            return false;
+                        }
+                        return self.roving_tab_stop(&members, &node.id, |_| false);
+                    }
+                }
+                self.option_list_tab_stop(index, node)
+            }
+            Role::Checkbox => self.option_list_tab_stop(index, node),
+            Role::ListItem | Role::Row => {
+                if let Some(tree_id) = nearest_role_ancestor(index, &node.id, Role::TreeView) {
+                    if let Some(root) = index.node(&tree_id) {
+                        let mut rows = Vec::new();
+                        collect_visible_tree_rows(root, layout, &mut rows);
+                        if rows.iter().any(|row| row.id == node.id) {
+                            return self
+                                .roving_tab_stop(&rows, &node.id, |child| child.state.selected);
+                        }
+                    }
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+
+    fn roving_tab_stop(
+        &self,
+        members: &[&Node],
+        id: &str,
+        selected: impl Fn(&Node) -> bool,
+    ) -> bool {
+        if members.is_empty() {
+            return true;
+        }
+        let preferred = self
+            .focused
+            .as_deref()
+            .and_then(|focused| members.iter().find(|member| member.id == focused).copied())
+            .or_else(|| members.iter().find(|member| selected(member)).copied())
+            .or_else(|| members.first().copied());
+        preferred.is_some_and(|member| member.id == id)
+    }
+
+    fn option_list_tab_stop(&self, index: &NodeIndex<'_>, node: &Node) -> bool {
+        let Some(root_id) = nearest_role_ancestor(index, &node.id, Role::MultiSelect) else {
+            return true;
+        };
+        let Some(root) = index.node(&root_id) else {
+            return true;
+        };
+        if root.id == node.id {
+            return true;
+        }
+        let mut members = Vec::new();
+        collect_option_nodes(root, &mut members);
+        if members.iter().any(|member| member.id == node.id) {
+            return self.roving_tab_stop(&members, &node.id, |_| false);
+        }
+        true
     }
 
     fn focus_target(&mut self, node: Option<&Node>, events: &mut Vec<ActionEvent>) -> bool {
@@ -1928,6 +2131,11 @@ impl InputState {
             self.hovered = command_palette_items(node, &query)
                 .first()
                 .map(|item| item.id.clone());
+        }
+        if node.role == Role::Calendar {
+            self.calendar_focus
+                .entry(node.id.clone())
+                .or_insert_with(|| calendar_focus_date(node));
         }
         if changed && node.actions.contains(&Action::Focus) {
             events.push(ActionEvent {
@@ -2032,7 +2240,12 @@ impl InputState {
         if node.role != Role::Radio
             || !matches!(
                 key,
-                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+                Key::ArrowLeft
+                    | Key::ArrowRight
+                    | Key::ArrowUp
+                    | Key::ArrowDown
+                    | Key::Home
+                    | Key::End
             )
         {
             return false;
@@ -2056,10 +2269,11 @@ impl InputState {
             .position(|candidate| candidate.id == node.id)
             .unwrap_or(0);
         let forward = matches!(key, Key::ArrowRight | Key::ArrowDown);
-        let next = if forward {
-            (position + 1) % siblings.len()
-        } else {
-            (position + siblings.len() - 1) % siblings.len()
+        let next = match key {
+            Key::Home => 0,
+            Key::End => siblings.len() - 1,
+            _ if forward => (position + 1) % siblings.len(),
+            _ => (position + siblings.len() - 1) % siblings.len(),
         };
         let target = siblings[next];
         if target.id != node.id {
@@ -2074,6 +2288,53 @@ impl InputState {
                     arg: None,
                 });
             }
+        }
+        true
+    }
+
+    fn handle_segmented_navigation(
+        &mut self,
+        index: &NodeIndex<'_>,
+        node: &Node,
+        key: Key,
+        events: &mut Vec<ActionEvent>,
+    ) -> bool {
+        if node.role != Role::Button
+            || !matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End)
+        {
+            return false;
+        }
+        let Some(parent) = index.parent(&node.id).and_then(|id| index.node(id)) else {
+            return false;
+        };
+        if parent.role != Role::SegmentedButton {
+            return false;
+        }
+        if !parent.state.enabled {
+            return true;
+        }
+        let members: Vec<&Node> = parent
+            .children
+            .iter()
+            .filter(|child| child.role == Role::Button && child.state.enabled)
+            .collect();
+        if members.is_empty() {
+            return true;
+        }
+        let position = members
+            .iter()
+            .position(|candidate| candidate.id == node.id)
+            .unwrap_or(0);
+        let next = match key {
+            Key::Home => 0,
+            Key::End => members.len() - 1,
+            Key::ArrowRight => (position + 1) % members.len(),
+            Key::ArrowLeft => (position + members.len() - 1) % members.len(),
+            _ => position,
+        };
+        let target = members[next];
+        if target.id != node.id {
+            self.focus_target(Some(target), events);
         }
         true
     }
@@ -2348,49 +2609,99 @@ impl InputState {
         if node.role != Role::Calendar {
             return false;
         }
-        let delta_days = match key {
-            Key::ArrowLeft => Some(-1i64),
-            Key::ArrowRight => Some(1i64),
-            Key::ArrowUp => Some(-7i64),
-            Key::ArrowDown => Some(7i64),
-            _ => None,
-        };
-        let date = calendar_date(node);
-        let next = if let Some(delta) = delta_days {
-            add_days(date, delta)
-        } else {
-            match key {
-                Key::PageUp => add_months(date, -1),
-                Key::PageDown => add_months(date, 1),
-                Key::Home => {
-                    let weekday = weekday_monday_zero(date);
-                    add_days(date, -(weekday as i64))
-                }
-                Key::End => {
-                    let weekday = weekday_monday_zero(date);
-                    add_days(date, 6 - weekday as i64)
-                }
-                _ => return false,
+        let (display_year, display_month) = geometry::calendar_month(node);
+        let max_day = crate::content::days_in_month(display_year, display_month);
+        let selected = calendar_date(node);
+        let mut focus = self
+            .calendar_focus
+            .get(&node.id)
+            .copied()
+            .filter(|(year, month, _)| *year == display_year && *month == display_month)
+            .unwrap_or(
+                if selected.0 == display_year && selected.1 == display_month {
+                    selected
+                } else {
+                    (display_year, display_month, 1)
+                },
+            );
+        focus.2 = focus.2.clamp(1, max_day.max(1));
+        match key {
+            Key::ArrowLeft => {
+                focus.2 = focus.2.saturating_sub(1).max(1);
+                self.calendar_focus.insert(node.id.clone(), focus);
+                true
             }
-        };
-        let iso = format!("{:04}-{:02}-{:02}", next.0, next.1, next.2);
-        if let Some(action) = first_declared_action(
-            node,
-            &[
-                Action::SetValue,
-                Action::Select,
-                Action::Click,
-                Action::Press,
-            ],
-        ) {
-            events.push(ActionEvent {
-                node_id: node.id.clone(),
-                role: node.role,
-                action,
-                arg: Some(iso),
-            });
+            Key::ArrowRight => {
+                focus.2 = (focus.2 + 1).min(max_day);
+                self.calendar_focus.insert(node.id.clone(), focus);
+                true
+            }
+            Key::ArrowUp => {
+                focus.2 = focus.2.saturating_sub(7).max(1);
+                self.calendar_focus.insert(node.id.clone(), focus);
+                true
+            }
+            Key::ArrowDown => {
+                focus.2 = (focus.2 + 7).min(max_day);
+                self.calendar_focus.insert(node.id.clone(), focus);
+                true
+            }
+            Key::Home => {
+                focus.2 = 1;
+                self.calendar_focus.insert(node.id.clone(), focus);
+                true
+            }
+            Key::End => {
+                focus.2 = max_day;
+                self.calendar_focus.insert(node.id.clone(), focus);
+                true
+            }
+            Key::PageUp | Key::PageDown => {
+                let delta = if key == Key::PageUp { -1 } else { 1 };
+                let next = add_months((display_year, display_month, 1), delta);
+                let iso = format!("{:04}-{:02}-{:02}", next.0, next.1, next.2);
+                self.calendar_focus.insert(node.id.clone(), next);
+                if let Some(action) = first_declared_action(
+                    node,
+                    &[
+                        Action::SetValue,
+                        Action::Select,
+                        Action::Click,
+                        Action::Press,
+                    ],
+                ) {
+                    events.push(ActionEvent {
+                        node_id: node.id.clone(),
+                        role: node.role,
+                        action,
+                        arg: Some(iso),
+                    });
+                }
+                true
+            }
+            Key::Enter | Key::Character(' ') => {
+                self.calendar_focus.insert(node.id.clone(), focus);
+                let iso = format!("{:04}-{:02}-{:02}", focus.0, focus.1, focus.2);
+                if let Some(action) = first_declared_action(
+                    node,
+                    &[
+                        Action::SetValue,
+                        Action::Select,
+                        Action::Click,
+                        Action::Press,
+                    ],
+                ) {
+                    events.push(ActionEvent {
+                        node_id: node.id.clone(),
+                        role: node.role,
+                        action,
+                        arg: Some(iso),
+                    });
+                }
+                true
+            }
+            _ => false,
         }
-        true
     }
 
     fn handle_tree_navigation(
@@ -2403,7 +2714,7 @@ impl InputState {
     ) -> bool {
         if !matches!(
             key,
-            Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
+            Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End
         ) {
             return false;
         }
@@ -2419,10 +2730,9 @@ impl InputState {
             return true;
         }
         if node.id == tree_root.id {
-            let target = if matches!(key, Key::ArrowUp) {
-                rows[rows.len() - 1]
-            } else {
-                rows[0]
+            let target = match key {
+                Key::ArrowUp | Key::End => rows[rows.len() - 1],
+                _ => rows[0],
             };
             self.focus_target(Some(target), events);
             return true;
@@ -2491,6 +2801,12 @@ impl InputState {
                         parent = index.parent(id);
                     }
                 }
+            }
+            Key::Home => {
+                self.focus_target(Some(rows[0]), events);
+            }
+            Key::End => {
+                self.focus_target(Some(rows[rows.len() - 1]), events);
             }
             _ => {}
         }
@@ -2587,39 +2903,21 @@ fn calendar_date(node: &Node) -> (i32, u32, u32) {
             }
         }
     }
+    let (year, month) = geometry::calendar_month(node);
+    if (year, month) != (DEFAULT_CALENDAR_DATE.0, DEFAULT_CALENDAR_DATE.1) {
+        return (year, month, 1);
+    }
     DEFAULT_CALENDAR_DATE
 }
 
-fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
-    let year = i64::from(year) - if month <= 2 { 1 } else { 0 };
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
-    let mp = (month as i64 + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-fn civil_from_days(days: i64) -> (i32, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (
-        (year + if month <= 2 { 1 } else { 0 }) as i32,
-        month as u32,
-        day as u32,
-    )
-}
-
-fn add_days(date: (i32, u32, u32), delta: i64) -> (i32, u32, u32) {
-    let days = days_from_civil(date.0, date.1, date.2) + delta;
-    civil_from_days(days)
+fn calendar_focus_date(node: &Node) -> (i32, u32, u32) {
+    let selected = calendar_date(node);
+    let (year, month) = geometry::calendar_month(node);
+    if selected.0 == year && selected.1 == month {
+        selected
+    } else {
+        (year, month, 1)
+    }
 }
 
 fn add_months(date: (i32, u32, u32), delta: i32) -> (i32, u32, u32) {
@@ -2631,12 +2929,6 @@ fn add_months(date: (i32, u32, u32), delta: i32) -> (i32, u32, u32) {
         .min(crate::content::days_in_month(year, month))
         .max(1);
     (year, month, day)
-}
-
-/// Weekday with Monday = 0 for the given civil date.
-fn weekday_monday_zero(date: (i32, u32, u32)) -> u32 {
-    // 1970-01-01 was a Thursday (Monday = 3).
-    (days_from_civil(date.0, date.1, date.2) + 3).rem_euclid(7) as u32
 }
 
 struct NodeIndex<'a> {
@@ -2675,6 +2967,7 @@ impl<'a> NodeIndex<'a> {
     }
 }
 
+/// Weekday with Monday = 0 for the given civil date.
 fn close_event(node: &Node) -> ActionEvent {
     ActionEvent {
         node_id: node.id.clone(),
@@ -3052,15 +3345,22 @@ fn preferred_action(node: &Node, actions: &[Action]) -> Option<Action> {
         .find(|action| node.actions.contains(action))
 }
 
-fn upload_file_summary(path: &str) -> String {
-    let name = std::path::Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path);
-    if name.chars().count() <= 240 {
-        name.to_string()
+fn upload_files_summary(paths: &[String]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for path in paths {
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(path.as_str());
+        if !name.is_empty() {
+            names.push(name);
+        }
+    }
+    let joined = names.join(", ");
+    if joined.chars().count() <= 240 {
+        joined
     } else {
-        let mut out: String = name.chars().take(237).collect();
+        let mut out: String = joined.chars().take(237).collect();
         out.push_str("...");
         out
     }
@@ -3130,6 +3430,11 @@ fn synthesized_click(
             let star = geometry::rating_hit(node, rect, point)?;
             let action = preferred_action(node, &[Action::SetValue, Action::Click])?;
             Some((action, Some(star.to_string())))
+        }
+        Role::Carousel => {
+            let slide = geometry::carousel_hit(node, rect, point)?;
+            let action = preferred_action(node, &[Action::SetValue, Action::Click])?;
+            Some((action, Some(slide.to_string())))
         }
         _ => None,
     }
@@ -3220,6 +3525,18 @@ fn is_interactive_node(node: &Node) -> bool {
     is_editable_role(node.role) || is_focusable_role(node.role) || !node.actions.is_empty()
 }
 
+/// A disabled SegmentedButton group disables its child Button segments like
+/// the HTML renderer (all segments get `disabled` and no action attribute).
+fn disabled_by_segmented_parent(index: &NodeIndex<'_>, node: &Node) -> bool {
+    if node.role != Role::Button {
+        return false;
+    }
+    index
+        .parent(&node.id)
+        .and_then(|parent_id| index.node(parent_id))
+        .is_some_and(|parent| parent.role == Role::SegmentedButton && !parent.state.enabled)
+}
+
 fn is_scrollable_node(node: &Node) -> bool {
     matches!(
         node.role,
@@ -3238,7 +3555,10 @@ fn is_scrollable_node(node: &Node) -> bool {
 }
 
 fn activation_action(node: &Node) -> Option<Action> {
-    if !node.state.enabled || is_editable_role(node.role) {
+    if !node.state.enabled
+        || is_editable_role(node.role)
+        || (node.state.busy && matches!(node.role, Role::Button | Role::IconButton))
+    {
         return None;
     }
     let preferred: &[Action] = match node.role {
@@ -5088,7 +5408,7 @@ mod tests {
     }
 
     #[test]
-    fn calendar_arrow_keys_emit_iso_set_value() {
+    fn calendar_roving_focus_and_enter_emit_iso_set_value() {
         let tree = SemanticTree::new(
             Node::new("root", Role::Window, "Demo").child(
                 Node::new("cal", Role::Calendar, "Calendar")
@@ -5106,24 +5426,57 @@ mod tests {
         let theme = WgpuTheme::light();
         let mut text = TextEngine::new();
         let mut state = InputState::new();
+        state
+            .handle_event(
+                InputEvent::PointerDown {
+                    position: Point::new(20.0, 20.0),
+                    button: PointerButton::Primary,
+                },
+                &tree,
+                &layout,
+                &theme,
+                &mut text,
+            )
+            .len();
         state.focused = Some("cal".into());
+        state.calendar_focus.insert("cal".into(), (2027, 1, 15));
+
+        // Arrows move the roving day focus without changing the value.
         let events = state.handle_event(key(Key::ArrowLeft), &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty());
+        assert_eq!(state.calendar_focus.get("cal"), Some(&(2027, 1, 14)));
+        let events = state.handle_event(key(Key::ArrowUp), &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty());
+        assert_eq!(state.calendar_focus.get("cal"), Some(&(2027, 1, 7)));
+        state.handle_event(key(Key::Home), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.calendar_focus.get("cal"), Some(&(2027, 1, 1)));
+        state.handle_event(key(Key::End), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.calendar_focus.get("cal"), Some(&(2027, 1, 31)));
+
+        // Enter/Space select the focused day.
+        state.calendar_focus.insert("cal".into(), (2027, 1, 7));
+        let events = state.handle_event(key(Key::Enter), &tree, &layout, &theme, &mut text);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].action, Action::SetValue);
-        assert_eq!(events[0].arg.as_deref(), Some("2027-01-14"));
-        let events = state.handle_event(key(Key::ArrowUp), &tree, &layout, &theme, &mut text);
-        assert_eq!(events[0].arg.as_deref(), Some("2027-01-08"));
-        let events = state.handle_event(key(Key::PageDown), &tree, &layout, &theme, &mut text);
-        assert_eq!(events[0].arg.as_deref(), Some("2027-02-15"));
-        let events = state.handle_event(key(Key::PageUp), &tree, &layout, &theme, &mut text);
-        assert_eq!(events[0].arg.as_deref(), Some("2026-12-15"));
+        assert_eq!(events[0].arg.as_deref(), Some("2027-01-07"));
 
-        // Default anchor when no value is present.
+        // PageUp/PageDown navigate months by emitting the first day.
+        state.calendar_focus.insert("cal".into(), (2027, 1, 15));
+        let events = state.handle_event(key(Key::PageDown), &tree, &layout, &theme, &mut text);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].arg.as_deref(), Some("2027-02-01"));
+        assert_eq!(state.calendar_focus.get("cal"), Some(&(2027, 2, 1)));
+        let events = state.handle_event(key(Key::PageUp), &tree, &layout, &theme, &mut text);
+        assert_eq!(events[0].arg.as_deref(), Some("2026-12-01"));
+        assert_eq!(state.calendar_focus.get("cal"), Some(&(2026, 12, 1)));
+
+        // Default anchor when no value is present (2026-01, day 1).
         let default_tree = SemanticTree::new(
             Node::new("root", Role::Window, "Demo")
                 .child(Node::new("cal", Role::Calendar, "Calendar").action(Action::SetValue)),
         );
         state.focused = Some("cal".into());
+        state.calendar_focus.clear();
         let events = state.handle_event(
             key(Key::ArrowRight),
             &default_tree,
@@ -5131,7 +5484,94 @@ mod tests {
             &theme,
             &mut text,
         );
+        assert!(events.is_empty());
+        assert_eq!(state.calendar_focus.get("cal"), Some(&(2026, 1, 2)));
+        let events = state.handle_event(key(Key::Enter), &default_tree, &layout, &theme, &mut text);
         assert_eq!(events[0].arg.as_deref(), Some("2026-01-02"));
+    }
+
+    #[test]
+    fn roving_tab_stops_and_segmented_navigation() {
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "Demo")
+                .child(Node::new("tabs", Role::TabList, "Views").children(vec![
+                        Node::new("a", Role::Tab, "A")
+                            .selected(true)
+                            .action(Action::Select),
+                        Node::new("b", Role::Tab, "B").action(Action::Select),
+                        Node::new("c", Role::Tab, "C").action(Action::Select),
+                    ]))
+                .child(
+                    Node::new("seg", Role::SegmentedButton, "View").children(vec![
+                        Node::new("day", Role::Button, "Day")
+                            .selected(true)
+                            .action(Action::Click),
+                        Node::new("week", Role::Button, "Week").action(Action::Click),
+                        Node::new("month", Role::Button, "Month").action(Action::Click),
+                    ]),
+                )
+                .child(Node::new("radios", Role::Stack, "").children(vec![
+                        Node::new("r1", Role::Radio, "One").action(Action::Select),
+                        Node::new("r2", Role::Radio, "Two")
+                            .checked(true)
+                            .action(Action::Select),
+                        Node::new("r3", Role::Radio, "Three").action(Action::Select),
+                    ]))
+                .child(Node::new("outside", Role::Button, "Outside").action(Action::Click)),
+        );
+        let layout = make_layout(
+            Size::new(400.0, 300.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 400.0, 300.0)),
+                ("tabs", layout_box(0.0, 0.0, 300.0, 32.0)),
+                ("a", layout_box(0.0, 0.0, 60.0, 32.0)),
+                ("b", layout_box(64.0, 0.0, 60.0, 32.0)),
+                ("c", layout_box(128.0, 0.0, 60.0, 32.0)),
+                ("seg", layout_box(0.0, 40.0, 220.0, 36.0)),
+                ("day", layout_box(2.0, 43.0, 70.0, 30.0)),
+                ("week", layout_box(74.0, 43.0, 70.0, 30.0)),
+                ("month", layout_box(146.0, 43.0, 70.0, 30.0)),
+                ("radios", layout_box(0.0, 80.0, 300.0, 30.0)),
+                ("r1", layout_box(0.0, 80.0, 80.0, 24.0)),
+                ("r2", layout_box(90.0, 80.0, 80.0, 24.0)),
+                ("r3", layout_box(180.0, 80.0, 80.0, 24.0)),
+                ("outside", layout_box(0.0, 120.0, 100.0, 32.0)),
+            ],
+        );
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+
+        // One Tab stop per roving group.
+        state.handle_event(InputEvent::FocusNext, &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("a"));
+        state.handle_event(InputEvent::FocusNext, &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("day"));
+        state.handle_event(InputEvent::FocusNext, &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("r2"));
+        state.handle_event(InputEvent::FocusNext, &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("outside"));
+        state.handle_event(InputEvent::FocusPrev, &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("r2"));
+
+        // Segmented controls move focus with arrows/Home/End without activating.
+        state.focused = Some("day".into());
+        let events = state.handle_event(key(Key::ArrowRight), &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty());
+        assert_eq!(state.focused.as_deref(), Some("week"));
+        state.handle_event(key(Key::End), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("month"));
+        state.handle_event(key(Key::Home), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("day"));
+        state.handle_event(key(Key::ArrowLeft), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("month"));
+
+        // Radio Home/End.
+        state.focused = Some("r2".into());
+        state.handle_event(key(Key::End), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("r3"));
+        state.handle_event(key(Key::Home), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("r1"));
     }
 
     #[test]
@@ -5699,6 +6139,10 @@ mod tests {
         assert_eq!(state.focused.as_deref(), Some("row1a"));
         state.handle_event(key(Key::ArrowLeft), &tree, &layout, &theme, &mut text);
         assert_eq!(state.focused.as_deref(), Some("row1"));
+        state.handle_event(key(Key::End), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("row2"));
+        state.handle_event(key(Key::Home), &tree, &layout, &theme, &mut text);
+        assert_eq!(state.focused.as_deref(), Some("row1"));
     }
 
     #[test]
@@ -5737,6 +6181,39 @@ mod tests {
         assert_eq!(events[0].arg.as_deref(), Some("1"));
         let events = state.handle_event(key(Key::ArrowLeft), &tree, &layout, &theme, &mut text);
         assert_eq!(events[0].arg.as_deref(), Some("2"));
+
+        // Pointer clicks on prev/next/dots emit the target slide index.
+        let node = tree.find("carousel").unwrap();
+        let controls = geometry::carousel_layout(node, layout.boxes["carousel"].rect);
+        let prev = pointer_click(
+            &mut state,
+            controls.prev.unwrap().center(),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(prev.len(), 1);
+        assert_eq!(prev[0].action, Action::SetValue);
+        assert_eq!(prev[0].arg.as_deref(), Some("2"));
+        let next = pointer_click(
+            &mut state,
+            controls.next.unwrap().center(),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(next[0].arg.as_deref(), Some("1"));
+        let dot = pointer_click(
+            &mut state,
+            controls.dots[2].center(),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(dot[0].arg.as_deref(), Some("2"));
     }
 
     #[test]
@@ -5767,6 +6244,47 @@ mod tests {
                 assert_eq!(events[0].action, action);
             }
         }
+    }
+
+    #[test]
+    fn busy_buttons_suppress_pointer_and_keyboard_activation() {
+        let tree = SemanticTree::new(
+            Node::new("root", Role::Window, "Demo")
+                .child(
+                    Node::new("btn", Role::Button, "Save")
+                        .busy(true)
+                        .action(Action::Click),
+                )
+                .child(
+                    Node::new("icon", Role::IconButton, "Refresh")
+                        .value("refresh-cw")
+                        .busy(true)
+                        .action(Action::Click),
+                ),
+        );
+        let layout = make_layout(
+            Size::new(300.0, 200.0),
+            vec![
+                ("root", layout_box(0.0, 0.0, 300.0, 200.0)),
+                ("btn", layout_box(10.0, 10.0, 100.0, 36.0)),
+                ("icon", layout_box(10.0, 60.0, 36.0, 36.0)),
+            ],
+        );
+        let theme = WgpuTheme::light();
+        let mut text = TextEngine::new();
+        let mut state = InputState::new();
+        let events = pointer_click(
+            &mut state,
+            Point::new(40.0, 20.0),
+            &tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert!(events.is_empty());
+        state.focused = Some("btn".into());
+        let events = state.handle_event(key(Key::Enter), &tree, &layout, &theme, &mut text);
+        assert!(events.is_empty());
     }
 
     #[test]
@@ -5816,6 +6334,37 @@ mod tests {
         );
         assert_eq!(events[0].action, Action::Click);
         assert_eq!(events[0].arg.as_deref(), Some("report.pdf"));
+
+        let events = state.handle_event(
+            InputEvent::FilesDropped {
+                position: Point::new(40.0, 40.0),
+                paths: vec![
+                    "/tmp/report.pdf".to_string(),
+                    "/tmp/notes.md".to_string(),
+                    "/tmp/screen shot.png".to_string(),
+                ],
+            },
+            &click_tree,
+            &layout,
+            &theme,
+            &mut text,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, Action::Click);
+        assert_eq!(
+            events[0].arg.as_deref(),
+            Some("report.pdf, notes.md, screen shot.png")
+        );
+        assert_eq!(
+            state.upload_selected.get("upload").map(String::as_str),
+            Some("report.pdf, notes.md, screen shot.png")
+        );
+        let long: Vec<String> = (0..40)
+            .map(|index| format!("/tmp/very-long-file-name-{index:02}.png"))
+            .collect();
+        let summary = upload_files_summary(&long);
+        assert_eq!(summary.chars().count(), 240);
+        assert!(summary.ends_with("..."));
     }
 
     #[test]

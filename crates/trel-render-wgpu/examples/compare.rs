@@ -220,7 +220,7 @@ fn render_index(entries: &[CompareEntry]) -> String {
 </head>
 <body>
 <h1>Trel same-tree comparison · wgpu vs HTML</h1>
-<p class="note">Every row renders both sides from the <strong>same semantic tree</strong> with the shadcn/ui Zinc theme tokens: the left image is the native wgpu backend (2× PNG rendered at scale {NATIVE_SCALE:.1} and shown at logical CSS size), and the right frame is the <code>trel-render-html</code> document for that tree. The HTML side strips preview-only chrome with an injected comparison stylesheet while using the same tree and bundled fonts; remaining differences are renderer implementation differences.</p>
+<p class="note">Every row renders both sides from the <strong>same semantic tree</strong> with the Trel Zinc theme tokens: the left image is the native wgpu backend (2× PNG rendered at scale {NATIVE_SCALE:.1} and shown at logical CSS size), and the right frame is the <code>trel-render-html</code> document for that tree. The HTML side strips preview-only chrome with an injected comparison stylesheet while using the same tree and bundled fonts; remaining differences are renderer implementation differences.</p>
 {rows}</body>
 </html>
 "#
@@ -237,7 +237,7 @@ fn run(out_dir: &Path) -> Result<(), String> {
     let mut manifest = String::new();
     for fixture in &fixtures {
         for (suffix, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
-            let theme = WgpuTheme::new(&trel_theme::Theme::shadcn_zinc(), scheme);
+            let theme = WgpuTheme::new(&trel_theme::Theme::zinc(), scheme);
             let image = render_fixture(fixture, &theme, NATIVE_SCALE)
                 .map_err(|error| format!("render {} {suffix}: {error}", fixture.name))?;
             if !verify_fixture_has_ink(&image) {
@@ -259,7 +259,7 @@ fn run(out_dir: &Path) -> Result<(), String> {
                     } else {
                         None
                     },
-                    theme_tokens: Some(trel_theme::Theme::shadcn_zinc()),
+                    theme_tokens: Some(trel_theme::Theme::zinc()),
                     strict_props: false,
                     external_fonts: false,
                     extra_css: format!("{font_css}\n{}", preview_layout_css()),

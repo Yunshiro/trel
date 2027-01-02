@@ -474,7 +474,7 @@ struct SurfaceState {
     pipelines: Pipelines,
 }
 
-const TEXTURE_ATLAS_SIZE: u32 = 2048;
+const TEXTURE_ATLAS_SIZE: u32 = 1536;
 const TEXTURE_ATLAS_MAX_ENTRIES: usize = 4096;
 const PATH_RASTER_CACHE_MAX_ENTRIES: usize = 128;
 const PATH_RASTER_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -1028,7 +1028,7 @@ impl WgpuRenderer {
                 .copied()
                 .find(|mode| *mode == wgpu::PresentMode::Fifo)
                 .unwrap_or(caps.present_modes[0]),
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
             alpha_mode: caps
                 .alpha_modes
                 .first()

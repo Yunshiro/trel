@@ -414,6 +414,10 @@ impl ApplicationHandler<UserEvent> for Application {
             &window,
             self.proxy.clone(),
         );
+        // Show before creating the GPU surface so macOS finishes clamping the
+        // window to the visible display; configuring an oversized hidden
+        // drawable and immediately resizing leaks the first IOSurface.
+        window.set_visible(true);
         let physical = window.inner_size();
         let scale_factor = normalized_scale(
             self.options
@@ -463,7 +467,6 @@ impl ApplicationHandler<UserEvent> for Application {
         state.rebuild_layout();
         state.sync_ime();
         state.refresh_a11y_tree();
-        state.window.set_visible(true);
         state.window.request_redraw();
         self.state = Some(state);
     }
@@ -603,6 +606,37 @@ impl ApplicationHandler<UserEvent> for Application {
             let mut dispatched = Vec::new();
             for event in events {
                 dispatched.extend(state.renderer.handle_event(event, &state.layout));
+            }
+            if let Some(picker) = self.options.on_file_picker.clone() {
+                let upload_activation = dispatched.iter().any(|event| {
+                    event.role == Role::Upload
+                        && matches!(
+                            event.action,
+                            trel_core::Action::Click
+                                | trel_core::Action::Press
+                                | trel_core::Action::Select
+                        )
+                });
+                if upload_activation {
+                    let position = dispatched
+                        .iter()
+                        .find(|event| event.role == Role::Upload)
+                        .and_then(|event| state.layout.boxes.get(&event.node_id))
+                        .map(|layout_box| layout_box.rect.center())
+                        .unwrap_or_else(|| {
+                            Point::new(
+                                state.logical_size().width / 2.0,
+                                state.logical_size().height / 2.0,
+                            )
+                        });
+                    let paths = picker();
+                    if !paths.is_empty() {
+                        dispatched.extend(state.renderer.handle_event(
+                            InputEvent::FilesDropped { position, paths },
+                            &state.layout,
+                        ));
+                    }
+                }
             }
             state.reset_caret_blink(Instant::now());
             if let Some((hovered, pressed, focused, motion)) = before_move.as_ref() {
@@ -780,7 +814,7 @@ fn run_application(
 }
 
 /// Helper for hosts that want to run a tree using the built-in light/dark
-/// shadcn theme selection.
+/// Trel Zinc theme selection.
 pub fn run_with_scheme(tree: SemanticTree, scheme: ColorScheme) -> Result<(), PlatformError> {
     run(
         tree,

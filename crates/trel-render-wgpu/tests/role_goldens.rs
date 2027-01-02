@@ -75,7 +75,7 @@ fn render_role_sheets_match_gpu_goldens() {
     let mut rendered = 0usize;
     for fixture in &sheets {
         for (suffix, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
-            let theme = WgpuTheme::new(&trel_theme::Theme::shadcn_zinc(), scheme);
+            let theme = WgpuTheme::new(&trel_theme::Theme::zinc(), scheme);
             let image = render_fixture(fixture, &theme, scale)
                 .unwrap_or_else(|error| panic!("render role sheet {}: {error:?}", fixture.name));
             let expected_width = (fixture.size.width * scale).round() as u32;

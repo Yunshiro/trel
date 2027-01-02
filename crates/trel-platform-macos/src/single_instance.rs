@@ -19,7 +19,7 @@
 //! supported.
 //!
 //! AppKit reopen handling (`applicationShouldHandleReopen:hasVisibleWindows:`)
-//! belongs to the host application delegate (for example GPUI's macOS
+//! belongs to the host application delegate (for example a SwiftUI or winit macOS
 //! backend). This module exposes the second-launch activation transport; the
 //! sibling [`crate::reopen`] module provides an opt-in observer that preserves
 //! the host delegate and queues Dock reopen events, so a host can combine

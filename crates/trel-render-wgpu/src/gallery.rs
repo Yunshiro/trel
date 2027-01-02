@@ -372,27 +372,14 @@ impl GalleryState {
                     .style(NodeStyle::new().foreground(token("text.tertiary"))),
             ]);
 
-        let toolbar = Node::new("gallery/toolbar", Role::Toolbar, "Gallery toolbar")
+        let toolbar_controls = Node::new("gallery/toolbar/controls", Role::Row, "")
             .style(
                 plain_box()
-                    .background(token("surface.raised"))
-                    .border(Border::all(1.0, token("border.default")))
-                    .radius(10.0)
-                    .padding(Edges::all(Dimension::px(10.0)))
                     .gap(Dimension::px(10.0))
-                    .with_width(Dimension::Percent(100.0))
+                    .with_height(Dimension::px(36.0))
                     .align(Align::Center),
             )
             .children(vec![
-                Node::new("gallery/search", Role::Search, "Search roles")
-                    .description("Filter by role name, category or note")
-                    .value(self.search.clone())
-                    .action(Action::SetText)
-                    .style(
-                        NodeStyle::new()
-                            .with_width(Dimension::px(320.0))
-                            .min_width(Dimension::px(180.0)),
-                    ),
                 Node::new(
                     "gallery/toolbar/status",
                     Role::Status,
@@ -405,7 +392,6 @@ impl GalleryState {
                     ),
                 )
                 .style(NodeStyle::new().foreground(token("text.secondary"))),
-                Node::new("gallery/toolbar/spacer", Role::Spacer, ""),
                 Node::new("gallery/page-prev", Role::Button, "Prev")
                     .variant("outline")
                     .description("small")
@@ -432,6 +418,30 @@ impl GalleryState {
                     .style(NodeStyle::new().foreground(token("text.tertiary")))
                 },
                 Node::new("gallery/toolbar/refresh", Role::RefreshIndicator, "Live"),
+            ]);
+        let toolbar = Node::new("gallery/toolbar", Role::Toolbar, "Gallery toolbar")
+            .style(
+                plain_box()
+                    .background(token("surface.raised"))
+                    .border(Border::all(1.0, token("border.default")))
+                    .radius(10.0)
+                    .padding(Edges::all(Dimension::px(10.0)))
+                    .gap(Dimension::px(10.0))
+                    .with_width(Dimension::Percent(100.0))
+                    .align(Align::End),
+            )
+            .children(vec![
+                Node::new("gallery/search", Role::Search, "Search roles")
+                    .description("Filter by role name, category or note")
+                    .value(self.search.clone())
+                    .action(Action::SetText)
+                    .style(
+                        NodeStyle::new()
+                            .with_width(Dimension::px(320.0))
+                            .min_width(Dimension::px(180.0)),
+                    ),
+                Node::new("gallery/toolbar/spacer", Role::Spacer, ""),
+                toolbar_controls,
             ]);
 
         let grid = if cards.is_empty() {
@@ -791,7 +801,7 @@ pub fn render_gallery_image(
     scale: f32,
 ) -> Result<RgbaImage, crate::PaintError> {
     let tree = GalleryState::new().tree();
-    let mut renderer = NativeRenderer::new(tree, &trel_theme::Theme::shadcn_zinc(), scheme, scale);
+    let mut renderer = NativeRenderer::new(tree, &trel_theme::Theme::zinc(), scheme, scale);
     renderer.render_to_image(size, scale)
 }
 
@@ -803,7 +813,7 @@ pub fn run_gallery() -> Result<(), PlatformError> {
         title: "Trel 94 · Native Gallery".to_string(),
         size: Size::new(1440.0, 920.0),
         scheme: ColorScheme::from_env(),
-        theme: trel_theme::Theme::shadcn_zinc(),
+        theme: trel_theme::Theme::zinc(),
         // Debug builds favour snappy state feedback over animated transitions.
         interactive_motion: !cfg!(debug_assertions),
         ..RenderOptions::default()
@@ -875,6 +885,69 @@ fn apply_overrides(node: &mut Node, state: &GalleryState) {
 mod tests {
     use super::*;
     use crate::ActionEvent;
+
+    #[test]
+    fn gallery_shell_aligns_small_buttons_and_field_wrapper() {
+        let theme = crate::theme::WgpuTheme::light();
+        let mut text = crate::text::TextEngine::new();
+        let mut engine = crate::layout::LayoutEngine::new();
+        let tree = GalleryState::new().tree();
+        let layout = engine.layout(&tree, &theme, &mut text, Size::new(1440.0, 920.0));
+        let toolbar = layout.boxes["gallery/toolbar"].rect;
+        let search = layout.boxes["gallery/search"].rect;
+        let tabs = layout.boxes["gallery/tabs"].rect;
+        let prev = layout.boxes["gallery/page-prev"].rect;
+        let next = layout.boxes["gallery/page-next"].rect;
+        assert!(search.bottom() <= toolbar.bottom() + 0.01);
+        assert!(
+            toolbar.bottom() <= tabs.y + 0.01,
+            "toolbar must grow above tabs"
+        );
+        assert!((prev.height - 32.0).abs() < 0.01, "prev: {prev:?}");
+        assert!((next.height - 32.0).abs() < 0.01, "next: {next:?}");
+        assert!(
+            prev.width < 70.0 && next.width < 70.0,
+            "small buttons shrink: {prev:?} {next:?}"
+        );
+        let prev_node = tree.find("gallery/page-prev").expect("prev node");
+        let prev_style = theme.resolve_style(prev_node);
+        assert_eq!(
+            prev_style.height,
+            Some(trel_theme::ResolvedDimension::Px(32.0))
+        );
+        assert_eq!(
+            prev_style.text.as_ref().and_then(|t| t.font_size),
+            Some(trel_theme::CompiledFontSize::Px(13.0))
+        );
+        let mut card_state = GalleryState::new();
+        card_state.set_page(3);
+        let card_layout = engine.layout(
+            &card_state.tree(),
+            &theme,
+            &mut text,
+            Size::new(1440.0, 920.0),
+        );
+        let card_body = card_layout.boxes["gallery/sample/card/body"].rect;
+        let card = card_layout.boxes["gallery/sample/card"].rect;
+        assert!(card_body.bottom() <= card.bottom() + 0.01);
+        assert!(
+            card_body.height < 30.0,
+            "single-line card body must not wrap: {card_body:?}"
+        );
+        let mut tooltip_state = GalleryState::new();
+        tooltip_state.set_page(4);
+        let tooltip_layout = engine.layout(
+            &tooltip_state.tree(),
+            &theme,
+            &mut text,
+            Size::new(1440.0, 920.0),
+        );
+        let trigger = tooltip_layout.boxes["gallery/tooltip-trigger"].rect;
+        assert!(
+            trigger.width > 110.0,
+            "triggered button keeps its label width: {trigger:?}"
+        );
+    }
 
     #[test]
     fn gallery_covers_every_role_across_overlay_states() {
@@ -963,7 +1036,7 @@ mod tests {
         let mut state = GalleryState::new();
         let mut renderer = NativeRenderer::new(
             state.tree(),
-            &trel_theme::Theme::shadcn_zinc(),
+            &trel_theme::Theme::zinc(),
             ColorScheme::Light,
             1.0,
         );

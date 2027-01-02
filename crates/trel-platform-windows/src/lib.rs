@@ -1,7 +1,7 @@
 //! Windows desktop platform integration primitives for native Trel hosts.
 //!
-//! The crate covers the Windows platform gaps from `docs/NATIVE_RENDERER_GAP.md`
-//! section 5 while staying portable to compile everywhere:
+//! The crate provides Windows platform integration primitives while staying
+//! portable to compile everywhere:
 //!
 //! - **Tray icon and context menu** ([`TrayIcon`], [`TrayMenu`]): raw
 //!   `Shell_NotifyIconW` lifecycle, popup menu display, balloon notifications
@@ -28,8 +28,12 @@
 //!   [`ime_candidate_list`], [`ImeSession`], [`decode_ime_message`]), a minimal
 //!   TSF thread/document probe ([`TsfSession`]), and an `HDROP` path helper
 //!   ([`query_hdrop_paths`]).
+//! - **Window style**: always-on-top, skip-taskbar and visibility flags
+//!   ([`set_always_on_top`], [`set_skip_taskbar`], [`set_window_visible`],
+//!   [`query_window_style`]).
 //! - **File drop and file dialogs**: OLE `IDropTarget` registration
-//!   ([`FileDropTarget`], [`FileDropEvent`]) plus `IFileOpenDialog` /
+//!   ([`FileDropTarget`], [`FileDropEvent`]), a minimal OLE drag-out source
+//!   ([`begin_file_drag`], [`begin_text_drag`]) plus `IFileOpenDialog` /
 //!   `IFileSaveDialog` wrappers ([`show_open_dialog`], [`show_save_dialog`]).
 //! - **Accessibility** ([`map_semantic_tree`], [`UiaBridge`]): pure
 //!   semantic-tree → AccessKit conversion plus Windows UI Automation wiring

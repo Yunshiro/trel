@@ -1,5 +1,5 @@
-//! Compiled example for the hand-written `App` + SQLite persistence pattern
-//! documented in `docs/HANDWRITTEN_APP.md`: a domain app maps its own collections
+//! Compiled example for the hand-written `App` + SQLite persistence pattern:
+//! a domain app maps its own collections
 //! (`projects`, `tasks`) onto the generic `Store` row API and relies on
 //! `Session::launch_with_store` to load at launch and persist after commits.
 

@@ -140,7 +140,7 @@ impl CompiledRadius {
     }
 }
 
-/// Resolved shadow. `css` is `none` or a CSS box-shadow list shared by HTML and GPUI.
+/// Resolved shadow. `css` is `none` or a CSS box-shadow list shared by HTML and native renderers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedShadow {
     pub css: String,
@@ -791,9 +791,11 @@ fn input_style() -> NodeStyle {
 
 fn select_style() -> NodeStyle {
     input_style()
+        .padding(edges(12.0, 0.0))
         .justify(Justify::SpaceBetween)
         .align(Align::Center)
         .cursor(Cursor::Pointer)
+        .text(body_text_px(14.0, 400, 1.5))
 }
 
 fn textarea_style() -> NodeStyle {
@@ -832,7 +834,7 @@ fn button_style(icon_only: bool) -> NodeStyle {
         .justify(Justify::Center)
         .align(Align::Center)
         .cursor(Cursor::Pointer)
-        .text(body_text("sm", 500, 1.25))
+        .text(body_text_px(14.0, 500, 1.0))
         .state(
             StyleState::Hover,
             NodeStyle::new().background(token("accent.hover")),
@@ -986,7 +988,7 @@ fn card_style() -> NodeStyle {
         .border(border("border.default"))
         .radius(radius_tok("xl"))
         .padding(all_edges(24.0))
-        .gap(px(24.0))
+        .gap(px(16.0))
         .shadow(ShadowRef::Elevation(1))
         .text(body_text("sm", 400, 1.5))
 }
@@ -1050,7 +1052,7 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .border(bottom_border("border.default"))
             .padding(edges(8.0, 4.0))
             .gap(px(4.0))
-            .with_height(px(40.0))
+            .min_height(px(40.0))
             .align(Align::Center)
             .text(body_text("sm", 400, 1.4)),
         AppBar => NodeStyle::new()
@@ -1217,16 +1219,16 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
         Skeleton => NodeStyle::new()
             .background(token("surface.subtle"))
             .border(no_border())
-            .radius(radius_tok("md"))
+            .radius(radius_tok("sm"))
             .with_width(Dimension::Percent(100.0))
-            .with_height(px(16.0))
+            .with_height(px(10.0))
             .overflow(Overflow::Hidden),
         Spinner => NodeStyle::new()
             .foreground(token("text.secondary"))
             .border(no_border())
             .radius(Radius::Uniform(999.0))
-            .with_width(px(16.0))
-            .with_height(px(16.0))
+            .with_width(px(18.0))
+            .with_height(px(18.0))
             .padding(all_edges(0.0)),
         RefreshIndicator => NodeStyle::new()
             .foreground(token("text.secondary"))
@@ -1593,8 +1595,8 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             ),
         Icon => NodeStyle::new()
             .foreground(token("text.primary"))
-            .with_width(px(16.0))
-            .with_height(px(16.0))
+            .with_width(px(18.0))
+            .with_height(px(18.0))
             .gap(px(0.0)),
         Image => NodeStyle::new()
             .background(token("surface.subtle"))
@@ -1606,16 +1608,16 @@ fn role_default_style_impl(role: trel_core::Role) -> NodeStyle {
             .border(border("border.default"))
             .radius(radius_tok("md"))
             .overflow(Overflow::Hidden),
-        Scroll => NodeStyle::new().overflow(Overflow::Auto).gap(px(0.0)),
+        Scroll => NodeStyle::new().overflow(Overflow::Auto),
         Stack | Positioned | Grid | Wrap | Padding | Spacer => NodeStyle::new(),
     }
 }
 
-/// All 67 shadcn/ui documentation entries and the primary Trel [`trel_core::Role`] that
+/// All 67 component documentation entries and the primary Trel [`trel_core::Role`] that
 /// renders each one. Composite entries (for example `data-table` or
 /// `button-group`) compose the mapped role with layout primitives and
 /// [`NodeStyle`] variants/sizes.
-pub const SHADCN_COMPONENTS: &[(&str, trel_core::Role)] = &[
+pub const COMPONENT_CATALOG: &[(&str, trel_core::Role)] = &[
     ("button", trel_core::Role::Button),
     ("button-group", trel_core::Role::Row),
     ("input", trel_core::Role::TextInput),
@@ -1685,15 +1687,15 @@ pub const SHADCN_COMPONENTS: &[(&str, trel_core::Role)] = &[
     ("trace", trel_core::Role::Timeline),
 ];
 
-/// Resolves a shadcn/ui documentation entry name to its primary Trel role.
-pub fn shadcn_component_role(name: &str) -> Option<trel_core::Role> {
-    SHADCN_COMPONENTS
+/// Resolves a component documentation entry name to its primary Trel role.
+pub fn component_role(name: &str) -> Option<trel_core::Role> {
+    COMPONENT_CATALOG
         .iter()
         .find(|(component, _)| *component == name)
         .map(|(_, role)| *role)
 }
 
-/// The default `NodeStyle` for a semantic role (shadcn/ui visual baseline).
+/// The default `NodeStyle` for a semantic role (Trel Zinc visual baseline).
 pub fn role_default_style(role: trel_core::Role) -> NodeStyle {
     role_default_style_impl(role)
 }
@@ -2254,7 +2256,8 @@ pub fn size_style(role: trel_core::Role, size: &str) -> NodeStyle {
             "sm" => NodeStyle::new()
                 .with_height(px(32.0))
                 .padding(edges(12.0, 4.0))
-                .gap(px(6.0)),
+                .gap(px(8.0))
+                .text(body_text_px(13.0, 500, 1.0)),
             "md" | "default" | "" => NodeStyle::new(),
             "lg" => NodeStyle::new()
                 .with_height(px(40.0))
@@ -2339,9 +2342,9 @@ pub fn size_style(role: trel_core::Role, size: &str) -> NodeStyle {
         },
         Avatar => match size.as_str() {
             "xs" => NodeStyle::new().with_width(px(20.0)).with_height(px(20.0)),
-            "sm" => NodeStyle::new().with_width(px(24.0)).with_height(px(24.0)),
+            "sm" => NodeStyle::new().with_width(px(26.0)).with_height(px(26.0)),
             "md" | "default" | "" => NodeStyle::new(),
-            "lg" => NodeStyle::new().with_width(px(40.0)).with_height(px(40.0)),
+            "lg" => NodeStyle::new().with_width(px(44.0)).with_height(px(44.0)),
             "xl" => NodeStyle::new().with_width(px(48.0)).with_height(px(48.0)),
             _ => NodeStyle::new(),
         },
@@ -2377,9 +2380,9 @@ pub fn size_style(role: trel_core::Role, size: &str) -> NodeStyle {
         },
         Spinner | RefreshIndicator => match size.as_str() {
             "xs" => NodeStyle::new().with_width(px(10.0)).with_height(px(10.0)),
-            "sm" => NodeStyle::new().with_width(px(12.0)).with_height(px(12.0)),
+            "sm" => NodeStyle::new().with_width(px(14.0)).with_height(px(14.0)),
             "md" | "default" | "" => NodeStyle::new(),
-            "lg" => NodeStyle::new().with_width(px(24.0)).with_height(px(24.0)),
+            "lg" => NodeStyle::new().with_width(px(26.0)).with_height(px(26.0)),
             "xl" => NodeStyle::new().with_width(px(32.0)).with_height(px(32.0)),
             _ => NodeStyle::new(),
         },
@@ -2387,7 +2390,7 @@ pub fn size_style(role: trel_core::Role, size: &str) -> NodeStyle {
             "xs" => NodeStyle::new().with_width(px(12.0)).with_height(px(12.0)),
             "sm" => NodeStyle::new().with_width(px(14.0)).with_height(px(14.0)),
             "md" | "default" | "" => NodeStyle::new(),
-            "lg" => NodeStyle::new().with_width(px(20.0)).with_height(px(20.0)),
+            "lg" => NodeStyle::new().with_width(px(22.0)).with_height(px(22.0)),
             "xl" => NodeStyle::new().with_width(px(24.0)).with_height(px(24.0)),
             _ => NodeStyle::new(),
         },
@@ -2479,9 +2482,9 @@ pub fn size_style(role: trel_core::Role, size: &str) -> NodeStyle {
             _ => NodeStyle::new(),
         },
         Toolbar => match size.as_str() {
-            "sm" => NodeStyle::new().with_height(px(32.0)),
+            "sm" => NodeStyle::new().min_height(px(32.0)),
             "md" | "default" | "" => NodeStyle::new(),
-            "lg" => NodeStyle::new().with_height(px(48.0)),
+            "lg" => NodeStyle::new().min_height(px(48.0)),
             _ => NodeStyle::new(),
         },
         Scrollbar => match size.as_str() {
@@ -2568,7 +2571,7 @@ mod tests {
 
     #[test]
     fn resolver_propagates_z_index_and_state_overlays() {
-        let theme = Theme::shadcn_zinc();
+        let theme = Theme::zinc();
         let resolver = StyleResolver::new(&theme, ThemeScheme::Light);
         assert_eq!(
             resolver
@@ -2604,7 +2607,7 @@ mod tests {
 
     #[test]
     fn resolver_resolves_tokens_alpha_dimensions_radius_shadow_and_text() {
-        let theme = Theme::shadcn_zinc();
+        let theme = Theme::zinc();
         let resolver = StyleResolver::new(&theme, ThemeScheme::Light);
         let node = Node::new("card", Role::Card, "Card").style(
             NodeStyle::new()
@@ -2688,7 +2691,7 @@ mod tests {
 
     #[test]
     fn theme_validation_reports_unknown_tokens_and_accepts_valid_styles() {
-        let theme = Theme::shadcn_zinc();
+        let theme = Theme::zinc();
         let bad = Node::new("bad", Role::Card, "Bad")
             .style(NodeStyle::new().background(ColorRef::token("surface.nope")));
         let diagnostics = validate_node_style(&bad, &theme);
@@ -2709,15 +2712,15 @@ mod tests {
     }
 
     #[test]
-    fn shadcn_theme_is_available_by_name_with_light_and_dark_pairs() {
-        let shadcn = Theme::builtin("shadcn-zinc").expect("builtin theme");
-        assert_eq!(shadcn.get("--surface-canvas"), Some("#FFFFFF"));
-        assert_eq!(shadcn.get_dark("--surface-canvas"), Some("#09090B"));
-        assert_eq!(shadcn.get("--radius-base"), Some("10px"));
-        assert_eq!(shadcn.get("--text-primary"), Some("#09090B"));
-        assert_eq!(shadcn.get_dark("--text-primary"), Some("#FAFAFA"));
-        assert_eq!(shadcn.get("--status-danger-solid"), Some("#EF4444"));
-        assert_eq!(shadcn.get_dark("--status-danger-solid"), Some("#EF4444"));
+    fn zinc_theme_is_available_by_name_with_light_and_dark_pairs() {
+        let zinc = Theme::builtin("zinc").expect("builtin theme");
+        assert_eq!(zinc.get("--surface-canvas"), Some("#FFFFFF"));
+        assert_eq!(zinc.get_dark("--surface-canvas"), Some("#09090B"));
+        assert_eq!(zinc.get("--radius-base"), Some("10px"));
+        assert_eq!(zinc.get("--text-primary"), Some("#09090B"));
+        assert_eq!(zinc.get_dark("--text-primary"), Some("#FAFAFA"));
+        assert_eq!(zinc.get("--status-danger-solid"), Some("#EF4444"));
+        assert_eq!(zinc.get_dark("--status-danger-solid"), Some("#EF4444"));
         assert!(Theme::builtin("does-not-exist").is_none());
         assert_eq!(Theme::builtin("geist-light").unwrap(), Theme::light());
         assert_eq!(Theme::builtin("geist-dark").unwrap(), Theme::dark());
@@ -2748,7 +2751,7 @@ mod tests {
 
     fn assert_style_valid_on_all_themes(role: Role, style: &NodeStyle, context: &str) {
         for (label, theme) in [
-            ("shadcn", Theme::shadcn_zinc()),
+            ("zinc", Theme::zinc()),
             ("light", Theme::light()),
             ("dark", Theme::dark()),
         ] {
@@ -2761,47 +2764,47 @@ mod tests {
     }
 
     #[test]
-    fn shadcn_component_list_covers_all_67_entries() {
-        assert_eq!(SHADCN_COMPONENTS.len(), 67);
-        let mut names: Vec<&str> = SHADCN_COMPONENTS.iter().map(|(name, _)| *name).collect();
+    fn component_catalog_list_covers_all_67_entries() {
+        assert_eq!(COMPONENT_CATALOG.len(), 67);
+        let mut names: Vec<&str> = COMPONENT_CATALOG.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), 67);
-        for (name, role) in SHADCN_COMPONENTS {
-            assert_eq!(shadcn_component_role(name), Some(*role));
+        for (name, role) in COMPONENT_CATALOG {
+            assert_eq!(component_role(name), Some(*role));
             // Every mapped component has a non-empty baseline or is a raw layout container.
             let style = role_default_style(*role);
             assert_style_valid_on_all_themes(*role, &style, &format!("component {name}"));
         }
-        assert_eq!(shadcn_component_role("not-a-component"), None);
+        assert_eq!(component_role("not-a-component"), None);
     }
 
     #[test]
-    fn shadcn_default_helpers_select_the_complete_shadcn_theme() {
-        let shadcn = Theme::shadcn_zinc();
-        assert_eq!(Theme::shadcn_default(), shadcn);
-        assert_eq!(Theme::default_ui(), shadcn);
+    fn zinc_default_helpers_select_the_complete_zinc_theme() {
+        let zinc = Theme::zinc();
+        assert_eq!(Theme::zinc_default(), zinc);
+        assert_eq!(Theme::default_ui(), zinc);
         for (name, _) in crate::tokens() {
-            assert!(shadcn.has_token(name), "missing shadcn token {name}");
+            assert!(zinc.has_token(name), "missing Trel Zinc token {name}");
         }
-        assert_eq!(shadcn.get("--focus-ring"), Some("rgba(161, 161, 170, 0.5)"));
+        assert_eq!(zinc.get("--focus-ring"), Some("rgba(161, 161, 170, 0.5)"));
         assert_eq!(
-            shadcn.get_dark("--focus-ring"),
+            zinc.get_dark("--focus-ring"),
             Some("rgba(212, 212, 216, 0.4)")
         );
-        assert_eq!(shadcn.get("--scrim"), Some("rgba(0, 0, 0, 0.5)"));
+        assert_eq!(zinc.get("--scrim"), Some("rgba(0, 0, 0, 0.5)"));
         assert_eq!(
-            shadcn.resolve_token("shadow.focus_halo", false),
+            zinc.resolve_token("shadow.focus_halo", false),
             Some("0 0 0 3px rgba(161, 161, 170, 0.5)")
         );
-        assert_eq!(shadcn.resolve_token("sidebar.ring", false), Some("#A1A1AA"));
-        // Effects are themed by shadcn-zinc instead of leaking Geist blue.
+        assert_eq!(zinc.resolve_token("sidebar.ring", false), Some("#A1A1AA"));
+        // Effects are themed by zinc instead of leaking Geist blue.
         assert_ne!(
-            shadcn.get("--accent-halo"),
+            zinc.get("--accent-halo"),
             Theme::light().get("--accent-halo")
         );
         assert_ne!(
-            shadcn.get("--accent-soft"),
+            zinc.get("--accent-soft"),
             Theme::light().get("--accent-soft")
         );
     }
@@ -2815,7 +2818,7 @@ mod tests {
     }
 
     #[test]
-    fn shadcn_variant_and_size_matrix_compiles_without_diagnostics() {
+    fn component_variant_and_size_matrix_compiles_without_diagnostics() {
         let matrix: &[(Role, &[&str], &[&str])] = &[
             (
                 Role::Button,
@@ -3143,9 +3146,9 @@ mod tests {
 
     #[test]
     fn all_boolean_node_states_resolve_for_every_role() {
-        let shadcn = Theme::shadcn_zinc();
-        let light = StyleResolver::new(&shadcn, ThemeScheme::Light);
-        let dark = StyleResolver::new(&shadcn, ThemeScheme::Dark);
+        let zinc = Theme::zinc();
+        let light = StyleResolver::new(&zinc, ThemeScheme::Light);
+        let dark = StyleResolver::new(&zinc, ThemeScheme::Dark);
 
         let mut states = vec![NodeState::default()];
         // Each individual boolean flag toggled on, plus the fully-active state.
@@ -3213,9 +3216,9 @@ mod tests {
 
     #[test]
     fn all_boolean_combinations_compile_for_interactive_roles() {
-        let shadcn = Theme::shadcn_zinc();
-        let light = StyleResolver::new(&shadcn, ThemeScheme::Light);
-        let dark = StyleResolver::new(&shadcn, ThemeScheme::Dark);
+        let zinc = Theme::zinc();
+        let light = StyleResolver::new(&zinc, ThemeScheme::Light);
+        let dark = StyleResolver::new(&zinc, ThemeScheme::Dark);
         let roles = [
             Role::Button,
             Role::TextInput,
@@ -3253,8 +3256,8 @@ mod tests {
     }
 
     #[test]
-    fn shadcn_resolved_defaults_match_visual_baseline_in_light_and_dark() {
-        let theme = Theme::shadcn_zinc();
+    fn zinc_resolved_defaults_match_visual_baseline_in_light_and_dark() {
+        let theme = Theme::zinc();
         let light = StyleResolver::new(&theme, ThemeScheme::Light);
         let dark = StyleResolver::new(&theme, ThemeScheme::Dark);
 
@@ -3317,6 +3320,10 @@ mod tests {
             focused.shadow.as_ref().map(|s| s.css.as_str()),
             Some("0 0 0 3px rgba(161, 161, 170, 0.5)")
         );
+        assert_eq!(
+            focused.border.as_ref().and_then(|border| border.color),
+            Some(ResolvedColor::parse("#A1A1AA").unwrap())
+        );
         let dark_input = dark.resolve_node(&input);
         assert_eq!(
             dark_input.background,
@@ -3352,8 +3359,8 @@ mod tests {
     }
 
     #[test]
-    fn size_and_variant_layers_match_shadcn_geometry() {
-        let theme = Theme::shadcn_zinc();
+    fn size_and_variant_layers_match_zinc_geometry() {
+        let theme = Theme::zinc();
         let light = StyleResolver::new(&theme, ThemeScheme::Light);
         for (size, height) in [("xs", 24.0), ("sm", 32.0), ("md", 36.0), ("lg", 40.0)] {
             let node = Node::new("b", Role::Button, "Button").size(size);

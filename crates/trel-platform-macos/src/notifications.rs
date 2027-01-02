@@ -16,7 +16,7 @@
 //!
 //! [`install_notification_delegate`] explicitly opts in to installing this
 //! crate's `UNUserNotificationCenterDelegate` implementation on the current
-//! notification center. It is opt-in because a host (GPUI's macOS backend, for
+//! notification center. It is opt-in because a host (for example an AppKit app, for
 //! example) may own the center delegate itself; installing replaces the
 //! current delegate and retains ours for the process lifetime (clear it with
 //! [`uninstall_notification_delegate`]). A click response is parsed into a
@@ -288,7 +288,7 @@ fn is_bundled() -> bool {
 /// Opt-in installation of this crate's `UNUserNotificationCenterDelegate`.
 ///
 /// Replaces any existing center delegate and retains the new one on the main
-/// thread for the process lifetime. Because a host (for example a GPUI app)
+/// thread for the process lifetime. Because a host (for example an AppKit app)
 /// may own the center delegate, installation is explicit; call this from the
 /// main thread after the app bundle is available. Returns
 /// [`crate::ErrorKind::Unavailable`] outside an application bundle (before

@@ -30,7 +30,7 @@
 //!   [`handle_application_reopen`], [`ReopenEvent`]): dynamically subclasses
 //!   the current `NSApplicationDelegate` to observe
 //!   `applicationShouldHandleReopen:hasVisibleWindows:` while forwarding to
-//!   the original implementation (so GPUI's `on_reopen` keeps working), and
+//!   the original implementation (so host reopen callbacks keep working), and
 //!   queues bounded reopen events for host polling.
 //! - **Global hotkeys** ([`Hotkey`], [`HotkeyManager`]): portable spec
 //!   parsing plus Carbon `RegisterEventHotKey` / `InstallEventHandler`
@@ -53,7 +53,7 @@
 //!   `CFBundleIdentifier`, and for distribution a signed bundle with the
 //!   appropriate entitlement/profile). Click activation requires explicitly
 //!   opting in to [`install_notification_delegate`]; a host that owns the
-//!   `UNUserNotificationCenterDelegate` (GPUI, for example) can leave its own
+//!   `UNUserNotificationCenterDelegate` (for example an AppKit app) can leave its own
 //!   delegate in place or install this bridge explicitly.
 //! - Carbon hotkey events are queued when the host run loop dispatches them;
 //!   `HotkeyManager` does not pump the run loop.

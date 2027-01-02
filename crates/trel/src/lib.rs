@@ -1,8 +1,32 @@
-//! `trel`: the facade crate that generated code, hooks and tests depend on.
+//! `trel`: the facade crate that generated code, hooks, applications and tests depend on.
+//!
+//! It re-exports the core semantic model and builders, the deterministic runtime,
+//! the HTML preview renderer, the theme system, storage helpers, the test harness
+//! and `#[trel::test]`.
 //!
 //! ```ignore
 //! use trel::prelude::*;
 //! ```
+//!
+//! # Overview
+//!
+//! Trel drives HTML previews, native rendering, accessibility and headless tests
+//! from one [`trel_core::SemanticTree`]. Most applications either:
+//!
+//! 1. generate a `table` + `form` app from `app.toml` with the `trel` CLI and put
+//!    business logic in `src/rules.rs`, or
+//! 2. build the semantic tree directly with [`trel_core::props`] /
+//!    [`trel_core::builders`] and render it with `trel-render-html` or
+//!    `trel-render-wgpu`.
+//!
+//! Generated code and hooks normally import only this facade:
+//!
+//! ```ignore
+//! use trel::prelude::*;
+//! ```
+//!
+//! See the repository `README.md` and `docs/guide/usage.md` for workflows, CLI
+//! commands, themes, rendering options and current limitations.
 
 pub use trel_core;
 pub use trel_macros::test;

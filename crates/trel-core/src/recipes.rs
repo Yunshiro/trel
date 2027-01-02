@@ -10,7 +10,7 @@
 //!
 //! All recipe trees pass [`crate::validate_tree_props`] (strict schema
 //! validation) and `trel_theme::validate_node_style` with the built-in
-//! shadcn/ui Zinc theme.
+//! Trel Zinc theme.
 
 use crate::builders::{ButtonBuilder, ComboboxBuilder, IconButtonBuilder, TextareaBuilder};
 use crate::{
@@ -357,7 +357,7 @@ pub mod chat {
     ///
     /// Returns a `List` (`id`) holding `messages` with the schema-valid
     /// `virtual max-h=480` description tokens and a full-width flex column
-    /// style. The GPUI virtual list also recognizes `stick-bottom` (plus
+    /// style. Virtualized lists also recognize `stick-bottom` (plus
     /// `item-h`/`overscan`), but those tokens are not declared by the core
     /// `List` schema and would fail strict `validate_tree_props`;
     /// [`MESSAGE_LIST_MAX_HEIGHT`] matches the `max-h` value used here.

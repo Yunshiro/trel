@@ -984,7 +984,7 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
         Role::Scroll,
         &[
             RoleMarker::Layout(6),
-            RoleMarker::Texts(&["Row 1", "Row 5"]),
+            RoleMarker::Texts(&["Row 1", "Row 3"]),
         ],
     ),
     (Role::Separator, &[RoleMarker::Rect(1)]),
@@ -1062,10 +1062,7 @@ const ROLE_MARKERS: &[(Role, &[RoleMarker])] = &[
     (Role::Tab, &[RoleMarker::Text("Overview")]),
     (
         Role::TabPanel,
-        &[
-            RoleMarker::Layout(1),
-            RoleMarker::Texts(&["Overview", "Tab panel content"]),
-        ],
+        &[RoleMarker::Layout(1), RoleMarker::Text("Tab panel content")],
     ),
     (Role::Badge, &[RoleMarker::Text("Pro")]),
     (Role::Tag, &[RoleMarker::Text("Beta")]),
@@ -1719,7 +1716,7 @@ fn interactive_roles_produce_action_focus_scroll_or_overlay_effect_on_sample_inp
         let viewport = Size::new(900.0, 700.0);
         let mut renderer = NativeRenderer::new(
             tree.clone(),
-            &trel_theme::Theme::shadcn_zinc(),
+            &trel_theme::Theme::zinc(),
             ColorScheme::Light,
             1.0,
         );
@@ -1869,7 +1866,7 @@ fn interactive_roles_produce_action_focus_scroll_or_overlay_effect_on_sample_inp
             }
             let mut renderer = NativeRenderer::new(
                 overflow_tree,
-                &trel_theme::Theme::shadcn_zinc(),
+                &trel_theme::Theme::zinc(),
                 ColorScheme::Light,
                 1.0,
             );

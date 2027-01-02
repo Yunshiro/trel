@@ -471,9 +471,13 @@ impl TextEngine {
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         let align = cosmic_align(style.text_align);
         buffer.set_text(display_text, &attrs, Shaping::Advanced, Some(align));
+        // Tolerate sub-pixel floating-point drift between a hug-content
+        // layout width and the shaped text width; an exact-boundary mismatch
+        // would otherwise wrap a single-line label at its own measured width.
+        const WRAP_EPSILON: f32 = 0.05;
         let width_opt = max_width
             .filter(|width| width.is_finite())
-            .map(|width| width.max(0.0) * scale);
+            .map(|width| (width.max(0.0) + WRAP_EPSILON) * scale);
         let height_opt = height
             .filter(|height| height.is_finite())
             .map(|height| height.max(0.0) * scale);
@@ -816,6 +820,23 @@ mod tests {
         assert!((px_spec.line_height - 2.5).abs() < 1e-6);
         assert_eq!(px_spec.color, Color::new(1.0, 0.0, 0.0, 1.0));
         assert!(!px_spec.families.is_empty());
+    }
+
+    #[test]
+    fn near_width_single_line_text_does_not_wrap() {
+        let mut engine = TextEngine::new();
+        let style = TextStyleSpec {
+            size: 13.5,
+            line_height: 1.65,
+            ..TextStyleSpec::default()
+        };
+        let natural = engine.measure("Card body copy", &style, None);
+        assert_eq!(natural.line_count, 1);
+        let near = engine.measure("Card body copy", &style, Some(natural.width - 0.001));
+        assert_eq!(near.line_count, 1);
+        assert!((near.height - natural.height).abs() < 0.01);
+        let narrow = engine.measure("Card body copy", &style, Some(natural.width - 20.0));
+        assert_eq!(narrow.line_count, 2);
     }
 
     #[test]

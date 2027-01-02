@@ -4,20 +4,15 @@
 //! other benchmark harness dependency. Each scenario prints one line with
 //! stable `key=value` fields so results can be compared between commits.
 //!
-//! Run `cargo run -p trel-bench --release -- --help` for options. The GPUI
-//! scenario uses `gpui::TestAppContext`'s mock platform (real element layout
-//! and draw recording, no GPU surface), so it measures the renderer and layout
-//! cost without claiming real GPU frame times.
+//! Run `cargo run -p trel-bench --release -- --help` for options.
 
 use std::time::{Duration, Instant};
 
-use gpui::{px, size, TestAppContext, VisualTestContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trel_core::{
     Action, HostEvent, IntentSpec, Node, Risk, Role, SemanticTree, TransitionOutcome, UserError,
 };
-use trel_render_gpui::{RenderOptions as GpuiRenderOptions, TrelView};
 use trel_render_html::{render_document, RenderOptions as HtmlRenderOptions};
 use trel_runtime::{Actor, App, AppInit, Ctx, Session};
 use trel_theme::Theme;
@@ -31,10 +26,6 @@ struct Config {
     large_rows: usize,
     html_rows: usize,
     html_iterations: usize,
-    native_items: usize,
-    native_frames: usize,
-    chat_messages: usize,
-    chat_updates: usize,
     only: Option<String>,
 }
 
@@ -48,10 +39,6 @@ impl Default for Config {
             large_rows: 3000,
             html_rows: 800,
             html_iterations: 8,
-            native_items: 400,
-            native_frames: 15,
-            chat_messages: 1000,
-            chat_updates: 50,
             only: None,
         }
     }
@@ -67,10 +54,6 @@ impl Config {
             large_rows: 800,
             html_rows: 150,
             html_iterations: 5,
-            native_items: 100,
-            native_frames: 5,
-            chat_messages: 1000,
-            chat_updates: 15,
             only: None,
         }
     }
@@ -84,10 +67,6 @@ impl Config {
             large_rows: 8000,
             html_rows: 3000,
             html_iterations: 10,
-            native_items: 1000,
-            native_frames: 20,
-            chat_messages: 4000,
-            chat_updates: 100,
             only: None,
         }
     }
@@ -125,22 +104,6 @@ fn parse_args() -> Config {
                 index += 1;
                 config.html_iterations = parse_number(&args, index, "--html-iterations");
             }
-            "--native-items" => {
-                index += 1;
-                config.native_items = parse_number(&args, index, "--native-items");
-            }
-            "--native-frames" => {
-                index += 1;
-                config.native_frames = parse_number(&args, index, "--native-frames");
-            }
-            "--chat-messages" => {
-                index += 1;
-                config.chat_messages = parse_number(&args, index, "--chat-messages");
-            }
-            "--chat-updates" => {
-                index += 1;
-                config.chat_updates = parse_number(&args, index, "--chat-updates");
-            }
             "--only" => {
                 index += 1;
                 let value = args
@@ -174,174 +137,13 @@ fn print_help() {
         "trel-bench: standard-library benchmarks for Trel\n\n\
          USAGE:\n  cargo run -p trel-bench --release -- [OPTIONS]\n\n\
          PROFILES:\n  --quick   small sizes for CI smoke runs\n  --large   larger sizes for release comparisons\n\n\
-         OPTIONS:\n  --rows N               runtime session rows (default 1200)\n  --iterations N         runtime transition iterations (default 200)\n  --large-rows N         rows for large-list diff/observe (default 3000)\n  --html-rows N          rows for HTML render benchmark (default 800)\n  --html-iterations N    HTML render iterations (default 8)\n  --native-items N       GPUI mock-platform list items (default 400)\n  --native-frames N      GPUI mock-platform frames (default 15)\n  --chat-messages N      chat streaming messages (default 1000)\n  --chat-updates N       chat streaming updates (default 50)\n  --only SUBSTRING       run only scenarios whose name contains SUBSTRING\n  -h, --help             show this help\n\n\
-         SCENARIOS:\n  startup.session_launch, startup.gpui_context\n  runtime.transition, runtime.streaming_batch\n  large_list.diff_observe\n  html.render, html.render.dark, html.render.gallery\n  native.mock_frame, native.chat_stream"
+         OPTIONS:\n  --rows N               runtime session rows (default 1200)\n  --iterations N         runtime transition iterations (default 200)\n  --large-rows N         rows for large-list diff/observe (default 3000)\n  --html-rows N          rows for HTML render benchmark (default 800)\n  --html-iterations N    HTML render iterations (default 8)\n  --only SUBSTRING       run only scenarios whose name contains SUBSTRING\n  -h, --help             show this help\n\n\
+         SCENARIOS:\n  startup.session_launch\n  runtime.transition, runtime.streaming_batch\n  large_list.diff_observe\n  html.render, html.render.dark, html.render.gallery"
     );
 }
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
-}
-
-/// Current-process resident set size in KiB (`None` when unavailable).
-mod rss {
-    #[cfg(target_os = "linux")]
-    pub fn current_rss_kb() -> Option<u64> {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        for line in status.lines() {
-            if let Some(rest) = line.strip_prefix("VmRSS:") {
-                let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
-                return Some(kb);
-            }
-        }
-        None
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn current_rss_kb() -> Option<u64> {
-        mach::current_rss_kb().or_else(ps_fallback)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn ps_fallback() -> Option<u64> {
-        let output = std::process::Command::new("ps")
-            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        String::from_utf8(output.stdout).ok()?.trim().parse().ok()
-    }
-
-    #[cfg(target_os = "macos")]
-    mod mach {
-        type KernReturn = i32;
-        type MachPort = u32;
-        type NaturalT = u32;
-
-        #[repr(C)]
-        struct MachTaskBasicInfo {
-            virtual_size: u64,
-            resident_size: u64,
-            resident_size_max: u64,
-            user_time: [u32; 2],
-            system_time: [u32; 2],
-            policy: i32,
-            suspend_count: i32,
-        }
-
-        const MACH_TASK_BASIC_INFO: u32 = 20;
-
-        extern "C" {
-            static mach_task_self_: MachPort;
-            fn task_info(
-                target_task: MachPort,
-                flavor: u32,
-                task_info_out: *mut MachTaskBasicInfo,
-                task_info_count: *mut u32,
-            ) -> KernReturn;
-        }
-
-        pub fn current_rss_kb() -> Option<u64> {
-            let mut info = std::mem::MaybeUninit::<MachTaskBasicInfo>::zeroed();
-            let mut count =
-                (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<NaturalT>()) as u32;
-            let kr = unsafe {
-                task_info(
-                    mach_task_self_,
-                    MACH_TASK_BASIC_INFO,
-                    info.as_mut_ptr(),
-                    &mut count,
-                )
-            };
-            if kr != 0 {
-                return None;
-            }
-            let info = unsafe { info.assume_init() };
-            Some(info.resident_size / 1024)
-        }
-    }
-
-    #[cfg(windows)]
-    pub fn current_rss_kb() -> Option<u64> {
-        win::current_rss_kb()
-    }
-
-    #[cfg(windows)]
-    mod win {
-        use std::ffi::c_void;
-
-        #[repr(C)]
-        struct ProcessMemoryCounters {
-            cb: u32,
-            page_fault_count: u32,
-            peak_working_set_size: usize,
-            working_set_size: usize,
-            quota_peak_paged_pool_usage: usize,
-            quota_paged_pool_usage: usize,
-            quota_peak_non_paged_pool_usage: usize,
-            quota_non_paged_pool_usage: usize,
-            pagefile_usage: usize,
-            peak_pagefile_usage: usize,
-        }
-
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetCurrentProcess() -> *mut c_void;
-        }
-
-        #[link(name = "psapi")]
-        extern "system" {
-            fn GetProcessMemoryInfo(
-                process: *mut c_void,
-                counters: *mut ProcessMemoryCounters,
-                cb: u32,
-            ) -> i32;
-        }
-
-        pub fn current_rss_kb() -> Option<u64> {
-            let mut counters = ProcessMemoryCounters {
-                cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
-                page_fault_count: 0,
-                peak_working_set_size: 0,
-                working_set_size: 0,
-                quota_peak_paged_pool_usage: 0,
-                quota_paged_pool_usage: 0,
-                quota_peak_non_paged_pool_usage: 0,
-                quota_non_paged_pool_usage: 0,
-                pagefile_usage: 0,
-                peak_pagefile_usage: 0,
-            };
-            let ok = unsafe {
-                GetProcessMemoryInfo(
-                    GetCurrentProcess(),
-                    &mut counters,
-                    std::mem::size_of::<ProcessMemoryCounters>() as u32,
-                )
-            };
-            if ok == 0 {
-                return None;
-            }
-            Some((counters.working_set_size / 1024) as u64)
-        }
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    pub fn current_rss_kb() -> Option<u64> {
-        None
-    }
-}
-
-fn format_rss(value: Option<u64>) -> String {
-    value.map_or_else(|| "-".to_string(), |kb| kb.to_string())
-}
-
-fn format_rss_delta(before: Option<u64>, after: Option<u64>) -> String {
-    match (before, after) {
-        (Some(before), Some(after)) => (after as i64 - before as i64).to_string(),
-        _ => "-".to_string(),
-    }
 }
 
 fn stats(samples: &[f64]) -> (f64, f64, f64) {
@@ -759,267 +561,21 @@ fn bench_html(config: &Config) {
     );
 }
 
-fn native_list_tree(items: usize) -> SemanticTree {
-    let children: Vec<Node> = (0..items)
-        .map(|i| {
-            Node::new(
-                format!("native/item/{i}"),
-                Role::ListItem,
-                format!("Native item {i}"),
-            )
-            .value(format!("Value {i}"))
-            .action(Action::Click)
-        })
-        .collect();
-    SemanticTree::new(
-        Node::new("native/window", Role::Window, "Native bench").child(
-            Node::new("native/screen", Role::Screen, "Native bench")
-                .child(Node::new("native/list", Role::List, "Native list").children(children)),
-        ),
-    )
-}
-
-fn bench_native(config: &Config) {
-    if !selected(config, "native.mock_frame") && !selected(config, "startup.gpui_context") {
-        return;
-    }
-    let tree = native_list_tree(config.native_items);
-    let setup_started = Instant::now();
-    let mut app = TestAppContext::single();
-    let options = GpuiRenderOptions::default().size(1024.0, 768.0);
-    let window = app.open_window(size(px(1024.0), px(768.0)), |_, _| {
-        TrelView::new(tree, &options)
-    });
-    let mut cx = VisualTestContext::from_window(window.into(), &app);
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    let setup_ms = ms(setup_started.elapsed());
-
-    if selected(config, "startup.gpui_context") {
-        println!(
-            "startup.gpui_context items={} setup_and_first_draw_ms={setup_ms:.3}",
-            config.native_items
-        );
-    }
-
-    if !selected(config, "native.mock_frame") {
-        return;
-    }
-    let mut samples = Vec::with_capacity(config.native_frames);
-    for _ in 0..config.native_frames {
-        let started = Instant::now();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        samples.push(ms(started.elapsed()));
-    }
-    let (avg, min, max) = stats(&samples);
-    let frames_per_sec = if avg > 0.0 {
-        1000.0 / avg
-    } else {
-        f64::INFINITY
-    };
-    println!(
-        "native.mock_frame items={} frames={} setup_first_draw_ms={setup_ms:.3} frame_avg_ms={avg:.3} frame_min_ms={min:.3} frame_max_ms={max:.3} mock_fps={frames_per_sec:.1}",
-        config.native_items, config.native_frames
-    );
-}
-
-fn chat_streaming_prefix(index: usize) -> String {
-    format!(
-        "```reasoning title=\"Streaming {index}\" status=running\nInspecting chat history for message {index}.\n```\n\n## Answer {index}\n\nStarting"
-    )
-}
-
-fn chat_message_markdown(index: usize) -> String {
-    match index % 4 {
-        0 => format!(
-            "```reasoning title=\"Plan {index}\" status=done\nChecking row {index}.\n```\n\nSummary of step {index}."
-        ),
-        1 => format!(
-            "```tool_call name=search id=call-{index} status=done\n{{\"query\":\"message {index}\"}}\n```"
-        ),
-        2 => format!(
-            "```file_patch path=\"src/file_{index}.rs\" status=done\n--- a/src/file_{index}.rs\n+++ b/src/file_{index}.rs\n@@ -1 +1 @@\n-old_{index}\n+new_{index}\n```"
-        ),
-        _ => format!(
-            "## Update {index}\n\nParagraph {index} with **bold** and `code`.\n\n- item {index}\n\n```rust\nlet value = {index};\n```"
-        ),
-    }
-}
-
-fn chat_streaming_chunks() -> Vec<String> {
-    let mut chunks: Vec<String> = (0..44).map(|index| format!(" token{index}")).collect();
-    chunks.push("\n\n- point one".to_string());
-    chunks.push("\n- point two".to_string());
-    chunks.push("\n\n```rust\n".to_string());
-    chunks.push("let streamed = true;\n".to_string());
-    chunks.push("println!(\"{streamed}\");\n".to_string());
-    chunks.push("```\n\nDone.".to_string());
-    chunks
-}
-
-fn chat_tree(messages: &[String]) -> SemanticTree {
-    let items: Vec<Node> = messages
-        .iter()
-        .enumerate()
-        .map(|(index, markdown)| {
-            Node::new(
-                format!("chat/message/{index}"),
-                Role::ListItem,
-                format!("Message {index}"),
-            )
-            .value(format!("Message {index}"))
-            .child(
-                Node::new(
-                    format!("chat/message/{index}/rich"),
-                    Role::RichText,
-                    format!("Message {index}"),
-                )
-                .value(markdown.clone()),
-            )
-        })
-        .collect();
-    SemanticTree::new(
-        Node::new("chat/window", Role::Window, "Chat bench").child(
-            Node::new("chat/screen", Role::Screen, "Chat bench").child(
-                Node::new("chat/list", Role::List, "Chat messages")
-                    .description("virtual max-h=320 item-h=72 stick-bottom")
-                    .children(items),
-            ),
-        ),
-    )
-}
-
-fn bench_chat(config: &Config) {
-    if !selected(config, "native.chat_stream") {
-        return;
-    }
-    let count = config.chat_messages;
-    let rss_before_kb = rss::current_rss_kb();
-    let mut messages: Vec<String> = (0..count).map(chat_message_markdown).collect();
-    if let Some(last) = messages.last_mut() {
-        *last = chat_streaming_prefix(count.saturating_sub(1));
-    }
-    let setup_started = Instant::now();
-    let mut app = TestAppContext::single();
-    let options = GpuiRenderOptions::default().size(1024.0, 768.0);
-    let window = app.open_window(size(px(1024.0), px(768.0)), |_, _| {
-        TrelView::new(chat_tree(&messages), &options)
-    });
-    let view = window.root(&mut app).expect("window root view");
-    let mut cx = VisualTestContext::from_window(window.into(), &app);
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    cx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    let setup_ms = ms(setup_started.elapsed());
-
-    let last_rich = format!("chat/message/{}/rich", count.saturating_sub(1));
-    let chunks = chat_streaming_chunks();
-    let mut samples = Vec::with_capacity(config.chat_updates);
-    let stream_started = Instant::now();
-    for step in 0..config.chat_updates {
-        let chunk = &chunks[step % chunks.len()];
-        if let Some(last) = messages.last_mut() {
-            last.push_str(chunk);
-        }
-        let update_started = Instant::now();
-        let tree = chat_tree(&messages);
-        view.update(&mut cx, |view, cx| view.set_tree(tree, cx));
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        samples.push(ms(update_started.elapsed()));
-    }
-    let total_ms = ms(stream_started.elapsed());
-    cx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    let rss_after_kb = rss::current_rss_kb();
-    let (avg, min, max) = stats(&samples);
-    let updates_per_sec = if total_ms > 0.0 {
-        config.chat_updates as f64 / (total_ms / 1000.0)
-    } else {
-        f64::INFINITY
-    };
-    let rich = view.update(&mut cx, |view, _| view.rich_cache_stats(&last_rich));
-    let (full_parses, incremental_feeds, appended_bytes) = rich
-        .map(|stats| {
-            (
-                stats.full_parses,
-                stats.incremental_feeds,
-                stats.appended_bytes,
-            )
-        })
-        .unwrap_or((0, 0, 0));
-    let virtual_stats = view.update(&mut cx, |view, _| view.virtual_stats("chat/list"));
-    let (total_items, rendered_items, scroll_offset, max_offset) = virtual_stats
-        .map(|stats| {
-            (
-                stats.total_items,
-                stats.rendered_range.len(),
-                stats.scroll_offset,
-                stats.max_offset,
-            )
-        })
-        .unwrap_or((0, 0, 0.0, 0.0));
-    println!(
-        "native.chat_stream messages={count} updates={} setup_first_draw_ms={setup_ms:.3} total_ms={total_ms:.2} frame_avg_ms={avg:.3} frame_min_ms={min:.3} frame_max_ms={max:.3} mock_fps={updates_per_sec:.1} full_parses={full_parses} incremental_feeds={incremental_feeds} appended_bytes={appended_bytes} total_items={total_items} rendered_items={rendered_items} scroll_offset={scroll_offset:.1} max_offset={max_offset:.1} rss_before_kb={} rss_after_kb={} rss_delta_kb={}",
-        config.chat_updates,
-        format_rss(rss_before_kb),
-        format_rss(rss_after_kb),
-        format_rss_delta(rss_before_kb, rss_after_kb)
-    );
-}
-
 fn main() {
     let config = parse_args();
     println!(
-        "trel-bench config: rows={} runtime_iterations={} streaming_batches={} batch_tokens={} large_rows={} html_rows={} html_iterations={} native_items={} native_frames={} chat_messages={} chat_updates={}",
+        "trel-bench config: rows={} runtime_iterations={} streaming_batches={} batch_tokens={} large_rows={} html_rows={} html_iterations={}",
         config.rows,
         config.runtime_iterations,
         config.streaming_batches,
         config.batch_tokens,
         config.large_rows,
         config.html_rows,
-        config.html_iterations,
-        config.native_items,
-        config.native_frames,
-        config.chat_messages,
-        config.chat_updates
+        config.html_iterations
     );
 
     bench_startup(&config);
     bench_runtime(&config);
     bench_large_list(&config);
     bench_html(&config);
-    bench_native(&config);
-    bench_chat(&config);
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn current_rss_reports_positive_kb_on_supported_os() {
-        let rss = super::rss::current_rss_kb();
-        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
-            let kb = rss.expect("RSS should be available on supported OSes");
-            assert!(kb > 0, "RSS should be positive, got {kb} KiB");
-        }
-    }
-
-    #[test]
-    fn rss_formatting_handles_missing_values() {
-        assert_eq!(super::format_rss(Some(42)), "42");
-        assert_eq!(super::format_rss(None), "-");
-        assert_eq!(super::format_rss_delta(Some(10), Some(25)), "15");
-        assert_eq!(super::format_rss_delta(Some(25), Some(10)), "-15");
-        assert_eq!(super::format_rss_delta(None, Some(10)), "-");
-    }
 }

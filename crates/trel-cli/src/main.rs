@@ -282,7 +282,7 @@ enum Command {
     /// Stop the running session
     Stop,
     /// Render the current semantic tree as a self-contained HTML preview using the
-    /// project's theme tokens (or the built-in shadcn/ui Zinc theme)
+    /// project's theme tokens (or the built-in Trel Zinc theme)
     Preview {
         /// Output HTML path (default: `<project>/.trel/preview.html`)
         #[arg(long)]
@@ -296,7 +296,7 @@ enum Command {
         /// Port for --serve
         #[arg(long, default_value_t = 4173)]
         port: u16,
-        /// Theme for the preview: light | dark | auto (follow prefers-color-scheme) | built-in name (shadcn-zinc is default)
+        /// Theme for the preview: light | dark | auto (follow prefers-color-scheme) | built-in name (zinc is default)
         #[arg(long)]
         theme: Option<String>,
         /// Custom theme TOML file for the preview (overrides app.theme; relative paths
@@ -1056,7 +1056,7 @@ fn cmd_preview(
     submit_on_enter: bool,
 ) -> i32 {
     let direction = if rtl { Some("rtl".to_string()) } else { None };
-    // Built-in theme names passed to `--theme` (for example `shadcn-zinc` or
+    // Built-in theme names passed to `--theme` (for example `zinc` or
     // `geist-dark`) select both the token set and the light/dark mode. `light`,
     // `dark` and `auto` remain color-mode flags that combine with `app.theme`.
     let builtin_theme = match theme.as_deref() {
@@ -1325,7 +1325,7 @@ fn render_live_html(
     let options = trel_render_html::RenderOptions {
         status: "Live session".into(),
         footer_left: "Trel · interactive preview".into(),
-        footer_right: "shadcn/ui Zinc · click, type, sort — actions drive the live session".into(),
+        footer_right: "Trel Zinc · click, type, sort — actions drive the live session".into(),
         interactive: true,
         preview_token: Some(token.to_string()),
         theme: theme.clone(),

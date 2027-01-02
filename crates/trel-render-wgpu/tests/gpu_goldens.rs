@@ -96,7 +96,7 @@ fn render_fixtures_match_gpu_goldens() {
     assert_eq!(fixtures.len(), 3, "primary fixture count");
     for fixture in &fixtures {
         for (suffix, scheme) in [("light", ColorScheme::Light), ("dark", ColorScheme::Dark)] {
-            let theme = WgpuTheme::new(&trel_theme::Theme::shadcn_zinc(), scheme);
+            let theme = WgpuTheme::new(&trel_theme::Theme::zinc(), scheme);
             let image = render_fixture(fixture, &theme, scale)
                 .unwrap_or_else(|error| panic!("render fixture {}: {error:?}", fixture.name));
             assert_image_dimensions(&image, fixture.name, fixture.size, scale);

@@ -15,12 +15,7 @@ use trel_render_wgpu::{
 const VIEWPORT: Size = Size::new(900.0, 700.0);
 
 fn renderer_for(tree: SemanticTree) -> NativeRenderer {
-    NativeRenderer::new(
-        tree,
-        &trel_theme::Theme::shadcn_zinc(),
-        ColorScheme::Light,
-        1.0,
-    )
+    NativeRenderer::new(tree, &trel_theme::Theme::zinc(), ColorScheme::Light, 1.0)
 }
 
 fn find_mut<'a>(node: &'a mut Node, id: &str) -> Option<&'a mut Node> {
@@ -237,25 +232,48 @@ fn calendar_arrow_and_page_keys_emit_changed_iso_dates() {
         .iter()
         .any(|text| text == "January 2027"));
 
+    // Arrow keys move the roving day focus without committing a value.
     let events = renderer.handle_event(key_event(Key::ArrowRight), &layout);
+    assert!(events.is_empty());
+    assert_eq!(
+        renderer.input.calendar_focus.get("sample"),
+        Some(&(2027, 1, 16))
+    );
+    let events = renderer.handle_event(key_event(Key::Enter), &layout);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].action, Action::SetValue);
     assert_eq!(events[0].arg.as_deref(), Some("2027-01-16"));
 
     let events = renderer.handle_event(key_event(Key::ArrowDown), &layout);
-    assert_eq!(events[0].arg.as_deref(), Some("2027-01-22"));
+    assert!(events.is_empty());
+    assert_eq!(
+        renderer.input.calendar_focus.get("sample"),
+        Some(&(2027, 1, 23))
+    );
 
     let events = renderer.handle_event(key_event(Key::PageDown), &layout);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].action, Action::SetValue);
-    assert_eq!(events[0].arg.as_deref(), Some("2027-02-15"));
+    assert_eq!(events[0].arg.as_deref(), Some("2027-02-01"));
 
     let events = renderer.handle_event(key_event(Key::PageUp), &layout);
-    assert_eq!(events[0].arg.as_deref(), Some("2026-12-15"));
+    assert_eq!(events[0].arg.as_deref(), Some("2026-12-01"));
 
-    // Home/End snap to the Monday/Sunday of the current week.
+    // Home/End snap to the first/last day of the displayed month.
+    let events = renderer.handle_event(key_event(Key::Home), &layout);
+    assert!(events.is_empty());
+    assert_eq!(
+        renderer.input.calendar_focus.get("sample"),
+        Some(&(2027, 1, 1))
+    );
     let events = renderer.handle_event(key_event(Key::End), &layout);
-    assert_eq!(events[0].arg.as_deref(), Some("2027-01-17"));
+    assert!(events.is_empty());
+    assert_eq!(
+        renderer.input.calendar_focus.get("sample"),
+        Some(&(2027, 1, 31))
+    );
+    let events = renderer.handle_event(key_event(Key::Enter), &layout);
+    assert_eq!(events[0].arg.as_deref(), Some("2027-01-31"));
 
     // Disabled calendars do not focus or emit date changes.
     let mut disabled = prepare_role(Role::Calendar, Action::SetValue);

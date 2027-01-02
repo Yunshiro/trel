@@ -1,7 +1,7 @@
 //! Cross-renderer HTML/wgpu contract checks for the shared semantic tree.
 //!
 //! These tests verify that the HTML preview renderer and the wgpu layout
-//! engine accept the same semantic trees and agree on the core shadcn-style
+//! engine accept the same semantic trees and agree on the core Trel Zinc-style
 //! geometry (paddings, full-width inputs, control dimensions).
 
 use std::collections::HashSet;
@@ -21,7 +21,7 @@ fn approx(actual: f32, expected: f32, context: &str) {
 fn theme_options(dark: bool) -> RenderOptions {
     RenderOptions {
         theme: if dark { Some("dark".to_string()) } else { None },
-        theme_tokens: Some(trel_theme::Theme::shadcn_zinc()),
+        theme_tokens: Some(trel_theme::Theme::zinc()),
         strict_props: false,
         external_fonts: false,
         ..RenderOptions::default()
@@ -313,7 +313,7 @@ fn core_layout_contract_matches_html_css() {
 
     let html = render_document_checked(&tree, &theme_options(false))
         .expect("contract tree should render checked HTML");
-    // Known HTML CSS markers for the shadcn baseline.
+    // Known HTML CSS markers for the Trel Zinc baseline.
     assert!(html.contains(".input"), "HTML should include .input CSS");
     assert!(
         html.contains("width: 100%"),
@@ -348,16 +348,17 @@ fn core_layout_contract_matches_html_css() {
     approx(card.rect.x, 24.0, "card x");
     approx(card.rect.y, 24.0, "card y");
     approx(card.rect.width, 432.0, "card width");
-    // Card theme padding matches HTML `.card { padding: 24px }`.
+    // Card theme padding matches HTML `.card { padding: 24px }` and the
+    // in-flow title reserves 24px line + 16px margin before children.
     approx(card.content_rect.x, 48.0, "card content x");
-    approx(card.content_rect.y, 48.0, "card content y");
+    approx(card.content_rect.y, 88.0, "card content y");
     approx(card.content_rect.width, 384.0, "card content width");
 
     let stack = &layout.boxes["stack"];
     approx(stack.content_rect.width, 384.0, "stack content width");
 
     // Inputs default to width: 100% of their parent content box and use the
-    // theme input height (36px, matching HTML shadcn `.input`).
+    // theme input height (36px, matching HTML Trel Zinc `.input`).
     let input = &layout.boxes["input"];
     approx(input.rect.x, stack.content_rect.x, "input x");
     approx(input.rect.width, stack.content_rect.width, "input width");
